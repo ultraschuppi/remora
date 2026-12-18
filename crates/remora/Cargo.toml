@@ -21,6 +21,7 @@ portable-pty = "0.9"
 tungstenite = "0.30"
 pollster = "1"
 png = "0.18"
+serde_json = { version = "1", features = ["preserve_order"] }
 getrandom = "0.4"
 arboard = { version = "3", default-features = false }
 

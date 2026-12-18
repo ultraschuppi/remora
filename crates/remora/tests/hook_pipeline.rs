@@ -1,0 +1,83 @@
+//! The whole way of a hook event: a program in a remora terminal runs `remora hook`, as
+//! Claude Code would, and the session's state follows.
+
+use std::time::{Duration, Instant};
+
+use remora_ui::hub::Hub;
+use remora_ui::session::{Clock, State};
+
+fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_event_from_a_program_in_the_terminal_reaches_its_session() {
+    let exe = env!("CARGO_BIN_EXE_remora");
+    let dir = std::env::temp_dir().join(format!("remora-hooktest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let event = dir.join("event.json");
+    // What Claude Code sends, with fields remora must not keep.
+    std::fs::write(
+        &event,
+        r#"{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/work/shop","tool_name":"AskUserQuestion","tool_input":{"secret":"do not keep"},"transcript_path":"/x/y.jsonl"}"#,
+    )
+    .unwrap();
+
+    let hub = Hub::with_hooks(Clock::real(), || {});
+    // The program sends one event and then stays, like an agent waiting for an answer.
+    let command: Vec<String> = if cfg!(windows) {
+        let line = format!(
+            "{exe} hook < {} & ping -n 30 127.0.0.1 > nul",
+            event.display()
+        );
+        vec!["cmd.exe".into(), "/c".into(), line]
+    } else {
+        let line = format!("'{exe}' hook < '{}'; sleep 30", event.display());
+        vec!["sh".into(), "-c".into(), line]
+    };
+    let session = hub.spawn(&command).unwrap();
+    let other = hub.spawn(&[]).unwrap();
+
+    wait_for("the session needs the user", || {
+        session.state() == State::NeedsYou
+    });
+    assert_eq!(session.note().as_deref(), Some("question"));
+    assert_eq!(session.cwd().as_deref(), Some("/work/shop"));
+    // The neighbour heard nothing.
+    assert_ne!(other.state(), State::NeedsYou);
+    assert_eq!(other.note(), None);
+
+    session.kill();
+    other.kill();
+    wait_for("both programs ended", || session.exited() && other.exited());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn outside_a_remora_terminal_the_hook_command_does_nothing() {
+    let exe = env!("CARGO_BIN_EXE_remora");
+    let mut child = std::process::Command::new(exe)
+        .arg("hook")
+        .env_remove("REMORA_HOOK_FILE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"Stop"}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
+}

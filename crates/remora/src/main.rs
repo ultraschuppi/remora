@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use remora_ui::control::{Cmd, Control};
+use remora_ui::hooks;
 use remora_ui::hub::Hub;
 use remora_ui::render::DEFAULT_BG;
 use remora_ui::scenario::Scenario;
@@ -17,11 +18,14 @@ remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
     With --scenario the terminals are scripted (see scenarios/).
 
     Ctrl+Tab          overview <-> the selected terminal
-    Ctrl+Shift+N      new terminal
+    Ctrl+Shift+N      new terminal running your shell
     Ctrl+Shift+O      open the selected terminal in a browser
     Ctrl+Shift+V      paste (macOS: Cmd+V)
     Ctrl + - 0        text size
-    In the overview:  arrows or hjkl move, Enter opens, n new, x close, 1-9 jump
+    Ctrl+Shift+A      new terminal running Claude Code, reporting to remora
+    Ctrl+Shift+J      go to the next terminal that waits for you
+    In the overview:  arrows or hjkl move, Enter opens, Tab next waiting,
+                      n shell, a agent, x close, 1-9 jump
 
 remora serve [--port N] [--cols N --rows N] [-- COMMAND...]
     No window: run one terminal and print the link to its web view.
@@ -31,9 +35,19 @@ remora shot --out FILE.png [--software] ...
       --scenario FILE --at MS [--view overview|focus] [--select N] [--size WxH]
           [--do 'STEPS']
           the window as it looks MS milliseconds into a scenario, after STEPS:
-          left right up down open toggle close yes other jump:N click:X,Y wait:MS
+          left right up down open toggle next close yes other jump:N click:X,Y
+          wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal
+
+remora hooks show | install | uninstall [--settings FILE]
+    Agents started with `a` report to remora by themselves. To get the same for
+    `claude` typed into any remora terminal, `install` adds remora's hooks to Claude
+    Code's settings (~/.claude/settings.json unless FILE is given); `uninstall` takes
+    them out again. Only remora's own entries change. `show` prints them.
+
+remora hook
+    Called by Claude Code. Passes one hook event on to the remora it runs in.
 ";
 
 struct Args {
@@ -199,7 +213,44 @@ fn run(a: Args) -> Result<(), String> {
     }
 }
 
+fn hooks_command(args: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_string_lossy();
+    let path = match args.get(1).map(String::as_str) {
+        Some("--settings") => PathBuf::from(args.get(2).ok_or("--settings needs a file")?),
+        Some(other) => return Err(format!("unknown option {other}")),
+        None => hooks::default_settings_path()?,
+    };
+    match args.first().map(String::as_str) {
+        Some("show") => {
+            let text = serde_json::to_string_pretty(&hooks::fragment(&exe));
+            println!("{}", text.map_err(|e| e.to_string())?);
+        }
+        Some("install") => println!("{}", hooks::edit_settings(&path, &exe, true)?),
+        Some("uninstall") => println!("{}", hooks::edit_settings(&path, &exe, false)?),
+        _ => return Err("hooks needs show, install or uninstall".into()),
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("hook") => {
+            hooks::run_hook();
+            return ExitCode::SUCCESS;
+        }
+        Some("hooks") => {
+            return match hooks_command(&args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {}
+    }
     match parse().and_then(run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.is_empty() => {

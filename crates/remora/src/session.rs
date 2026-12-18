@@ -51,15 +51,27 @@ impl Clock {
     }
 }
 
-/// What a session is doing, as far as its output tells. Hooks will refine this later.
+/// What a session is doing. With agent hooks this is what the agent reports; without, it
+/// is read off the terminal output and can only tell working from quiet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
-    /// Output is arriving.
+    /// The agent waits for the user: a permission, a question, a plan to approve.
+    NeedsYou,
+    /// A turn is running, or output is arriving.
     Working,
-    /// It worked for a while, went quiet, and nobody has looked since.
+    /// It finished a turn (or worked and went quiet), and nobody has looked since.
     Unseen,
     Idle,
     Ended,
+}
+
+/// What agent hooks told about a session.
+struct Agent {
+    working: bool,
+    /// Why the agent waits for the user, when it does.
+    need: Option<String>,
+    /// The tool of the last tool call.
+    tool: Option<String>,
 }
 
 pub enum Msg {
@@ -88,6 +100,15 @@ struct Shared {
     burst_start: u64,
     unseen: bool,
     watched: bool,
+    /// Set once the session may leave the board: the user closed it, or it ended while
+    /// they were looking at it.
+    dismissed: bool,
+    /// Present once an agent hook reported in.
+    agent: Option<Agent>,
+    /// The folder the agent works in, from its hooks.
+    cwd: Option<String>,
+    /// The git branch checked out there, read when a hook reports in.
+    branch: Option<String>,
 }
 
 struct Pty {
@@ -150,6 +171,10 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         burst_start: 0,
         unseen: false,
         watched: false,
+        dismissed: false,
+        agent: None,
+        cwd: None,
+        branch: None,
     }))
 }
 
@@ -165,7 +190,8 @@ fn feed(shared: &Mutex<Shared>, now: u64, bytes: &[u8]) -> Vec<u8> {
         s.burst_start = now;
     }
     s.last_output = Some(now);
-    if !s.watched && now - s.burst_start >= BURST_MS {
+    // With an agent, its hooks say when a turn ends; output alone proves nothing.
+    if s.agent.is_none() && !s.watched && now - s.burst_start >= BURST_MS {
         s.unseen = true;
     }
     queries(bytes, s.parser.screen())
@@ -180,6 +206,7 @@ impl Session {
         rows: u16,
         clock: Arc<Clock>,
         wake: Arc<dyn Fn() + Send + Sync>,
+        env: &[(String, String)],
     ) -> Result<Arc<Session>, String> {
         let pair = native_pty_system()
             .openpty(size(cols, rows))
@@ -191,6 +218,9 @@ impl Session {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
         let mut child = pair
             .slave
             .spawn_command(cmd)
@@ -317,8 +347,9 @@ impl Session {
         s.subs.retain(|tx| tx.send(Msg::Size(cols, rows)).is_ok());
     }
 
-    /// Ends the program. A scripted session just counts as ended.
+    /// Closes the session for good: ends the program and lets the session leave the board.
     pub fn kill(&self) {
+        self.shared.lock().unwrap().dismissed = true;
         match &self.pty {
             Some(pty) => {
                 let _ = pty.killer.lock().unwrap().kill();
@@ -327,6 +358,16 @@ impl Session {
         }
     }
 
+    /// The program of a scripted session ends by itself.
+    pub fn end(&self) {
+        finish(&self.shared);
+    }
+
+    /// True when the session has ended and nothing is left to show.
+    pub fn gone(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        s.exited && s.dismissed
+    }
     pub fn with_screen<R>(&self, f: impl FnOnce(&vt100::Screen) -> R) -> R {
         f(self.shared.lock().unwrap().parser.screen())
     }
@@ -372,17 +413,123 @@ impl Session {
     pub fn state(&self) -> State {
         let now = self.clock.now();
         let s = self.shared.lock().unwrap();
-        if s.exited {
-            State::Ended
-        } else if s
+        let fresh_output = s
             .last_output
-            .is_some_and(|t| now.saturating_sub(t) < WORKING_MS)
-        {
-            State::Working
-        } else if s.unseen {
-            State::Unseen
-        } else {
-            State::Idle
+            .is_some_and(|t| now.saturating_sub(t) < WORKING_MS);
+        match &s.agent {
+            _ if s.exited => State::Ended,
+            Some(agent) if agent.need.is_some() => State::NeedsYou,
+            Some(agent) if agent.working => State::Working,
+            None if fresh_output => State::Working,
+            _ if s.unseen => State::Unseen,
+            _ => State::Idle,
+        }
+    }
+
+    /// A few words on the state, when hooks gave some: why the agent waits, or the tool
+    /// it is using.
+    pub fn note(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        let agent = s.agent.as_ref().filter(|_| !s.exited)?;
+        match &agent.need {
+            Some(need) => Some(need.clone()),
+            None if agent.working => agent.tool.clone(),
+            None => None,
+        }
+    }
+
+    /// The folder the agent reported, if any.
+    pub fn cwd(&self) -> Option<String> {
+        self.shared.lock().unwrap().cwd.clone()
+    }
+
+    /// Where the agent works, in a few characters: the folder's name and its git branch.
+    pub fn place(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        let cwd = s.cwd.as_ref()?;
+        let folder = cwd
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()?;
+        Some(match &s.branch {
+            Some(branch) if branch != folder => format!("{folder} @ {branch}"),
+            _ => folder.to_string(),
+        })
+    }
+
+    /// Takes one agent hook event: the JSON Claude Code passes to a hook command.
+    /// Anything unknown or malformed is ignored.
+    pub fn hook(&self, json: &str) {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(json) else {
+            return;
+        };
+        let text = |key: &str| event.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        let Some(name) = text("hook_event_name") else {
+            return;
+        };
+        let mut s = self.shared.lock().unwrap();
+        if let Some(cwd) = text("cwd") {
+            s.branch = crate::hooks::branch_of(std::path::Path::new(&cwd));
+            s.cwd = Some(cwd);
+        }
+        if name == "SessionEnd" {
+            s.agent = None;
+            return;
+        }
+        let watched = s.watched;
+        let mut finished = false;
+        let agent = s.agent.get_or_insert(Agent {
+            working: false,
+            need: None,
+            tool: None,
+        });
+        match name.as_str() {
+            "UserPromptSubmit" => {
+                agent.working = true;
+                agent.need = None;
+                agent.tool = None;
+            }
+            "PreToolUse" => {
+                let tool = text("tool_name").unwrap_or_default();
+                agent.working = true;
+                agent.need = match tool.as_str() {
+                    "AskUserQuestion" => Some("question".into()),
+                    "ExitPlanMode" => Some("plan".into()),
+                    _ => None,
+                };
+                agent.tool = Some(tool);
+            }
+            // The tool ran, so whatever was asked has been answered.
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+                agent.working = true;
+                agent.need = None;
+            }
+            "Notification" => match text("notification_type").as_deref() {
+                Some("permission_prompt") => {
+                    agent.need = Some(match &agent.tool {
+                        Some(tool) => format!("permission: {tool}"),
+                        None => "permission".into(),
+                    });
+                }
+                Some("elicitation_dialog" | "agent_needs_input") => {
+                    agent.need = Some("input".into());
+                }
+                _ => {}
+            },
+            "Stop" | "Interrupt" => {
+                agent.working = false;
+                agent.need = None;
+                agent.tool = None;
+                finished = name == "Stop";
+            }
+            "StopFailure" => {
+                agent.working = false;
+                agent.need = Some("stopped with an error".into());
+            }
+            _ => {}
+        }
+        if finished && !watched {
+            s.unseen = true;
         }
     }
 
@@ -406,6 +553,9 @@ fn finish(shared: &Mutex<Shared>) {
     let mut s = shared.lock().unwrap();
     if !s.exited {
         s.exited = true;
+        // Ended in front of the user: nothing left to show. Otherwise it stays, so the
+        // user can read how it ended.
+        s.dismissed |= s.watched;
         for tx in s.subs.drain(..) {
             let _ = tx.send(Msg::Exited);
         }

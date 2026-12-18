@@ -33,6 +33,7 @@ struct App {
 fn overview_cmd(key: &Key) -> Cmd {
     match key {
         Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
+        Key::Named(NamedKey::Tab) => Cmd::Next,
         Key::Named(NamedKey::ArrowLeft) => Cmd::Left,
         Key::Named(NamedKey::ArrowRight) => Cmd::Right,
         Key::Named(NamedKey::ArrowUp) => Cmd::Up,
@@ -43,6 +44,8 @@ fn overview_cmd(key: &Key) -> Cmd {
             "k" => Cmd::Up,
             "j" => Cmd::Down,
             "x" => Cmd::Close,
+            "n" => Cmd::New,
+            "a" => Cmd::Agent,
             "y" => Cmd::Yes,
             d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
                 Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
@@ -80,11 +83,10 @@ impl App {
         self.redraw();
     }
 
-    fn new_session(&mut self) {
-        if let Err(e) = self.ctl.new_session() {
-            eprintln!("remora: {e}");
-        }
-        self.redraw();
+    /// For the commands that start a session: they also work while a terminal is in focus.
+    fn start(&mut self, agent: bool) {
+        self.ctl.new_session(agent);
+        self.fit();
     }
 
     fn set_zoom(&mut self, zoom: f32) {
@@ -106,7 +108,9 @@ impl App {
         };
         let focus = self.ctl.ui.mode == Mode::Focus;
         match s.to_lowercase().as_str() {
-            "n" if ctrl_shift => self.new_session(),
+            "n" if ctrl_shift => self.start(false),
+            "a" if ctrl_shift => self.start(true),
+            "j" if ctrl_shift => self.apply(Cmd::Next),
             "o" if ctrl_shift => {
                 if let (Some(web), Some(session)) = (&self.web, self.ctl.selected()) {
                     server::open_in_browser(&web.link(session.id));
@@ -230,12 +234,7 @@ impl ApplicationHandler<()> for App {
                     return;
                 }
                 if self.ctl.ui.mode == Mode::Overview {
-                    let is_n = matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case("n"));
-                    if is_n && !self.ctl.ui.confirm_close {
-                        self.new_session();
-                    } else {
-                        self.apply(overview_cmd(&event.logical_key));
-                    }
+                    self.apply(overview_cmd(&event.logical_key));
                     return;
                 }
                 let Some(session) = self.ctl.selected() else {
@@ -271,7 +270,7 @@ pub fn run(
         .build()
         .map_err(|e| format!("no event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
-    let hub = Hub::new(Clock::real(), move || {
+    let hub = Hub::with_hooks(Clock::real(), move || {
         let _ = proxy.send_event(());
     });
     let web = match port {
@@ -304,7 +303,10 @@ pub fn run(
         command: command.to_vec(),
         scenario,
     };
-    event_loop
+    let hub = app.ctl.hub.clone();
+    let result = event_loop
         .run_app(&mut app)
-        .map_err(|e| format!("event loop: {e}"))
+        .map_err(|e| format!("event loop: {e}"));
+    hub.cleanup();
+    result
 }

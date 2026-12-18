@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::hub::Hub;
-use crate::session::Session;
+use crate::session::{Session, State};
 use crate::ui::{Mode, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,6 +24,12 @@ pub enum Cmd {
     Yes,
     /// Any key that means nothing here. It still cancels a pending question.
     Other,
+    /// Go to the next session that waits for the user; failing that, the next unseen one.
+    Next,
+    /// Start the user's shell in a new session.
+    New,
+    /// Start Claude Code in a new session, reporting to remora.
+    Agent,
     /// Select session number N (from 1) and zoom into it.
     Jump(usize),
     /// A click at a point of the window.
@@ -43,6 +49,9 @@ impl Cmd {
             "close" => Cmd::Close,
             "yes" => Cmd::Yes,
             "other" => Cmd::Other,
+            "next" => Cmd::Next,
+            "new" => Cmd::New,
+            "agent" => Cmd::Agent,
             _ => {
                 if let Some(n) = word.strip_prefix("jump:") {
                     Cmd::Jump(n.parse().map_err(|_| format!("bad command {word}"))?)
@@ -97,12 +106,41 @@ impl Control {
         self.sync();
     }
 
-    /// Starts the user's shell in a new session and zooms into it.
-    pub fn new_session(&mut self) -> Result<(), String> {
-        self.hub.spawn(&[])?;
-        self.ui.cursor = self.hub.list().len() - 1;
+    /// Starts a new session and zooms into it: Claude Code when `agent`, else the user's
+    /// shell. What went wrong is shown in the overview.
+    pub fn new_session(&mut self, agent: bool) {
+        let started = if agent {
+            self.hub.spawn_agent()
+        } else {
+            self.hub.spawn(&[])
+        };
+        match started {
+            Ok(_) => {
+                self.ui.cursor = self.hub.list().len() - 1;
+                self.set_mode(Mode::Focus);
+            }
+            Err(e) => self.ui.message = Some(e),
+        }
+    }
+
+    /// Zooms into the next session after the selected one that waits for the user, or,
+    /// when none waits, the next with unseen work. Returns false when there is neither.
+    pub fn next_waiting(&mut self) -> bool {
+        let list = self.hub.list();
+        let n = list.len();
+        let after = |want: State| {
+            (1..n)
+                .map(|step| (self.ui.cursor + step) % n)
+                .find(|i| list[*i].state() == want)
+        };
+        let Some(i) = after(State::NeedsYou).or_else(|| after(State::Unseen)) else {
+            return false;
+        };
+        self.ui.cursor = i;
         self.set_mode(Mode::Focus);
-        Ok(())
+        // Also when it was in focus already: looking at it again counts.
+        self.sync();
+        true
     }
 
     /// Drops ended sessions. When the one in focus ended, the view goes back to the
@@ -123,9 +161,16 @@ impl Control {
         self.hub.list().is_empty()
     }
 
-    /// Carries out one command in a window of `w` x `h` pixels. In focus only `Toggle`
-    /// does something: every other key belongs to the terminal.
+    /// Carries out one command in a window of `w` x `h` pixels. In focus only `Toggle` and `Next`
+    /// do something: every other key belongs to the terminal.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
+        self.ui.message = None;
+        if cmd == Cmd::Next {
+            if !self.next_waiting() && self.ui.mode == Mode::Overview {
+                self.ui.message = Some("nothing is waiting for you".into());
+            }
+            return;
+        }
         if cmd == Cmd::Toggle {
             let mode = match self.ui.mode {
                 Mode::Focus => Mode::Overview,
@@ -150,6 +195,10 @@ impl Control {
             }
             return;
         }
+        if matches!(cmd, Cmd::New | Cmd::Agent) {
+            self.new_session(cmd == Cmd::Agent);
+            return;
+        }
         if n == 0 {
             return;
         }
@@ -161,7 +210,14 @@ impl Control {
             Cmd::Up if cursor >= cols => self.ui.cursor = cursor - cols,
             Cmd::Down if cursor + cols < n => self.ui.cursor = cursor + cols,
             Cmd::Open => self.set_mode(Mode::Focus),
-            Cmd::Close => self.ui.confirm_close = true,
+            Cmd::Close => match self.selected() {
+                // Nothing runs there any more, so there is nothing to ask.
+                Some(session) if session.exited() => {
+                    session.kill();
+                    self.reap();
+                }
+                _ => self.ui.confirm_close = true,
+            },
             Cmd::Jump(i) if (1..=n).contains(&i) => {
                 self.ui.cursor = i - 1;
                 self.set_mode(Mode::Focus);
@@ -320,5 +376,116 @@ mod tests {
         run(&mut ctl, "jump:2");
         player.advance(&ctl.hub, 6000);
         assert_eq!(ctl.hub.list()[1].state(), State::Idle);
+    }
+
+    /// Four sessions with hook events: a plain one, one that asks for a permission, one
+    /// that finishes a turn, one whose program ends.
+    fn agents() -> (Control, crate::scenario::Player) {
+        let text = r#"
+session plain
+@0 a
+session asks
+@0 b
+^1000 {"hook_event_name":"UserPromptSubmit","cwd":"/work/shop"}
+^+1000 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+^+5000 {"hook_event_name":"PostToolUse","tool_name":"Bash"}
+session finishes
+@0 c
+^1000 {"hook_event_name":"UserPromptSubmit"}
+@+100x20 .
+^+3000 {"hook_event_name":"Stop"}
+session ends
+@0 d
+$2000
+"#;
+        let hub = Hub::new(Clock::fixed(), || {});
+        let player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        (ctl, player)
+    }
+
+    fn states(ctl: &Control) -> Vec<State> {
+        ctl.hub.list().iter().map(|s| s.state()).collect()
+    }
+
+    #[test]
+    fn hooks_say_when_an_agent_works_and_when_it_waits_for_the_user() {
+        let (ctl, mut player) = agents();
+        player.advance(&ctl.hub, 2400);
+        let asks = ctl.hub.list()[1].clone();
+        assert_eq!(asks.state(), State::Working);
+        assert_eq!(asks.note().as_deref(), Some("Bash"));
+        assert_eq!(asks.cwd().as_deref(), Some("/work/shop"));
+        player.advance(&ctl.hub, 2500);
+        assert_eq!(asks.state(), State::NeedsYou);
+        assert_eq!(asks.note().as_deref(), Some("permission: Bash"));
+        // It keeps waiting however long that takes, and looking at it does not answer it.
+        player.advance(&ctl.hub, 7000);
+        asks.set_watched(true);
+        assert_eq!(asks.state(), State::NeedsYou);
+        // The tool ran: the user answered.
+        player.advance(&ctl.hub, 7500);
+        assert_eq!(asks.state(), State::Working);
+    }
+
+    #[test]
+    fn a_finished_turn_is_unseen_until_looked_at_and_quiet_thinking_is_still_work() {
+        let (mut ctl, mut player) = agents();
+        // Output stopped at 3100; the turn runs until 6100. Without hooks this would have
+        // looked idle.
+        player.advance(&ctl.hub, 5000);
+        assert_eq!(states(&ctl)[2], State::Working);
+        player.advance(&ctl.hub, 6100);
+        assert_eq!(states(&ctl)[2], State::Unseen);
+        run(&mut ctl, "jump:3");
+        assert_eq!(states(&ctl)[2], State::Idle);
+    }
+
+    #[test]
+    fn next_goes_to_who_waits_first_then_to_unseen_work() {
+        let (mut ctl, mut player) = agents();
+        player.advance(&ctl.hub, 6500);
+        assert_eq!(
+            states(&ctl),
+            [State::Idle, State::NeedsYou, State::Unseen, State::Ended]
+        );
+        run(&mut ctl, "next");
+        assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 1));
+        // Still waiting, so from elsewhere it comes first again; from itself, the unseen one.
+        run(&mut ctl, "next");
+        assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 2));
+        assert_eq!(states(&ctl)[2], State::Idle);
+        run(&mut ctl, "next");
+        assert_eq!(ctl.ui.cursor, 1);
+        // Answered: nothing is left, and the overview says so.
+        player.advance(&ctl.hub, 7500);
+        run(&mut ctl, "toggle next");
+        assert_eq!(ctl.ui.mode, Mode::Overview);
+        assert!(ctl.ui.message.is_some());
+        run(&mut ctl, "left");
+        assert!(ctl.ui.message.is_none());
+    }
+
+    #[test]
+    fn a_program_that_ended_unwatched_stays_until_closed_without_a_question() {
+        let (mut ctl, mut player) = agents();
+        player.advance(&ctl.hub, 3000);
+        assert!(!ctl.reap());
+        assert_eq!(states(&ctl)[3], State::Ended);
+        run(&mut ctl, "jump:4 toggle close");
+        assert!(!ctl.ui.confirm_close);
+        assert_eq!(ctl.hub.list().len(), 3);
+    }
+
+    #[test]
+    fn a_program_that_ended_in_front_of_the_user_leaves_at_once() {
+        let (mut ctl, mut player) = agents();
+        run(&mut ctl, "jump:4");
+        player.advance(&ctl.hub, 3000);
+        assert!(!ctl.reap());
+        assert_eq!(ctl.hub.list().len(), 3);
+        assert_eq!(ctl.ui.mode, Mode::Overview);
     }
 }

@@ -1,8 +1,13 @@
 //! All sessions of the app, in the order the user sees them.
 
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
+use crate::hooks;
 use crate::session::{default_command, Clock, Session};
 
 pub struct Hub {
@@ -11,17 +16,40 @@ pub struct Hub {
     next_id: AtomicU32,
     wake: Arc<dyn Fn() + Send + Sync>,
     grid: Mutex<(u16, u16)>,
+    /// Where agent hooks of this run write their events, one file per session.
+    hook_dir: Option<PathBuf>,
 }
 
 impl Hub {
     /// `wake` runs (on any thread) whenever a session changed.
     pub fn new(clock: Arc<Clock>, wake: impl Fn() + Send + Sync + 'static) -> Arc<Hub> {
+        Hub::build(clock, wake, None)
+    }
+
+    /// Like `new`, and also listens for agent hook events of the terminals it starts.
+    pub fn with_hooks(clock: Arc<Clock>, wake: impl Fn() + Send + Sync + 'static) -> Arc<Hub> {
+        let dir = std::env::temp_dir().join(format!("remora-{}", std::process::id()));
+        let dir = std::fs::create_dir_all(&dir).ok().map(|_| dir);
+        let hub = Hub::build(clock, wake, dir);
+        if hub.hook_dir.is_some() {
+            let weak = Arc::downgrade(&hub);
+            std::thread::spawn(move || tail_hooks(weak));
+        }
+        hub
+    }
+
+    fn build(
+        clock: Arc<Clock>,
+        wake: impl Fn() + Send + Sync + 'static,
+        hook_dir: Option<PathBuf>,
+    ) -> Arc<Hub> {
         Arc::new(Hub {
             sessions: Mutex::new(Vec::new()),
             clock,
             next_id: AtomicU32::new(1),
             wake: Arc::new(wake),
             grid: Mutex::new((100, 30)),
+            hook_dir,
         })
     }
 
@@ -38,6 +66,10 @@ impl Hub {
             .cloned()
     }
 
+    fn hook_file(&self, id: u32) -> Option<PathBuf> {
+        Some(self.hook_dir.as_ref()?.join(format!("{id}.jsonl")))
+    }
+
     /// Starts a program (the user's shell when `command` is empty) in a new session.
     pub fn spawn(&self, command: &[String]) -> Result<Arc<Session>, String> {
         let fallback;
@@ -49,6 +81,16 @@ impl Hub {
         };
         let (cols, rows) = *self.grid.lock().unwrap();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let env: Vec<(String, String)> = self
+            .hook_file(id)
+            .map(|f| {
+                (
+                    hooks::HOOK_FILE_VAR.to_string(),
+                    f.to_string_lossy().to_string(),
+                )
+            })
+            .into_iter()
+            .collect();
         let s = Session::spawn(
             id,
             command,
@@ -56,9 +98,24 @@ impl Hub {
             rows,
             self.clock.clone(),
             self.wake.clone(),
+            &env,
         )?;
         self.sessions.lock().unwrap().push(s.clone());
         Ok(s)
+    }
+
+    /// Starts Claude Code in a new session, with remora's hooks switched on for just that
+    /// run. Claude Code's own settings file is not touched.
+    pub fn spawn_agent(&self) -> Result<Arc<Session>, String> {
+        let mut command = hooks::find_claude().ok_or("claude was not found on the PATH")?;
+        let dir = self.hook_dir.as_ref().ok_or("no folder for hook events")?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let settings = dir.join("claude-settings.json");
+        let text = hooks::fragment(&exe.to_string_lossy()).to_string();
+        std::fs::write(&settings, text).map_err(|e| format!("{}: {e}", settings.display()))?;
+        command.push("--settings".into());
+        command.push(settings.to_string_lossy().to_string());
+        self.spawn(&command)
     }
 
     pub fn add_scripted(&self, name: &str, cols: u16, rows: u16) -> Arc<Session> {
@@ -68,11 +125,11 @@ impl Hub {
         s
     }
 
-    /// Drops sessions whose program has ended. Returns how many went.
+    /// Drops sessions that have ended and have nothing left to show. Returns how many went.
     pub fn reap(&self) -> usize {
         let mut list = self.sessions.lock().unwrap();
         let before = list.len();
-        list.retain(|s| !s.exited());
+        list.retain(|s| !s.gone());
         before - list.len()
     }
 
@@ -84,7 +141,59 @@ impl Hub {
         }
     }
 
+    /// Removes the hook files. Call when the app ends; a hub that other threads still
+    /// hold is never dropped.
+    pub fn cleanup(&self) {
+        if let Some(dir) = &self.hook_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     pub fn wake(&self) {
         (self.wake)();
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+/// Reads new lines of the hook files and hands them to their sessions, until the hub is gone.
+fn tail_hooks(hub: Weak<Hub>) {
+    let mut read_to: HashMap<u32, u64> = HashMap::new();
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        let mut changed = false;
+        for session in hub.list() {
+            let Some(path) = hub.hook_file(session.id) else {
+                continue;
+            };
+            let Ok(mut file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let from = read_to.entry(session.id).or_insert(0);
+            let mut text = String::new();
+            if file.seek(SeekFrom::Start(*from)).is_err() || file.read_to_string(&mut text).is_err()
+            {
+                continue;
+            }
+            // Only whole lines; a line still being written waits for the next round.
+            let Some(end) = text.rfind('\n') else {
+                continue;
+            };
+            for line in text[..end].lines() {
+                session.hook(line);
+                changed = true;
+            }
+            *from += end as u64 + 1;
+        }
+        if changed {
+            hub.wake();
+        }
     }
 }

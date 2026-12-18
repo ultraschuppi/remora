@@ -46,8 +46,11 @@ impl Rect {
     }
 }
 
+const NEED: [u8; 3] = [0xe8, 0x5d, 0x52];
+
 fn light(state: State) -> [u8; 3] {
     match state {
+        State::NeedsYou => NEED,
         State::Working => [0xe7, 0xc5, 0x47],
         State::Unseen => [0x7a, 0xa6, 0xda],
         State::Idle | State::Ended => [0x5c, 0x5c, 0x66],
@@ -56,10 +59,20 @@ fn light(state: State) -> [u8; 3] {
 
 fn word(state: State) -> &'static str {
     match state {
+        State::NeedsYou => "needs you",
         State::Working => "working",
         State::Unseen => "unseen",
         State::Idle => "idle",
         State::Ended => "ended",
+    }
+}
+
+/// The few words on the right of a tile's strip: the state, and what hooks added to it.
+fn label(session: &Session, state: State) -> String {
+    match (state, session.note()) {
+        (State::NeedsYou, Some(why)) => why,
+        (State::Working, Some(tool)) => format!("working \u{b7} {tool}"),
+        _ => word(state).to_string(),
     }
 }
 
@@ -85,6 +98,8 @@ pub struct Ui {
     pub zoom: f32,
     /// True while the overview asks whether to close the selected session.
     pub confirm_close: bool,
+    /// Something the user should read once, shown where the key hints are.
+    pub message: Option<String>,
     anim: Option<(f32, u64)>,
 }
 
@@ -96,6 +111,7 @@ impl Ui {
             scale,
             zoom: 1.0,
             confirm_close: false,
+            message: None,
             anim: None,
         }
     }
@@ -224,6 +240,9 @@ impl Ui {
         if z < 1.0 {
             let (b, color) = if selected {
                 ((2.0 * s).round(), SELECTED)
+            } else if session.state() == State::NeedsYou {
+                // The one thing that must not be missed gets the one loud colour.
+                ((2.0 * s).round(), NEED)
             } else {
                 (s.round().max(1.0), BORDER)
             };
@@ -250,25 +269,46 @@ impl Ui {
         let mut x = rect.x + pad;
         x += r.text(x, ty, px, light(state), "●") + m.cw;
 
+        let label = label(session, state);
+        // In focus the other sessions are out of sight, so say when one of them waits.
+        let waiting = others
+            .iter()
+            .enumerate()
+            .filter(|(i, st)| *i != index && **st == State::NeedsYou)
+            .count();
+        let notice = match waiting {
+            0 => String::new(),
+            1 => "1 needs you \u{b7} ctrl+shift+j   ".to_string(),
+            n => format!("{n} need you \u{b7} ctrl+shift+j   "),
+        };
         let right_chars = if z >= 1.0 {
-            others.len() * 2
+            notice.chars().count() + others.len() * 2
         } else {
-            word(state).len()
+            label.chars().count()
         };
         let right_w = r.text_width(px, right_chars);
         let room = ((rect.x + rect.w - pad - right_w - m.cw - x) / m.cw)
             .floor()
             .max(0.0);
         let title = clip(&session.title(), room as usize);
-        r.text(x, ty, px, TEXT, &title);
+        x += r.text(x, ty, px, TEXT, &title) + m.cw * 2.0;
+        // Where it works, when there is room and the title does not say it already.
+        if let Some(place) = session.place().filter(|p| !title.contains(p.as_str())) {
+            let used = title.chars().count() + 2;
+            if room as usize >= used + place.chars().count() {
+                r.text(x, ty, px, DIM, &place);
+            }
+        }
         let mut rx = rect.x + rect.w - pad - right_w;
         if z >= 1.0 {
+            rx += r.text(rx, ty, px, NEED, &notice);
             for (i, other) in others.iter().enumerate() {
                 let mark = if i == index { "◉" } else { "●" };
                 rx += r.text(rx, ty, px, light(*other), mark) + m.cw;
             }
         } else if room > 0.0 {
-            r.text(rx, ty, px, DIM, word(state));
+            let color = if state == State::NeedsYou { NEED } else { DIM };
+            r.text(rx, ty, px, color, &label);
         }
 
         // The terminal: as large as fits. In focus that is the base size; a tile gets a
@@ -288,6 +328,11 @@ impl Ui {
         let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
         let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
         session.with_screen(|screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
+        // What has ended steps back, but stays readable.
+        if state == State::Ended && z < 1.0 {
+            let (y, h) = (rect.y + strip_h, rect.h - strip_h);
+            r.rect(rect.x, y, rect.w, h, DEFAULT_BG, 0.5 * (1.0 - z));
+        }
     }
 
     /// Paints the whole window. The caller has started the frame.
@@ -301,7 +346,7 @@ impl Ui {
         let px = (13.0 * s).round();
         let m = r.metrics(px);
         if sessions.is_empty() {
-            let text = "no terminals    n  new terminal";
+            let text = "no terminals    n  shell    a  agent";
             let tw = r.text_width(px, text.chars().count());
             r.text((w - tw) / 2.0, (h - m.ch) / 2.0, px, DIM, text);
             return;
@@ -322,11 +367,21 @@ impl Ui {
             let y = ((44.0 * s - m.ch) / 2.0).round();
             let mut x = margin;
             x += r.text(x, y, px, DIM, "remora") + m.cw * 3.0;
-            for state in [State::Unseen, State::Working, State::Idle] {
+            for state in [
+                State::NeedsYou,
+                State::Unseen,
+                State::Working,
+                State::Idle,
+                State::Ended,
+            ] {
                 let count = states.iter().filter(|st| **st == state).count();
                 if count > 0 {
                     x += r.text(x, y, px, light(state), "●") + m.cw;
-                    x += r.text(x, y, px, TEXT, &format!("{count} {}", word(state))) + m.cw * 3.0;
+                    let word = match (state, count) {
+                        (State::NeedsYou, 2..) => "need you",
+                        _ => word(state),
+                    };
+                    x += r.text(x, y, px, TEXT, &format!("{count} {word}")) + m.cw * 3.0;
                 }
             }
             for (i, session) in sessions.iter().enumerate() {
@@ -341,11 +396,14 @@ impl Ui {
                     "close \"{}\"?    y  yes    any other key  no",
                     clip(&sessions[self.cursor].title(), 40)
                 )
+            } else if let Some(message) = &self.message {
+                message.clone()
             } else {
-                "enter  open    arrows  move    n  new    x  close    ctrl+tab  back here"
+                "enter  open    arrows  move    tab  next waiting    n  shell    a  agent    x  close    ctrl+tab  back here"
                     .to_string()
             };
-            let color = if self.confirm_close { TEXT } else { DIM };
+            let loud = self.confirm_close || self.message.is_some();
+            let color = if loud { TEXT } else { DIM };
             r.text(margin, h - (36.0 * s + m.ch) / 2.0, px, color, &hint);
         }
         if z > 0.0 {

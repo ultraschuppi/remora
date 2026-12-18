@@ -10,9 +10,13 @@
 //! @0 text                   output at 0 ms from the scenario start
 //! @+400 text                output 400 ms after the previous line of this session
 //! @+400x20 text             the same output 20 times, 400 ms apart (a spinner, say)
+//! ^+300 {"hook_event_name":"Stop"}
+//!                           an agent hook event, as Claude Code would send it
+//! $+500                     the program ends
 //! ```
 //!
-//! Escapes in text: `\e` (ESC), `\n` (new line, sent as CR LF), `\r`, `\t`, `\\`, `\xNN`.
+//! Times work the same for all three kinds of line. Escapes in output text: `\e` (ESC),
+//! `\n` (new line, sent as CR LF), `\r`, `\t`, `\\`, `\xNN`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,12 +24,20 @@ use std::time::Duration;
 use crate::hub::Hub;
 use crate::session::Session;
 
+#[derive(Clone)]
+pub enum Event {
+    Output(Vec<u8>),
+    /// The JSON an agent hook passes on.
+    Hook(String),
+    End,
+}
+
 pub struct Script {
     pub name: String,
     pub cols: u16,
     pub rows: u16,
-    /// (milliseconds from the start, output)
-    pub events: Vec<(u64, Vec<u8>)>,
+    /// (milliseconds from the start, what happens)
+    pub events: Vec<(u64, Event)>,
 }
 
 pub struct Scenario {
@@ -57,6 +69,14 @@ fn unescape(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn apply(session: &Session, event: &Event) {
+    match event {
+        Event::Output(bytes) => session.feed(bytes),
+        Event::Hook(json) => session.hook(json),
+        Event::End => session.end(),
+    }
+}
+
 impl Scenario {
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut scripts: Vec<Script> = Vec::new();
@@ -81,31 +101,40 @@ impl Scenario {
                     rows,
                     events: Vec::new(),
                 });
-            } else if let Some(rest) = line.strip_prefix('@') {
-                let script = scripts
-                    .last_mut()
-                    .ok_or(err("output before the first session".into()))?;
-                let (time, text) = rest.split_once(' ').unwrap_or((rest, ""));
-                let last = script.events.last().map(|e| e.0).unwrap_or(0);
-                let bad = || err(format!("bad time @{time}"));
-                let bytes = unescape(text).map_err(err)?;
-                if let Some(relative) = time.strip_prefix('+') {
-                    // `+400x20`: the same output 20 times, 400 ms apart.
-                    let (delta, times) = relative.split_once('x').unwrap_or((relative, "1"));
-                    let delta = delta.parse::<u64>().map_err(|_| bad())?;
-                    let times = times.parse::<u64>().map_err(|_| bad())?;
-                    for i in 1..=times.min(10_000) {
-                        script.events.push((last + delta * i, bytes.clone()));
-                    }
-                } else {
-                    let at = time.parse::<u64>().map_err(|_| bad())?;
-                    if at < last {
-                        return Err(err(format!("time @{time} goes backwards")));
-                    }
-                    script.events.push((at, bytes));
+                continue;
+            }
+            let kind = line.chars().next().unwrap_or(' ');
+            if !"@^$".contains(kind) {
+                return Err(err(
+                    "expected `session NAME`, `@TIME TEXT`, `^TIME JSON` or `$TIME`".into(),
+                ));
+            }
+            let script = scripts
+                .last_mut()
+                .ok_or(err("an event before the first session".into()))?;
+            let rest = &line[1..];
+            let (time, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            let event = match kind {
+                '@' => Event::Output(unescape(text).map_err(err)?),
+                '^' => Event::Hook(text.trim().to_string()),
+                _ => Event::End,
+            };
+            let last = script.events.last().map(|e| e.0).unwrap_or(0);
+            let bad = || err(format!("bad time {kind}{time}"));
+            if let Some(relative) = time.strip_prefix('+') {
+                // `+400x20`: the same thing 20 times, 400 ms apart.
+                let (delta, times) = relative.split_once('x').unwrap_or((relative, "1"));
+                let delta = delta.parse::<u64>().map_err(|_| bad())?;
+                let times = times.parse::<u64>().map_err(|_| bad())?;
+                for i in 1..=times.min(10_000) {
+                    script.events.push((last + delta * i, event.clone()));
                 }
             } else {
-                return Err(err("expected `session NAME` or `@TIME TEXT`".into()));
+                let at = time.parse::<u64>().map_err(|_| bad())?;
+                if at < last {
+                    return Err(err(format!("time {kind}{time} goes backwards")));
+                }
+                script.events.push((at, event));
             }
         }
         if scripts.is_empty() {
@@ -119,13 +148,13 @@ impl Scenario {
         Scenario::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Adds one session per script to the hub and returns all output in time order.
-    fn cast(&self, hub: &Hub) -> Vec<(u64, Arc<Session>, Vec<u8>)> {
+    /// Adds one session per script to the hub and returns all events in time order.
+    fn cast(&self, hub: &Hub) -> Vec<(u64, Arc<Session>, Event)> {
         let mut all = Vec::new();
         for script in &self.scripts {
             let session = hub.add_scripted(&script.name, script.cols, script.rows);
-            for (at, bytes) in &script.events {
-                all.push((*at, session.clone(), bytes.clone()));
+            for (at, event) in &script.events {
+                all.push((*at, session.clone(), event.clone()));
             }
         }
         all.sort_by_key(|e| e.0);
@@ -147,13 +176,15 @@ impl Scenario {
         let hub = hub.clone();
         std::thread::spawn(move || {
             let start = hub.clock.now();
-            for (at, session, bytes) in events {
+            for (at, session, event) in events {
                 let due = start + at;
                 let now = hub.clock.now();
                 if due > now {
                     std::thread::sleep(Duration::from_millis(due - now));
                 }
-                session.feed(&bytes);
+                if !session.exited() {
+                    apply(&session, &event);
+                }
                 hub.wake();
             }
         });
@@ -162,21 +193,21 @@ impl Scenario {
 
 /// A scenario being played by hand: time moves only when `advance` says so.
 pub struct Player {
-    events: Vec<(u64, Arc<Session>, Vec<u8>)>,
+    events: Vec<(u64, Arc<Session>, Event)>,
     next: usize,
 }
 
 impl Player {
-    /// Plays everything up to `until_ms` and leaves the clock there. A session that was
-    /// closed meanwhile just ignores its output.
+    /// Plays everything up to `until_ms` and leaves the clock there. A session that has
+    /// ended meanwhile ignores the rest of its script.
     pub fn advance(&mut self, hub: &Hub, until_ms: u64) {
-        while let Some((at, session, bytes)) = self.events.get(self.next) {
+        while let Some((at, session, event)) = self.events.get(self.next) {
             if *at > until_ms {
                 break;
             }
             hub.clock.set(*at);
             if !session.exited() {
-                session.feed(bytes);
+                apply(session, event);
             }
             self.next += 1;
         }
