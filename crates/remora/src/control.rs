@@ -17,6 +17,8 @@ pub const WINDOW: u32 = 0;
 pub struct Control {
     pub hub: Arc<Hub>,
     pub ui: Ui,
+    /// Text the user copied, until the window puts it on the clipboard.
+    pub copied: Option<String>,
 }
 
 impl Control {
@@ -24,6 +26,7 @@ impl Control {
         Control {
             hub,
             ui: Ui::new(mode, 1.0),
+            copied: None,
         }
     }
 
@@ -101,6 +104,18 @@ impl Control {
         match self.ui.apply(cmd, &states, w, h, self.hub.clock.now()) {
             Effect::None => {}
             Effect::Start(agent) => self.new_session(agent),
+            Effect::Copy(i, span) => {
+                let text = list[i].with_screen(|s| match span {
+                    Some(((r1, c1), (r2, c2))) => s.contents_between(r1, c1, r2, c2 + 1),
+                    None => s.contents(),
+                });
+                // Without the blanks a terminal pads its lines and its end with.
+                let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+                let text = lines.join("\n").trim_end().to_string();
+                if !text.is_empty() {
+                    self.copied = Some(text);
+                }
+            }
             Effect::Scroll(i, pages) => {
                 let (_, rows) = list[i].grid();
                 // One line stays in sight, to keep one's place.
@@ -446,5 +461,31 @@ $2000
         run(&mut ctl, "close");
         assert!(!ctl.ui.confirm_close);
         assert_eq!(states(&ctl), [State::Idle, State::Dormant]);
+    }
+
+    #[test]
+    fn marked_text_is_copied_and_without_a_mark_all_that_is_shown() {
+        let text = "session log 30x6\n@0 first line\\r\\nsecond line   \\r\\nthird\\r\\n\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 5000);
+        // Only the terminal in focus can be marked or copied.
+        run(&mut ctl, "select:0,0,0,4 copy");
+        assert_eq!(ctl.copied, None);
+        run(&mut ctl, "open copy");
+        assert_eq!(
+            ctl.copied.take().as_deref(),
+            Some("first line\nsecond line\nthird")
+        );
+        // Dragged backwards, across two lines; the mark is gone once copied.
+        run(&mut ctl, "select:1,5,0,6");
+        assert_eq!(ctl.ui.selection, Some(((0, 6), (1, 5))));
+        run(&mut ctl, "copy");
+        assert_eq!(ctl.copied.take().as_deref(), Some("line\nsecond"));
+        assert_eq!(ctl.ui.selection, None);
+        // Moving on drops a mark.
+        run(&mut ctl, "select:0,0,0,4 scroll:1");
+        assert_eq!(ctl.ui.selection, None);
     }
 }

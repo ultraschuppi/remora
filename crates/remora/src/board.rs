@@ -61,6 +61,10 @@ pub trait Tile {
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen));
 }
 
+/// Marked text in a terminal: first row and column, last row and column, in reading
+/// order and both included.
+pub type Span = ((u16, u16), (u16, u16));
+
 /// How a badge should read at a glance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -121,6 +125,11 @@ pub enum Cmd {
     Jump(usize),
     /// Scroll the terminal in focus back by this many pages (negative: forward).
     Scroll(i32),
+    /// Mark text in the terminal in focus: from row and column to row and column of what
+    /// it shows, both ends included.
+    Select(u16, u16, u16, u16),
+    /// Copy the marked text; with nothing marked, all the terminal shows.
+    Copy,
     /// A click at a point of the window.
     Click(f32, f32),
 }
@@ -141,9 +150,16 @@ impl Cmd {
             "next" => Cmd::Next,
             "new" => Cmd::New,
             "agent" => Cmd::Agent,
+            "copy" => Cmd::Copy,
             _ => {
                 if let Some(n) = word.strip_prefix("jump:") {
                     Cmd::Jump(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(at) = word.strip_prefix("select:") {
+                    let cells: Vec<u16> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+                    match cells[..] {
+                        [r1, c1, r2, c2] => Cmd::Select(r1, c1, r2, c2),
+                        _ => return Err(format!("bad command {word}")),
+                    }
                 } else if let Some(n) = word.strip_prefix("scroll:") {
                     Cmd::Scroll(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(at) = word.strip_prefix("click:") {
@@ -172,6 +188,8 @@ pub enum Effect {
     /// Start a session in the worktree of the dormant tile at this index (Claude Code
     /// when true) and put it in the tile's place.
     StartAt(usize, bool),
+    /// Copy from the session at this index: the marked cells, or all it shows.
+    Copy(usize, Option<Span>),
     /// Close the session at this index for good.
     Close(usize),
 }

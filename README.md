@@ -64,6 +64,8 @@ you.
 | `Ctrl+Shift+O` | open the browser view on the selected terminal |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
+| drag with the mouse | mark text in the terminal in focus |
+| `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
 | in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
 | on a worktree tile | `Enter` shell there, `a` agent there, `x` hide the tile |
@@ -138,7 +140,8 @@ looked at, also halfway through the zoom:
   missing in the browser. Bold and italic are drawn as regular.
 - The browser view cannot resize terminals or scroll back, and tiny tiles are harder to
   read there than in the window.
-- No mouse reporting, selection or copy yet.
+- No mouse reporting. Marking and copying work in the window only, on what the terminal
+  shows right now; the browser view cannot copy yet.
 - The pull request lookup is tested against recorded `gh` answers and against a branch
   without a pull request, not yet against a real pull request with checks.
 - Text typed by an input method or pasted does not reach a terminal in the browser view;

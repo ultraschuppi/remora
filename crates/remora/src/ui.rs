@@ -1,7 +1,7 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{Cmd, Effect, State, Tile, Tone};
+use crate::board::{Cmd, Effect, Span, State, Tile, Tone};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -45,6 +45,11 @@ impl Rect {
 }
 
 const NEED: [u8; 3] = [0xe8, 0x5d, 0x52];
+/// Where a terminal was drawn: corner, cell width and height, rows and columns.
+type Drawn = (f32, f32, f32, f32, u16, u16);
+
+/// Behind marked text.
+const MARK: [u8; 3] = [0x5a, 0x8c, 0xd8];
 
 fn light(state: State) -> [u8; 3] {
     match state {
@@ -119,6 +124,10 @@ pub struct Ui {
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
     pub toggle_key: &'static str,
+    /// Text marked in the terminal in focus.
+    pub selection: Option<Span>,
+    /// Where the terminal in focus was last drawn: corner, cell size, rows and columns.
+    term: std::cell::Cell<Option<Drawn>>,
     anim: Option<(f32, u64)>,
 }
 
@@ -132,6 +141,8 @@ impl Ui {
             confirm_close: false,
             message: None,
             toggle_key: "ctrl+tab",
+            selection: None,
+            term: std::cell::Cell::new(None),
             anim: None,
         }
     }
@@ -162,6 +173,7 @@ impl Ui {
     }
 
     pub fn set_mode(&mut self, mode: Mode, now: u64) {
+        self.selection = None;
         if mode != self.mode {
             self.anim = Some((self.z(now), now));
             self.mode = mode;
@@ -368,11 +380,37 @@ impl Ui {
         let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
         let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
         session.screen(&mut |screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
+        if z >= 1.0 {
+            self.term
+                .set(Some((tx.round(), ty.round(), tm.cw, tm.ch, rows, cols)));
+            if let Some(((r1, c1), (r2, c2))) = self.selection {
+                for row in r1..=r2.min(rows.saturating_sub(1)) {
+                    let from = if row == r1 { c1 } else { 0 };
+                    let to = if row == r2 { c2 + 1 } else { cols };
+                    let (x, y) = (
+                        tx.round() + from as f32 * tm.cw,
+                        ty.round() + row as f32 * tm.ch,
+                    );
+                    let w = to.saturating_sub(from) as f32 * tm.cw;
+                    r.rect(x, y, w, tm.ch, MARK, 0.4);
+                }
+            }
+        }
         // What has ended steps back, but stays readable.
         if state == State::Ended && z < 1.0 {
             let (y, h) = (rect.y + strip_h, rect.h - strip_h);
             r.rect(rect.x, y, rect.w, h, DEFAULT_BG, 0.5 * (1.0 - z));
         }
+    }
+
+    /// The cell of the terminal in focus under a point of the window, as row and column.
+    /// Points outside count as the nearest cell. None before the first frame in focus.
+    pub fn cell_at(&self, x: f32, y: f32) -> Option<(u16, u16)> {
+        let (ox, oy, cw, ch, rows, cols) = self.term.get().filter(|_| self.mode == Mode::Focus)?;
+        let cell = |at: f32, size: f32, count: u16| {
+            ((at / size).floor().max(0.0) as u16).min(count.saturating_sub(1))
+        };
+        Some((cell(y - oy, ch, rows), cell(x - ox, cw, cols)))
     }
 
     /// Paints the whole window. The caller has started the frame.
@@ -494,6 +532,10 @@ impl Ui {
     pub fn apply(&mut self, cmd: Cmd, states: &[State], w: f32, h: f32, now: u64) -> Effect {
         let n = states.len();
         self.message = None;
+        // Anything but marking and copying moves on: what was marked may no longer be shown.
+        if !matches!(cmd, Cmd::Select(..) | Cmd::Copy) {
+            self.selection = None;
+        }
         if cmd == Cmd::Next {
             if !self.next_waiting(states, now) && self.mode == Mode::Overview {
                 self.message = Some("nothing is waiting for you".into());
@@ -507,6 +549,18 @@ impl Ui {
             };
             self.go(mode, n, now);
             return Effect::None;
+        }
+        if self.mode == Mode::Focus && self.cursor < n {
+            match cmd {
+                Cmd::Select(r1, c1, r2, c2) => {
+                    // In reading order, whichever way it was dragged.
+                    let (a, b) = ((r1, c1), (r2, c2));
+                    self.selection = Some((a.min(b), a.max(b)));
+                    return Effect::None;
+                }
+                Cmd::Copy => return Effect::Copy(self.cursor, self.selection.take()),
+                _ => {}
+            }
         }
         if let (Cmd::Scroll(pages), Mode::Focus, true) = (cmd, self.mode, self.cursor < n) {
             return Effect::Scroll(self.cursor, pages);

@@ -70,3 +70,6 @@ Calls made by agents while building remora, newest last. One short entry each: w
     rebuilt: remora shows what GitHub knows, nothing it would have to guess.
 26. **Scripted sessions never trigger lookups.** Scenarios state worktrees and pull
     requests themselves (`worktree` and `%` lines), so images and tests need no network.
+27. **Copy works without a mouse.** Dragging marks text; `Ctrl+Shift+C` copies it, and with
+    nothing marked it copies everything the terminal shows. A mark is on cells of the
+    visible screen, so any command that moves on (scrolling, zooming out, typing) drops it.

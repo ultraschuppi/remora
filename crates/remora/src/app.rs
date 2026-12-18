@@ -28,6 +28,8 @@ struct App {
     command: Vec<String>,
     scenario: Option<Scenario>,
     scripted: bool,
+    /// The cell where the mouse button went down in the terminal in focus.
+    drag_from: Option<(u16, u16)>,
 }
 
 impl App {
@@ -88,6 +90,12 @@ impl App {
             "o" if ctrl_shift => {
                 if let (Some(web), Some(session)) = (&self.web, self.ctl.selected()) {
                     server::open_in_browser(&web.link(session.id));
+                }
+            }
+            "c" if (ctrl_shift || cmd) && focus => {
+                self.apply(Cmd::Copy);
+                if let Some(text) = self.ctl.copied.take() {
+                    let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
                 }
             }
             "v" if (ctrl_shift || cmd) && focus => {
@@ -201,12 +209,29 @@ impl ApplicationHandler<()> for App {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
+                // Dragging marks text, from where the button went down to here.
+                if let (Some((r1, c1)), Some((r2, c2))) = (
+                    self.drag_from,
+                    self.ctl.ui.cell_at(self.mouse.0, self.mouse.1),
+                ) {
+                    if (r1, c1) != (r2, c2) || self.ctl.ui.selection.is_some() {
+                        self.apply(Cmd::Select(r1, c1, r2, c2));
+                    }
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.apply(Cmd::Click(self.mouse.0, self.mouse.1)),
+            } => {
+                self.apply(Cmd::Click(self.mouse.0, self.mouse.1));
+                self.drag_from = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => self.drag_from = None,
             WindowEvent::MouseWheel { delta, .. } if self.ctl.ui.mode == Mode::Focus => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
@@ -230,6 +255,7 @@ impl ApplicationHandler<()> for App {
                 };
                 let app_cursor = session.with_screen(|s| s.application_cursor());
                 if let Some(bytes) = keys::encode(&event, self.mods, app_cursor) {
+                    self.ctl.ui.selection = None;
                     session.scroll(i32::MIN / 2);
                     session.write(&bytes);
                 }
@@ -294,6 +320,7 @@ pub fn run(
         command: command.to_vec(),
         scenario,
         scripted: false,
+        drag_from: None,
     };
     let hub = app.ctl.hub.clone();
     let web = app.web.clone();

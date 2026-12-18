@@ -23,6 +23,7 @@ remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
     Ctrl+Shift+O      open the browser view on the selected terminal
     Ctrl+Shift+V      paste (macOS: Cmd+V)
     Shift+PageUp/Down scroll the terminal back and forth
+    Ctrl+Shift+C      copy the marked text (drag to mark), or all the terminal shows
     Ctrl + - 0        text size
     Ctrl+Shift+A      new terminal running Claude Code, reporting to remora
     Ctrl+Shift+J      go to the next terminal that waits for you
@@ -39,6 +40,7 @@ remora shot --out FILE.png [--software] ...
           [--do 'STEPS']
           the window as it looks MS milliseconds into a scenario, after STEPS:
           left right up down open toggle next close yes other jump:N click:X,Y scroll:N
+          select:ROW,COL,ROW,COL copy
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal

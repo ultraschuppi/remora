@@ -253,6 +253,8 @@ impl App {
             }
             // The host keeps the history; this view has none to scroll.
             Effect::Scroll(..) => {}
+            // Copying from the browser view is not built yet.
+            Effect::Copy(..) => {}
             Effect::StartAt(i, agent) => {
                 let kind = if agent { "agent" } else { "shell" };
                 self.follow_new = self.send(&format!("start {} {kind}", ids[i]));
