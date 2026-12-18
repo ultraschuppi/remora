@@ -132,21 +132,13 @@ impl Scenario {
         all
     }
 
-    /// Plays everything up to `until_ms` at once, on the hub's fixed clock. For images.
-    /// `watched` is the index of the session the user has in focus, if any.
-    pub fn play_until(&self, hub: &Hub, until_ms: u64, watched: Option<usize>) {
-        let events = self.cast(hub);
-        if let Some(s) = watched.and_then(|i| hub.list().get(i).cloned()) {
-            s.set_watched(true);
+    /// Adds the sessions to the hub and returns a player that feeds them step by step on
+    /// the hub's fixed clock. For images and tests.
+    pub fn start(&self, hub: &Hub) -> Player {
+        Player {
+            events: self.cast(hub),
+            next: 0,
         }
-        for (at, session, bytes) in events {
-            if at > until_ms {
-                break;
-            }
-            hub.clock.set(at);
-            session.feed(&bytes);
-        }
-        hub.clock.set(until_ms);
     }
 
     /// Plays in real time on another thread. For trying the UI by hand.
@@ -165,5 +157,29 @@ impl Scenario {
                 hub.wake();
             }
         });
+    }
+}
+
+/// A scenario being played by hand: time moves only when `advance` says so.
+pub struct Player {
+    events: Vec<(u64, Arc<Session>, Vec<u8>)>,
+    next: usize,
+}
+
+impl Player {
+    /// Plays everything up to `until_ms` and leaves the clock there. A session that was
+    /// closed meanwhile just ignores its output.
+    pub fn advance(&mut self, hub: &Hub, until_ms: u64) {
+        while let Some((at, session, bytes)) = self.events.get(self.next) {
+            if *at > until_ms {
+                break;
+            }
+            hub.clock.set(*at);
+            if !session.exited() {
+                session.feed(bytes);
+            }
+            self.next += 1;
+        }
+        hub.clock.set(until_ms);
     }
 }

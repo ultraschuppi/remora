@@ -1,4 +1,4 @@
-//! The native window: all sessions, as an overview or with one in focus.
+//! The native window: turns window events into commands and terminal input, and draws.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,17 +9,17 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::control::{Cmd, Control};
 use crate::gpu::WindowGpu;
 use crate::hub::Hub;
 use crate::keys;
 use crate::scenario::Scenario;
 use crate::server::{self, Web};
-use crate::session::{Clock, Session, State};
-use crate::ui::{Mode, Ui, BACKDROP};
+use crate::session::{Clock, State};
+use crate::ui::{Mode, BACKDROP};
 
 struct App {
-    hub: Arc<Hub>,
-    ui: Ui,
+    ctl: Control,
     gpu: Option<WindowGpu>,
     web: Option<Web>,
     mods: ModifiersState,
@@ -29,59 +29,66 @@ struct App {
     scenario: Option<Scenario>,
 }
 
-impl App {
-    fn now(&self) -> u64 {
-        self.hub.clock.now()
+/// The command a key means in the overview.
+fn overview_cmd(key: &Key) -> Cmd {
+    match key {
+        Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
+        Key::Named(NamedKey::ArrowLeft) => Cmd::Left,
+        Key::Named(NamedKey::ArrowRight) => Cmd::Right,
+        Key::Named(NamedKey::ArrowUp) => Cmd::Up,
+        Key::Named(NamedKey::ArrowDown) => Cmd::Down,
+        Key::Character(s) => match s.to_lowercase().as_str() {
+            "h" => Cmd::Left,
+            "l" => Cmd::Right,
+            "k" => Cmd::Up,
+            "j" => Cmd::Down,
+            "x" => Cmd::Close,
+            "y" => Cmd::Yes,
+            d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
+                Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
+            }
+            _ => Cmd::Other,
+        },
+        _ => Cmd::Other,
     }
+}
 
+impl App {
     fn redraw(&self) {
         if let Some(gpu) = &self.gpu {
             gpu.window.request_redraw();
         }
     }
 
-    fn selected(&self) -> Option<Arc<Session>> {
-        self.hub.list().get(self.ui.cursor).cloned()
+    fn size(&self) -> (f32, f32) {
+        self.gpu.as_ref().map(|g| g.size()).unwrap_or((1.0, 1.0))
     }
 
     /// Gives every pty session the grid that fits the window when in focus.
     fn fit(&mut self) {
         if let Some(gpu) = &self.gpu {
             let (w, h) = gpu.size();
-            let (cols, rows) = self.ui.grid(&gpu.renderer, w, h);
-            self.hub.resize_all(cols, rows);
+            let (cols, rows) = self.ctl.ui.grid(&gpu.renderer, w, h);
+            self.ctl.hub.resize_all(cols, rows);
         }
         self.redraw();
     }
 
-    /// Call after the mode, the cursor or the session list changed.
-    fn sync(&mut self) {
-        let list = self.hub.list();
-        self.ui.cursor = self.ui.cursor.min(list.len().saturating_sub(1));
-        for (i, s) in list.iter().enumerate() {
-            s.set_watched(self.ui.mode == Mode::Focus && i == self.ui.cursor);
-        }
+    fn apply(&mut self, cmd: Cmd) {
+        let (w, h) = self.size();
+        self.ctl.apply(cmd, w, h);
         self.redraw();
-    }
-
-    fn set_mode(&mut self, mode: Mode) {
-        let now = self.now();
-        self.ui.set_mode(mode, now);
-        self.sync();
     }
 
     fn new_session(&mut self) {
-        match self.hub.spawn(&[]) {
-            Ok(_) => {
-                self.ui.cursor = self.hub.list().len() - 1;
-                self.set_mode(Mode::Focus);
-            }
-            Err(e) => eprintln!("remora: {e}"),
+        if let Err(e) = self.ctl.new_session() {
+            eprintln!("remora: {e}");
         }
+        self.redraw();
     }
 
     fn set_zoom(&mut self, zoom: f32) {
-        self.ui.zoom = zoom.clamp(0.5, 4.0);
+        self.ctl.ui.zoom = zoom.clamp(0.5, 4.0);
         self.fit();
     }
 
@@ -91,96 +98,37 @@ impl App {
         let ctrl_shift = ctrl && self.mods.shift_key();
         let cmd = self.mods.super_key() && cfg!(target_os = "macos");
         if ctrl && matches!(key, Key::Named(NamedKey::Tab)) {
-            let mode = if self.ui.mode == Mode::Focus {
-                Mode::Overview
-            } else {
-                Mode::Focus
-            };
-            self.set_mode(mode);
+            self.apply(Cmd::Toggle);
             return true;
         }
         let Key::Character(s) = key else {
             return false;
         };
+        let focus = self.ctl.ui.mode == Mode::Focus;
         match s.to_lowercase().as_str() {
             "n" if ctrl_shift => self.new_session(),
             "o" if ctrl_shift => {
-                if let (Some(web), Some(session)) = (&self.web, self.selected()) {
+                if let (Some(web), Some(session)) = (&self.web, self.ctl.selected()) {
                     server::open_in_browser(&web.link(session.id));
                 }
             }
-            "v" if (ctrl_shift || cmd) && self.ui.mode == Mode::Focus => {
+            "v" if (ctrl_shift || cmd) && focus => {
                 if let (Some(session), Ok(text)) = (
-                    self.selected(),
+                    self.ctl.selected(),
                     arboard::Clipboard::new().and_then(|mut c| c.get_text()),
                 ) {
                     session.paste(&text);
                 }
             }
-            "=" | "+" if ctrl || cmd => self.set_zoom(self.ui.zoom * 1.1),
+            "=" | "+" if ctrl || cmd => self.set_zoom(self.ctl.ui.zoom * 1.1),
             // Ctrl+- is also a terminal control key; the app takes it for zoom.
-            "-" | "_" if (ctrl && !self.mods.alt_key()) || cmd => self.set_zoom(self.ui.zoom / 1.1),
+            "-" | "_" if (ctrl && !self.mods.alt_key()) || cmd => {
+                self.set_zoom(self.ctl.ui.zoom / 1.1)
+            }
             "0" if ctrl || cmd => self.set_zoom(1.0),
             _ => return false,
         }
         true
-    }
-
-    fn overview_key(&mut self, key: &Key) {
-        let list = self.hub.list();
-        let n = list.len();
-        if self.ui.confirm_close {
-            self.ui.confirm_close = false;
-            if matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("y")) {
-                if let Some(session) = self.selected() {
-                    session.kill();
-                    self.hub.wake();
-                }
-            }
-            self.redraw();
-            return;
-        }
-        let cols = match &self.gpu {
-            Some(gpu) => {
-                let (w, h) = gpu.size();
-                self.ui.columns(n, w, h)
-            }
-            None => 1,
-        };
-        let cursor = self.ui.cursor;
-        let step = |by: isize| (cursor as isize + by).clamp(0, n as isize - 1) as usize;
-        match key {
-            Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) if n > 0 => {
-                self.set_mode(Mode::Focus);
-                return;
-            }
-            Key::Named(NamedKey::ArrowLeft) if n > 0 => self.ui.cursor = step(-1),
-            Key::Named(NamedKey::ArrowRight) if n > 0 => self.ui.cursor = step(1),
-            Key::Named(NamedKey::ArrowUp) if cursor >= cols => self.ui.cursor = cursor - cols,
-            Key::Named(NamedKey::ArrowDown) if cursor + cols < n => self.ui.cursor = cursor + cols,
-            Key::Character(s) => match s.to_lowercase().as_str() {
-                "h" if n > 0 => self.ui.cursor = step(-1),
-                "l" if n > 0 => self.ui.cursor = step(1),
-                "k" if cursor >= cols => self.ui.cursor = cursor - cols,
-                "j" if cursor + cols < n => self.ui.cursor = cursor + cols,
-                "n" => {
-                    self.new_session();
-                    return;
-                }
-                "x" if n > 0 => self.ui.confirm_close = true,
-                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
-                    let i = (d.as_bytes()[0] - b'0') as usize;
-                    if (1..=n).contains(&i) {
-                        self.ui.cursor = i - 1;
-                        self.set_mode(Mode::Focus);
-                        return;
-                    }
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        self.sync();
     }
 }
 
@@ -193,7 +141,7 @@ impl ApplicationHandler<()> for App {
             .with_title("remora")
             .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 760.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
-        self.ui.scale = window.scale_factor() as f32;
+        self.ctl.ui.scale = window.scale_factor() as f32;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),
         ));
@@ -207,13 +155,13 @@ impl ApplicationHandler<()> for App {
         }
         self.fit();
         if let Some(scenario) = self.scenario.take() {
-            scenario.play_live(&self.hub);
-        } else if let Err(e) = self.hub.spawn(&self.command) {
+            scenario.play_live(&self.ctl.hub);
+        } else if let Err(e) = self.ctl.hub.spawn(&self.command) {
             eprintln!("remora: {e}");
             event_loop.exit();
             return;
         }
-        self.sync();
+        self.ctl.sync();
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
@@ -223,10 +171,11 @@ impl ApplicationHandler<()> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.ui.animating(self.now()) {
+        let hub = &self.ctl.hub;
+        if self.ctl.ui.animating(hub.clock.now()) {
             self.redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
-        } else if self.hub.list().iter().any(|s| s.state() == State::Working) {
+        } else if hub.list().iter().any(|s| s.state() == State::Working) {
             // "Working" ends by time alone, so look again soon.
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(300),
@@ -237,25 +186,9 @@ impl ApplicationHandler<()> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _: ()) {
-        let focused = (self.ui.mode == Mode::Focus)
-            .then(|| self.selected().map(|s| s.id))
-            .flatten();
-        if self.hub.reap() > 0 {
-            let list = self.hub.list();
-            if list.is_empty() {
-                event_loop.exit();
-                return;
-            }
-            // The session in focus ended: back to the overview. Another one ended: stay.
-            match focused.and_then(|id| list.iter().position(|s| s.id == id)) {
-                Some(i) => self.ui.cursor = i,
-                None if focused.is_some() => {
-                    let now = self.now();
-                    self.ui.set_mode(Mode::Overview, now);
-                }
-                None => {}
-            }
-            self.sync();
+        // A session changed. When the last one ended, so does the app.
+        if self.ctl.reap() && self.gpu.is_some() {
+            event_loop.exit();
         }
         self.redraw();
     }
@@ -270,7 +203,7 @@ impl ApplicationHandler<()> for App {
                 self.fit();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.ui.scale = scale_factor as f32;
+                self.ctl.ui.scale = scale_factor as f32;
                 self.fit();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -281,22 +214,13 @@ impl ApplicationHandler<()> for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } if self.ui.mode == Mode::Overview => {
-                if let Some(gpu) = &self.gpu {
-                    let (w, h) = gpu.size();
-                    let n = self.hub.list().len();
-                    if let Some(i) = self.ui.tile_at(n, w, h, self.mouse.0, self.mouse.1) {
-                        self.ui.cursor = i;
-                        self.set_mode(Mode::Focus);
-                    }
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } if self.ui.mode == Mode::Focus => {
+            } => self.apply(Cmd::Click(self.mouse.0, self.mouse.1)),
+            WindowEvent::MouseWheel { delta, .. } if self.ctl.ui.mode == Mode::Focus => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
                 };
-                if let Some(session) = self.selected() {
+                if let Some(session) = self.ctl.selected() {
                     session.scroll(lines.round() as i32);
                 }
                 self.redraw();
@@ -305,11 +229,16 @@ impl ApplicationHandler<()> for App {
                 if self.shortcut(&event.logical_key) {
                     return;
                 }
-                if self.ui.mode == Mode::Overview {
-                    self.overview_key(&event.logical_key);
+                if self.ctl.ui.mode == Mode::Overview {
+                    let is_n = matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case("n"));
+                    if is_n && !self.ctl.ui.confirm_close {
+                        self.new_session();
+                    } else {
+                        self.apply(overview_cmd(&event.logical_key));
+                    }
                     return;
                 }
-                let Some(session) = self.selected() else {
+                let Some(session) = self.ctl.selected() else {
                     return;
                 };
                 let app_cursor = session.with_screen(|s| s.application_cursor());
@@ -319,9 +248,9 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let list = self.hub.list();
-                let now = self.now();
-                let ui = &mut self.ui;
+                let list = self.ctl.hub.list();
+                let now = self.ctl.hub.clock.now();
+                let ui = &mut self.ctl.ui;
                 if let Some(gpu) = &mut self.gpu {
                     gpu.frame(BACKDROP, |r| ui.draw(r, &list, now));
                 }
@@ -367,8 +296,7 @@ pub fn run(
         Mode::Focus
     };
     let mut app = App {
-        hub,
-        ui: Ui::new(mode, 1.0),
+        ctl: Control::new(hub, mode),
         gpu: None,
         web,
         mods: ModifiersState::empty(),

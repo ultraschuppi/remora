@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use remora_ui::control::{Cmd, Control};
 use remora_ui::hub::Hub;
 use remora_ui::render::DEFAULT_BG;
 use remora_ui::scenario::Scenario;
 use remora_ui::session::Clock;
-use remora_ui::ui::{Mode, Ui, BACKDROP};
+use remora_ui::ui::{Mode, BACKDROP};
 use remora_ui::{app, server, shot};
 
 const HELP: &str = "\
@@ -28,7 +29,9 @@ remora serve [--port N] [--cols N --rows N] [-- COMMAND...]
 remora shot --out FILE.png [--software] ...
     Render to an image without a window, one of:
       --scenario FILE --at MS [--view overview|focus] [--select N] [--size WxH]
-          the window as it looks MS milliseconds into a scenario
+          [--do 'STEPS']
+          the window as it looks MS milliseconds into a scenario, after STEPS:
+          left right up down open toggle close yes other jump:N click:X,Y wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal
 ";
@@ -43,6 +46,7 @@ struct Args {
     view: String,
     select: usize,
     size: (u32, u32),
+    steps: String,
     software: bool,
     out: Option<PathBuf>,
     input: Option<PathBuf>,
@@ -61,6 +65,7 @@ fn parse() -> Result<Args, String> {
         view: "overview".into(),
         select: 0,
         size: (1280, 800),
+        steps: String::new(),
         software: false,
         out: None,
         input: None,
@@ -104,6 +109,7 @@ fn parse() -> Result<Args, String> {
                     .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
                     .ok_or("--size looks like 1280x800")?;
             }
+            "--do" => a.steps = value("--do")?,
             "--software" => a.software = true,
             "--out" => a.out = Some(value("--out")?.into()),
             "--input" => a.input = Some(value("--input")?.into()),
@@ -120,17 +126,31 @@ fn shot(a: Args) -> Result<(), String> {
     let (w, h) = if let Some(path) = &a.scenario {
         let scenario = Scenario::load(path)?;
         let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = scenario.start(&hub);
         let focus = a.view == "focus";
-        scenario.play_until(&hub, a.at_ms, focus.then_some(a.select));
-        let mut ui = Ui::new(if focus { Mode::Focus } else { Mode::Overview }, 1.0);
-        ui.cursor = a.select;
-        let list = hub.list();
+        let mut ctl = Control::new(hub, if focus { Mode::Focus } else { Mode::Overview });
+        ctl.ui.cursor = a.select;
+        ctl.sync();
+        let mut now = a.at_ms;
+        player.advance(&ctl.hub, now);
+        // Then the commands, as a user would give them; `wait:MS` lets time pass.
+        let (w, h) = (a.size.0 as f32, a.size.1 as f32);
+        for word in a.steps.split_whitespace() {
+            if let Some(ms) = word.strip_prefix("wait:") {
+                now += ms.parse::<u64>().map_err(|_| format!("bad step {word}"))?;
+                player.advance(&ctl.hub, now);
+            } else {
+                ctl.apply(Cmd::parse(word)?, w, h);
+            }
+        }
+        let list = ctl.hub.list();
+        let ui = &mut ctl.ui;
         shot::render_png(
             a.software,
             &out,
             BACKDROP,
             |_| a.size,
-            |r| ui.draw(r, &list, a.at_ms),
+            |r| ui.draw(r, &list, now),
         )?
     } else if let Some(input) = &a.input {
         let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;

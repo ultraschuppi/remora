@@ -49,6 +49,14 @@ The web view needs one more build step:
 
 `docs/shots` holds these three images as rendered on Windows.
 
+`--do` plays commands first, as a user would give them, so every state of the UI can be
+looked at, also halfway through the zoom:
+
+    remora shot --scenario scenarios/five-agents.scn --at 12000 --do "right open wait:50" --out zoom.png
+
+`cargo test -p remora` runs the same commands against the same logic the window uses
+(`control.rs`): moving, opening, clicking, closing, and how the lights change over time.
+
 ## How it is built
 
 - `render.rs`: the renderer (wgpu). Rectangles, text and terminal screens are instanced
