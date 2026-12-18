@@ -18,6 +18,7 @@ use winit::window::{Window, WindowId};
 
 use crate::gpu::WindowGpu;
 use crate::keys;
+use crate::render::DEFAULT_BG;
 
 fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
@@ -83,7 +84,11 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Some(gpu) = self.gpu.borrow_mut().as_mut() {
-                    gpu.draw(self.parser.borrow().screen());
+                    let px = (15.0 * gpu.window.scale_factor() as f32).round();
+                    let parser = self.parser.borrow();
+                    gpu.frame(DEFAULT_BG, |r| {
+                        r.terminal(parser.screen(), 0.0, 0.0, px, true)
+                    });
                 }
             }
             _ => {}
@@ -95,8 +100,18 @@ impl ApplicationHandler<()> for App {
 pub fn start() -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
     let location = web_sys::window().ok_or("no window")?.location();
-    let key = location.hash()?.trim_start_matches("#k=").to_string();
-    let ws = WebSocket::new_with_str(&format!("ws://{}/ws", location.host()?), &key)?;
+    // The link looks like #k=KEY&s=SESSION.
+    let hash = location.hash()?;
+    let field = |name: &str| {
+        hash.trim_start_matches('#')
+            .split('&')
+            .find_map(|part| part.strip_prefix(name))
+            .unwrap_or("")
+            .to_string()
+    };
+    let (key, session) = (field("k="), field("s="));
+    let url = format!("ws://{}/ws/{session}", location.host()?);
+    let ws = WebSocket::new_with_str(&url, &key)?;
     ws.set_binary_type(BinaryType::Arraybuffer);
 
     let event_loop = EventLoop::<()>::with_user_event()

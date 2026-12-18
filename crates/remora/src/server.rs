@@ -16,6 +16,7 @@ use std::time::Duration;
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
+use crate::hub::Hub;
 use crate::session::{Msg, Session};
 
 /// Where `cargo xtask web` puts the browser build.
@@ -38,24 +39,43 @@ fn new_key() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Starts the listener and returns the link to open.
-pub fn start(session: Arc<Session>, port: u16) -> Result<String, String> {
+/// The running listener: where it is and the key its links carry.
+pub struct Web {
+    pub port: u16,
+    key: String,
+}
+
+impl Web {
+    /// The link that shows one session in a browser.
+    pub fn link(&self, session_id: u32) -> String {
+        format!(
+            "http://127.0.0.1:{}/#k={}&s={session_id}",
+            self.port, self.key
+        )
+    }
+}
+
+/// Starts the listener for all sessions of the hub.
+pub fn start(hub: Arc<Hub>, port: u16) -> Result<Web, String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
         .map_err(|e| format!("cannot listen on 127.0.0.1: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let key = new_key()?;
-    let link = format!("http://127.0.0.1:{port}/#k={key}");
+    let web = Web {
+        port,
+        key: key.clone(),
+    };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let session = session.clone();
+            let hub = hub.clone();
             let key = key.clone();
             std::thread::spawn(move || {
-                let _ = handle(stream, port, &key, &session);
+                let _ = handle(stream, port, &key, &hub);
             });
         }
     });
-    Ok(link)
+    Ok(web)
 }
 
 pub fn open_in_browser(link: &str) {
@@ -127,7 +147,7 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn handle(mut stream: TcpStream, port: u16, key: &str, session: &Session) -> std::io::Result<()> {
+fn handle(mut stream: TcpStream, port: u16, key: &str, hub: &Hub) -> std::io::Result<()> {
     let Some(req) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request");
     };
@@ -139,7 +159,7 @@ fn handle(mut stream: TcpStream, port: u16, key: &str, session: &Session) -> std
         return respond(&mut stream, "403 Forbidden", "text/plain", b"wrong host");
     }
 
-    if req.path == "/ws" {
+    if let Some(id) = req.path.strip_prefix("/ws/") {
         let origin_ok = req
             .header("origin")
             .is_some_and(|o| hosts.iter().any(|h| o == format!("http://{h}")));
@@ -150,6 +170,15 @@ fn handle(mut stream: TcpStream, port: u16, key: &str, session: &Session) -> std
         let (true, true, Some(ws_key)) = (origin_ok, key_ok, ws_key) else {
             return respond(&mut stream, "403 Forbidden", "text/plain", b"refused");
         };
+        // Looked up only after the checks, so an outsider learns nothing about sessions.
+        let Some(session) = id.parse().ok().and_then(|id| hub.get(id)) else {
+            return respond(
+                &mut stream,
+                "404 Not Found",
+                "text/plain",
+                b"no such session",
+            );
+        };
         let accept = tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
         write!(
             stream,
@@ -159,7 +188,7 @@ fn handle(mut stream: TcpStream, port: u16, key: &str, session: &Session) -> std
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_millis(10)))?;
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
-        stream_session(ws, session);
+        stream_session(ws, &session);
         return Ok(());
     }
 

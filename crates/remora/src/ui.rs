@@ -1,0 +1,364 @@
+//! What is on screen: an overview of all sessions as live tiles, and one session in focus.
+//! Both are the same card at different sizes, so moving between them is a zoom.
+
+use std::sync::Arc;
+
+use crate::render::{Renderer, DEFAULT_BG};
+use crate::session::{Session, State};
+
+pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
+const STRIP: [u8; 3] = [0x1f, 0x1f, 0x26];
+const BORDER: [u8; 3] = [0x2a, 0x2a, 0x33];
+const SELECTED: [u8; 3] = [0xd0, 0xd0, 0xd8];
+const TEXT: [u8; 3] = [0xd8, 0xd8, 0xd8];
+const DIM: [u8; 3] = [0x7c, 0x7c, 0x88];
+
+const BASE_PX: f32 = 15.0;
+const ZOOM_MS: f32 = 170.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Overview,
+    Focus,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    fn lerp(self, to: Rect, t: f32) -> Rect {
+        let f = |a: f32, b: f32| a + (b - a) * t;
+        Rect {
+            x: f(self.x, to.x),
+            y: f(self.y, to.y),
+            w: f(self.w, to.w),
+            h: f(self.h, to.h),
+        }
+    }
+
+    fn contains(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+fn light(state: State) -> [u8; 3] {
+    match state {
+        State::Working => [0xe7, 0xc5, 0x47],
+        State::Unseen => [0x7a, 0xa6, 0xda],
+        State::Idle | State::Ended => [0x5c, 0x5c, 0x66],
+    }
+}
+
+fn word(state: State) -> &'static str {
+    match state {
+        State::Working => "working",
+        State::Unseen => "unseen",
+        State::Idle => "idle",
+        State::Ended => "ended",
+    }
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else if max_chars == 0 {
+        String::new()
+    } else {
+        let mut s: String = text.chars().take(max_chars - 1).collect();
+        s.push('…');
+        s
+    }
+}
+
+pub struct Ui {
+    pub mode: Mode,
+    /// Index of the selected session: the tile with the bright border, or the one in focus.
+    pub cursor: usize,
+    /// Display scale of the window (1.0 on a plain screen, 2.0 on a high-density one).
+    pub scale: f32,
+    /// The user's text zoom.
+    pub zoom: f32,
+    /// True while the overview asks whether to close the selected session.
+    pub confirm_close: bool,
+    anim: Option<(f32, u64)>,
+}
+
+impl Ui {
+    pub fn new(mode: Mode, scale: f32) -> Ui {
+        Ui {
+            mode,
+            cursor: 0,
+            scale,
+            zoom: 1.0,
+            confirm_close: false,
+            anim: None,
+        }
+    }
+
+    fn target(&self) -> f32 {
+        if self.mode == Mode::Focus {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// 0.0 is the overview, 1.0 is focus, between is the zoom on its way.
+    fn z(&self, now: u64) -> f32 {
+        match self.anim {
+            Some((from, start)) => {
+                let t = (now.saturating_sub(start) as f32 / ZOOM_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                from + (self.target() - from) * eased
+            }
+            None => self.target(),
+        }
+    }
+
+    pub fn animating(&self, now: u64) -> bool {
+        self.anim
+            .is_some_and(|(_, start)| (now.saturating_sub(start) as f32) < ZOOM_MS)
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, now: u64) {
+        if mode != self.mode {
+            self.anim = Some((self.z(now), now));
+            self.mode = mode;
+            self.confirm_close = false;
+        }
+    }
+
+    fn base_px(&self) -> f32 {
+        (BASE_PX * self.scale * self.zoom).round()
+    }
+
+    fn label_px(&self) -> f32 {
+        (12.0 * self.scale).round()
+    }
+
+    /// Space between a card's edge and its terminal.
+    fn inset(&self) -> f32 {
+        (5.0 * self.scale).round()
+    }
+
+    fn strip_h(&self, r: &Renderer) -> f32 {
+        (r.metrics(self.label_px()).ch * 1.5).round()
+    }
+
+    /// The grid a session gets when it is in focus in a window of this size.
+    pub fn grid(&self, r: &Renderer, w: f32, h: f32) -> (u16, u16) {
+        let inset = self.inset();
+        r.grid_for(
+            self.base_px(),
+            w - 2.0 * inset,
+            h - self.strip_h(r) - 2.0 * inset,
+        )
+    }
+
+    /// Columns of tiles and the tile rectangles for `n` sessions.
+    fn tiles(&self, n: usize, w: f32, h: f32) -> (usize, Vec<Rect>) {
+        let s = self.scale;
+        let (margin, gap, top, bottom) = (18.0 * s, 14.0 * s, 44.0 * s, 36.0 * s);
+        let (aw, ah) = ((w - 2.0 * margin).max(1.0), (h - top - bottom).max(1.0));
+        let mut best = (1, 0.0f32);
+        for cols in 1..=n.max(1) {
+            let rows = n.div_ceil(cols).max(1);
+            let tw = (aw - gap * (cols as f32 - 1.0)) / cols as f32;
+            let th = (ah - gap * (rows as f32 - 1.0)) / rows as f32;
+            let fit = (tw / w).min(th / h);
+            if fit > best.1 {
+                best = (cols, fit);
+            }
+        }
+        let (cols, fit) = (best.0, best.1.min(0.62));
+        let rows = n.div_ceil(cols).max(1);
+        let (tw, th) = ((w * fit).floor(), (h * fit).floor());
+        // The block of tiles sits centred in the area.
+        let block_w = tw * cols as f32 + gap * (cols as f32 - 1.0);
+        let block_h = th * rows as f32 + gap * (rows as f32 - 1.0);
+        let (ox, oy) = (margin + (aw - block_w) / 2.0, top + (ah - block_h) / 2.0);
+        let rects = (0..n)
+            .map(|i| Rect {
+                x: (ox + (i % cols) as f32 * (tw + gap)).round(),
+                y: (oy + (i / cols) as f32 * (th + gap)).round(),
+                w: tw,
+                h: th,
+            })
+            .collect();
+        (cols, rects)
+    }
+
+    /// How many tiles sit in one row, for moving up and down.
+    pub fn columns(&self, n: usize, w: f32, h: f32) -> usize {
+        self.tiles(n, w, h).0
+    }
+
+    /// The tile under a point of the overview.
+    pub fn tile_at(&self, n: usize, w: f32, h: f32, x: f32, y: f32) -> Option<usize> {
+        self.tiles(n, w, h).1.iter().position(|t| t.contains(x, y))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn card(
+        &self,
+        r: &mut Renderer,
+        rect: Rect,
+        session: &Session,
+        selected: bool,
+        z: f32,
+        others: &[State],
+        index: usize,
+    ) {
+        let s = self.scale;
+        let rect = Rect {
+            x: rect.x.round(),
+            y: rect.y.round(),
+            w: rect.w.round(),
+            h: rect.h.round(),
+        };
+        if z < 1.0 {
+            let (b, color) = if selected {
+                ((2.0 * s).round(), SELECTED)
+            } else {
+                (s.round().max(1.0), BORDER)
+            };
+            r.rect(
+                rect.x - b,
+                rect.y - b,
+                rect.w + 2.0 * b,
+                rect.h + 2.0 * b,
+                color,
+                1.0,
+            );
+        }
+        r.rect(rect.x, rect.y, rect.w, rect.h, DEFAULT_BG, 1.0);
+
+        // The strip: light, title, and on the right the state (or, in focus, every
+        // session's light, so the others stay in sight).
+        let px = self.label_px();
+        let m = r.metrics(px);
+        let strip_h = self.strip_h(r);
+        let pad = (8.0 * s).round();
+        let ty = rect.y + ((strip_h - m.ch) / 2.0).round();
+        r.rect(rect.x, rect.y, rect.w, strip_h, STRIP, 1.0);
+        let state = session.state();
+        let mut x = rect.x + pad;
+        x += r.text(x, ty, px, light(state), "●") + m.cw;
+
+        let right_chars = if z >= 1.0 {
+            others.len() * 2
+        } else {
+            word(state).len()
+        };
+        let right_w = r.text_width(px, right_chars);
+        let room = ((rect.x + rect.w - pad - right_w - m.cw - x) / m.cw)
+            .floor()
+            .max(0.0);
+        let title = clip(&session.title(), room as usize);
+        r.text(x, ty, px, TEXT, &title);
+        let mut rx = rect.x + rect.w - pad - right_w;
+        if z >= 1.0 {
+            for (i, other) in others.iter().enumerate() {
+                let mark = if i == index { "◉" } else { "●" };
+                rx += r.text(rx, ty, px, light(*other), mark) + m.cw;
+            }
+        } else if room > 0.0 {
+            r.text(rx, ty, px, DIM, word(state));
+        }
+
+        // The terminal: as large as fits. In focus that is the base size; a tile gets a
+        // miniature of the same grid, so zooming never reflows the text.
+        let inset = self.inset();
+        let (aw, ah) = (rect.w - 2.0 * inset, rect.h - strip_h - 2.0 * inset);
+        let (cols, rows) = session.grid();
+        let max_px = if session.fixed_size() {
+            self.base_px() * 3.0
+        } else {
+            self.base_px()
+        };
+        let px = r.fit_px(cols, rows, aw, ah, max_px);
+        let tm = r.metrics(px);
+        // Tiles centre their miniature; in focus the grid starts at the corner.
+        let slack_x = (aw - tm.cw * cols as f32).max(0.0) * 0.5 * (1.0 - z);
+        let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
+        let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
+        session.with_screen(|screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
+    }
+
+    /// Paints the whole window. The caller has started the frame.
+    pub fn draw(&mut self, r: &mut Renderer, sessions: &[Arc<Session>], now: u64) {
+        let (w, h) = r.size();
+        let s = self.scale;
+        let z = self.z(now);
+        if !self.animating(now) {
+            self.anim = None;
+        }
+        let px = (13.0 * s).round();
+        let m = r.metrics(px);
+        if sessions.is_empty() {
+            let text = "no terminals    n  new terminal";
+            let tw = r.text_width(px, text.chars().count());
+            r.text((w - tw) / 2.0, (h - m.ch) / 2.0, px, DIM, text);
+            return;
+        }
+        self.cursor = self.cursor.min(sessions.len() - 1);
+        let states: Vec<State> = sessions.iter().map(|s| s.state()).collect();
+        let (_, tiles) = self.tiles(sessions.len(), w, h);
+        let full = Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        };
+
+        if z < 1.0 {
+            // Header: what needs a look, counted.
+            let margin = 18.0 * s;
+            let y = ((44.0 * s - m.ch) / 2.0).round();
+            let mut x = margin;
+            x += r.text(x, y, px, DIM, "remora") + m.cw * 3.0;
+            for state in [State::Unseen, State::Working, State::Idle] {
+                let count = states.iter().filter(|st| **st == state).count();
+                if count > 0 {
+                    x += r.text(x, y, px, light(state), "●") + m.cw;
+                    x += r.text(x, y, px, TEXT, &format!("{count} {}", word(state))) + m.cw * 3.0;
+                }
+            }
+            for (i, session) in sessions.iter().enumerate() {
+                if i != self.cursor || z == 0.0 {
+                    let selected = i == self.cursor;
+                    self.card(r, tiles[i], session, selected, 0.0, &states, i);
+                }
+            }
+            // Footer: the keys, or the question in progress.
+            let hint = if self.confirm_close {
+                format!(
+                    "close \"{}\"?    y  yes    any other key  no",
+                    clip(&sessions[self.cursor].title(), 40)
+                )
+            } else {
+                "enter  open    arrows  move    n  new    x  close    ctrl+tab  back here"
+                    .to_string()
+            };
+            let color = if self.confirm_close { TEXT } else { DIM };
+            r.text(margin, h - (36.0 * s + m.ch) / 2.0, px, color, &hint);
+        }
+        if z > 0.0 {
+            let rect = tiles[self.cursor].lerp(full, z);
+            self.card(
+                r,
+                rect,
+                &sessions[self.cursor],
+                true,
+                z,
+                &states,
+                self.cursor,
+            );
+        }
+    }
+}

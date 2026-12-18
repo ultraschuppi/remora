@@ -1,12 +1,66 @@
-//! One terminal session: a program on a pty that this process owns, plus the parsed screen.
-//! Viewers (the window, browser tabs) subscribe and get the screen state, then the raw output.
+//! One terminal session: the parsed screen plus where its output comes from. That is a
+//! program on a pty this process owns, or a script (see `scenario.rs`). Viewers (the window,
+//! browser tabs) subscribe and get the screen state, then the raw output.
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+
+/// Output newer than this counts as "working".
+const WORKING_MS: u64 = 1200;
+/// A stretch of output at least this long, seen by nobody, leaves the session "unseen".
+const BURST_MS: u64 = 1500;
+
+/// Milliseconds since the app started, or a time a test sets by hand.
+pub struct Clock {
+    start: Instant,
+    fixed: Option<AtomicU64>,
+}
+
+impl Clock {
+    pub fn real() -> Arc<Clock> {
+        Arc::new(Clock {
+            start: Instant::now(),
+            fixed: None,
+        })
+    }
+
+    pub fn fixed() -> Arc<Clock> {
+        Arc::new(Clock {
+            start: Instant::now(),
+            fixed: Some(AtomicU64::new(0)),
+        })
+    }
+
+    pub fn set(&self, ms: u64) {
+        if let Some(f) = &self.fixed {
+            f.store(ms, Ordering::Relaxed);
+        }
+    }
+
+    pub fn now(&self) -> u64 {
+        match &self.fixed {
+            Some(f) => f.load(Ordering::Relaxed),
+            None => self.start.elapsed().as_millis() as u64,
+        }
+    }
+}
+
+/// What a session is doing, as far as its output tells. Hooks will refine this later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Output is arriving.
+    Working,
+    /// It worked for a while, went quiet, and nobody has looked since.
+    Unseen,
+    Idle,
+    Ended,
+}
 
 pub enum Msg {
     Output(Vec<u8>),
@@ -14,16 +68,41 @@ pub enum Msg {
     Exited,
 }
 
+#[derive(Default)]
+struct Titles {
+    title: Option<String>,
+}
+
+impl vt100::Callbacks for Titles {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        let text = String::from_utf8_lossy(title).trim().to_string();
+        self.title = (!text.is_empty()).then_some(text);
+    }
+}
+
 struct Shared {
-    parser: vt100::Parser,
+    parser: vt100::Parser<Titles>,
     subs: Vec<Sender<Msg>>,
     exited: bool,
+    last_output: Option<u64>,
+    burst_start: u64,
+    unseen: bool,
+    watched: bool,
+}
+
+struct Pty {
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 pub struct Session {
+    pub id: u32,
+    /// Shown until the program sets a title of its own.
+    pub name: String,
     shared: Arc<Mutex<Shared>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    clock: Arc<Clock>,
+    pty: Option<Pty>,
 }
 
 fn nz(v: u16) -> NonZeroU16 {
@@ -57,13 +136,50 @@ pub fn default_command() -> Vec<String> {
     }
 }
 
+fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
+    Arc::new(Mutex::new(Shared {
+        parser: vt100::Parser::new_with_callbacks(
+            nz(rows),
+            nz(cols),
+            scrollback,
+            Titles::default(),
+        ),
+        subs: Vec::new(),
+        exited: false,
+        last_output: None,
+        burst_start: 0,
+        unseen: false,
+        watched: false,
+    }))
+}
+
+/// Takes output into the screen, passes it to the viewers and keeps the activity times.
+fn feed(shared: &Mutex<Shared>, now: u64, bytes: &[u8]) -> Vec<u8> {
+    let mut s = shared.lock().unwrap();
+    s.parser.process(bytes);
+    s.subs
+        .retain(|tx| tx.send(Msg::Output(bytes.to_vec())).is_ok());
+    if s.last_output
+        .is_none_or(|t| now.saturating_sub(t) > WORKING_MS)
+    {
+        s.burst_start = now;
+    }
+    s.last_output = Some(now);
+    if !s.watched && now - s.burst_start >= BURST_MS {
+        s.unseen = true;
+    }
+    queries(bytes, s.parser.screen())
+}
+
 impl Session {
     /// Starts `command` on a new pty. `wake` runs (on another thread) after every change.
     pub fn spawn(
+        id: u32,
         command: &[String],
         cols: u16,
         rows: u16,
-        wake: impl Fn() + Send + Sync + 'static,
+        clock: Arc<Clock>,
+        wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<Session>, String> {
         let pair = native_pty_system()
             .openpty(size(cols, rows))
@@ -80,6 +196,7 @@ impl Session {
             .spawn_command(cmd)
             .map_err(|e| format!("cannot start {}: {e}", command[0]))?;
         drop(pair.slave);
+        let killer = child.clone_killer();
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -89,17 +206,13 @@ impl Session {
                 .take_writer()
                 .map_err(|e| format!("no pty writer: {e}"))?,
         ));
-        let shared = Arc::new(Mutex::new(Shared {
-            parser: vt100::Parser::new(nz(rows), nz(cols), 5000),
-            subs: Vec::new(),
-            exited: false,
-        }));
+        let shared = new_shared(cols, rows, 5000);
 
-        let wake = Arc::new(wake);
         {
             let shared = shared.clone();
             let writer = writer.clone();
             let wake = wake.clone();
+            let clock = clock.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16384];
                 loop {
@@ -107,14 +220,7 @@ impl Session {
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     };
-                    let bytes = &buf[..n];
-                    let reply = {
-                        let mut s = shared.lock().unwrap();
-                        s.parser.process(bytes);
-                        s.subs
-                            .retain(|tx| tx.send(Msg::Output(bytes.to_vec())).is_ok());
-                        queries(bytes, s.parser.screen())
-                    };
+                    let reply = feed(&shared, clock.now(), &buf[..n]);
                     if !reply.is_empty() {
                         let mut w = writer.lock().unwrap();
                         let _ = w.write_all(&reply);
@@ -139,17 +245,50 @@ impl Session {
             });
         }
 
+        let name = std::path::Path::new(&command[0])
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| command[0].clone());
         Ok(Arc::new(Session {
+            id,
+            name,
             shared,
-            writer,
-            master: Mutex::new(pair.master),
+            clock,
+            pty: Some(Pty {
+                writer,
+                master: Mutex::new(pair.master),
+                killer: Mutex::new(killer),
+            }),
         }))
     }
 
+    /// A session with no program behind it; its output comes from `feed`.
+    pub fn scripted(id: u32, name: &str, cols: u16, rows: u16, clock: Arc<Clock>) -> Arc<Session> {
+        Arc::new(Session {
+            id,
+            name: name.to_string(),
+            shared: new_shared(cols, rows, 0),
+            clock,
+            pty: None,
+        })
+    }
+
+    /// Output for a scripted session.
+    pub fn feed(&self, bytes: &[u8]) {
+        feed(&self.shared, self.clock.now(), bytes);
+    }
+
+    /// True when the grid size is the script's and must stay as it is.
+    pub fn fixed_size(&self) -> bool {
+        self.pty.is_none()
+    }
+
     pub fn write(&self, bytes: &[u8]) {
-        let mut w = self.writer.lock().unwrap();
-        let _ = w.write_all(bytes);
-        let _ = w.flush();
+        if let Some(pty) = &self.pty {
+            let mut w = pty.writer.lock().unwrap();
+            let _ = w.write_all(bytes);
+            let _ = w.flush();
+        }
     }
 
     /// Pastes text, bracketed when the program asked for that.
@@ -165,18 +304,47 @@ impl Session {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
+        let Some(pty) = &self.pty else {
+            return;
+        };
         let mut s = self.shared.lock().unwrap();
         let (r, c) = s.parser.screen().size();
         if (r.get(), c.get()) == (rows, cols) {
             return;
         }
-        let _ = self.master.lock().unwrap().resize(size(cols, rows));
+        let _ = pty.master.lock().unwrap().resize(size(cols, rows));
         s.parser.screen_mut().set_size(nz(rows), nz(cols));
         s.subs.retain(|tx| tx.send(Msg::Size(cols, rows)).is_ok());
     }
 
+    /// Ends the program. A scripted session just counts as ended.
+    pub fn kill(&self) {
+        match &self.pty {
+            Some(pty) => {
+                let _ = pty.killer.lock().unwrap().kill();
+            }
+            None => finish(&self.shared),
+        }
+    }
+
     pub fn with_screen<R>(&self, f: impl FnOnce(&vt100::Screen) -> R) -> R {
         f(self.shared.lock().unwrap().parser.screen())
+    }
+
+    /// Columns and rows.
+    pub fn grid(&self) -> (u16, u16) {
+        let (rows, cols) = self.with_screen(|s| s.size());
+        (cols.get(), rows.get())
+    }
+
+    /// The title the program set, else the name the session started with.
+    pub fn title(&self) -> String {
+        let s = self.shared.lock().unwrap();
+        s.parser
+            .callbacks()
+            .title
+            .clone()
+            .unwrap_or_else(|| self.name.clone())
     }
 
     /// Scrolls the view back by `delta` lines (negative: towards the present).
@@ -190,6 +358,32 @@ impl Session {
 
     pub fn exited(&self) -> bool {
         self.shared.lock().unwrap().exited
+    }
+
+    /// Tells the session whether the user has it in front of them. Looking clears "unseen".
+    pub fn set_watched(&self, watched: bool) {
+        let mut s = self.shared.lock().unwrap();
+        s.watched = watched;
+        if watched {
+            s.unseen = false;
+        }
+    }
+
+    pub fn state(&self) -> State {
+        let now = self.clock.now();
+        let s = self.shared.lock().unwrap();
+        if s.exited {
+            State::Ended
+        } else if s
+            .last_output
+            .is_some_and(|t| now.saturating_sub(t) < WORKING_MS)
+        {
+            State::Working
+        } else if s.unseen {
+            State::Unseen
+        } else {
+            State::Idle
+        }
     }
 
     /// The size, the bytes that rebuild the current screen, and everything after that.

@@ -1,12 +1,10 @@
-//! A window (or browser canvas) with a wgpu surface and the terminal renderer on it.
+//! A window (or browser canvas) with a wgpu surface and the renderer on it.
 
 use std::sync::Arc;
 
 use winit::window::Window;
 
 use crate::render::Renderer;
-
-pub const BASE_FONT_PX: f32 = 15.0;
 
 pub struct WindowGpu {
     pub window: Arc<Window>,
@@ -48,8 +46,7 @@ impl WindowGpu {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("the surface does not work with this adapter")?;
         surface.configure(&device, &config);
-        let font_px = BASE_FONT_PX * window.scale_factor() as f32;
-        let renderer = Renderer::new(&device, config.format, font_px);
+        let renderer = Renderer::new(&device, config.format);
         Ok(WindowGpu {
             window,
             surface,
@@ -69,13 +66,13 @@ impl WindowGpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Columns and rows that fit into the window at the current font size.
-    pub fn grid(&self) -> (u16, u16) {
-        self.renderer
-            .grid_for(self.config.width, self.config.height)
+    /// Window size in pixels.
+    pub fn size(&self) -> (f32, f32) {
+        (self.config.width as f32, self.config.height as f32)
     }
 
-    pub fn draw(&mut self, screen: &vt100::Screen) {
+    /// Draws one frame: `paint` puts it together, then it goes to the window.
+    pub fn frame(&mut self, clear: [u8; 3], paint: impl FnOnce(&mut Renderer)) {
         use wgpu::CurrentSurfaceTexture as T;
         let frame = match self.surface.get_current_texture() {
             T::Success(f) | T::Suboptimal(f) => f,
@@ -87,14 +84,14 @@ impl WindowGpu {
             _ => return,
         };
         let view = frame.texture.create_view(&Default::default());
-        self.renderer.draw(
-            &self.device,
-            &self.queue,
-            &view,
-            (self.config.width, self.config.height),
-            screen,
-        );
+        self.renderer
+            .begin((self.config.width, self.config.height), clear);
+        paint(&mut self.renderer);
+        let again = self.renderer.end(&self.device, &self.queue, &view);
         self.window.pre_present_notify();
         self.queue.present(frame);
+        if again {
+            self.window.request_redraw();
+        }
     }
 }

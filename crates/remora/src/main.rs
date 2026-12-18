@@ -1,24 +1,36 @@
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use remora_ui::session::{default_command, Session};
+use remora_ui::hub::Hub;
+use remora_ui::render::DEFAULT_BG;
+use remora_ui::scenario::Scenario;
+use remora_ui::session::Clock;
+use remora_ui::ui::{Mode, Ui, BACKDROP};
 use remora_ui::{app, server, shot};
 
 const HELP: &str = "\
-remora [--port N | --no-web] [-- COMMAND...]
-    Open a window with one terminal. Without COMMAND it runs your shell.
-    Ctrl+Shift+O opens the web view, Ctrl+Shift+V pastes, Ctrl +/-/0 zooms.
+remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
+    Open the window. Without COMMAND the first terminal runs your shell.
+    With --scenario the terminals are scripted (see scenarios/).
+
+    Ctrl+Tab          overview <-> the selected terminal
+    Ctrl+Shift+N      new terminal
+    Ctrl+Shift+O      open the selected terminal in a browser
+    Ctrl+Shift+V      paste (macOS: Cmd+V)
+    Ctrl + - 0        text size
+    In the overview:  arrows or hjkl move, Enter opens, n new, x close, 1-9 jump
 
 remora serve [--port N] [--cols N --rows N] [-- COMMAND...]
-    No window: run the terminal and print the link to its web view.
+    No window: run one terminal and print the link to its web view.
 
-remora shot --out FILE.png [--cols N --rows N --font-px N] [--software]
-            [--input FILE | --wait MS -- COMMAND...]
-    Render a terminal to an image without a window. --input feeds recorded terminal
-    output; otherwise COMMAND runs for at most --wait milliseconds (default 1500).
+remora shot --out FILE.png [--software] ...
+    Render to an image without a window, one of:
+      --scenario FILE --at MS [--view overview|focus] [--select N] [--size WxH]
+          the window as it looks MS milliseconds into a scenario
+      --input FILE [--cols N --rows N --font-px N]
+          recorded terminal output, as one bare terminal
 ";
 
 struct Args {
@@ -27,10 +39,14 @@ struct Args {
     cols: u16,
     rows: u16,
     font_px: f32,
-    wait_ms: u64,
+    at_ms: u64,
+    view: String,
+    select: usize,
+    size: (u32, u32),
     software: bool,
     out: Option<PathBuf>,
     input: Option<PathBuf>,
+    scenario: Option<PathBuf>,
     command: Vec<String>,
 }
 
@@ -41,10 +57,14 @@ fn parse() -> Result<Args, String> {
         cols: 100,
         rows: 30,
         font_px: 16.0,
-        wait_ms: 1500,
+        at_ms: 0,
+        view: "overview".into(),
+        select: 0,
+        size: (1280, 800),
         software: false,
         out: None,
         input: None,
+        scenario: None,
         command: Vec::new(),
     };
     let mut it = std::env::args().skip(1).peekable();
@@ -69,55 +89,93 @@ fn parse() -> Result<Args, String> {
             "--cols" => a.cols = num("--cols", value("--cols")?)?.clamp(2, 500) as u16,
             "--rows" => a.rows = num("--rows", value("--rows")?)?.clamp(1, 300) as u16,
             "--font-px" => a.font_px = num("--font-px", value("--font-px")?)? as f32,
-            "--wait" => a.wait_ms = num("--wait", value("--wait")?)? as u64,
+            "--at" => a.at_ms = num("--at", value("--at")?)? as u64,
+            "--select" => a.select = num("--select", value("--select")?)? as usize,
+            "--view" => {
+                a.view = value("--view")?;
+                if !["overview", "focus"].contains(&a.view.as_str()) {
+                    return Err("--view is overview or focus".into());
+                }
+            }
+            "--size" => {
+                let v = value("--size")?;
+                a.size = v
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .ok_or("--size looks like 1280x800")?;
+            }
             "--software" => a.software = true,
             "--out" => a.out = Some(value("--out")?.into()),
             "--input" => a.input = Some(value("--input")?.into()),
+            "--scenario" => a.scenario = Some(value("--scenario")?.into()),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
         }
     }
-    if a.command.is_empty() {
-        a.command = default_command();
-    }
     Ok(a)
+}
+
+fn shot(a: Args) -> Result<(), String> {
+    let out = a.out.ok_or("shot needs --out FILE.png")?;
+    let (w, h) = if let Some(path) = &a.scenario {
+        let scenario = Scenario::load(path)?;
+        let hub = Hub::new(Clock::fixed(), || {});
+        let focus = a.view == "focus";
+        scenario.play_until(&hub, a.at_ms, focus.then_some(a.select));
+        let mut ui = Ui::new(if focus { Mode::Focus } else { Mode::Overview }, 1.0);
+        ui.cursor = a.select;
+        let list = hub.list();
+        shot::render_png(
+            a.software,
+            &out,
+            BACKDROP,
+            |_| a.size,
+            |r| ui.draw(r, &list, a.at_ms),
+        )?
+    } else if let Some(input) = &a.input {
+        let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(a.rows).unwrap(),
+            NonZeroU16::new(a.cols).unwrap(),
+            0,
+        );
+        parser.process(&bytes);
+        let (cols, rows, px) = (a.cols as f32, a.rows as f32, a.font_px);
+        shot::render_png(
+            a.software,
+            &out,
+            DEFAULT_BG,
+            |r| {
+                let m = r.metrics(px);
+                ((cols * m.cw) as u32, (rows * m.ch) as u32)
+            },
+            |r| r.terminal(parser.screen(), 0.0, 0.0, px, true),
+        )?
+    } else {
+        return Err("shot needs --scenario FILE or --input FILE".into());
+    };
+    println!("{} {w}x{h}", out.display());
+    Ok(())
 }
 
 fn run(a: Args) -> Result<(), String> {
     match a.mode.as_str() {
-        "shot" => {
-            let out = a.out.ok_or("shot needs --out FILE.png")?;
-            let (w, h) = if let Some(input) = a.input {
-                let bytes =
-                    std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
-                let mut parser = vt100::Parser::new(
-                    NonZeroU16::new(a.rows).unwrap(),
-                    NonZeroU16::new(a.cols).unwrap(),
-                    0,
-                );
-                parser.process(&bytes);
-                shot::render_png(parser.screen(), a.font_px, a.software, &out)?
-            } else {
-                let session = Session::spawn(&a.command, a.cols, a.rows, || {})?;
-                let end = Instant::now() + Duration::from_millis(a.wait_ms);
-                while Instant::now() < end && !session.exited() {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                session.with_screen(|s| shot::render_png(s, a.font_px, a.software, &out))?
-            };
-            println!("{} {w}x{h}", out.display());
-            Ok(())
-        }
+        "shot" => shot(a),
         "serve" => {
-            let session: Arc<Session> = Session::spawn(&a.command, a.cols, a.rows, || {})?;
-            let link = server::start(session.clone(), a.port.unwrap_or(4791))?;
-            println!("web view: {link}");
+            let hub = Hub::new(Clock::real(), || {});
+            hub.resize_all(a.cols, a.rows);
+            let session = hub.spawn(&a.command)?;
+            let web = server::start(hub.clone(), a.port.unwrap_or(4791))?;
+            println!("web view: {}", web.link(session.id));
             while !session.exited() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             Ok(())
         }
-        _ => app::run(&a.command, a.port),
+        _ => {
+            let scenario = a.scenario.as_deref().map(Scenario::load).transpose()?;
+            app::run(&a.command, a.port, scenario)
+        }
     }
 }
 

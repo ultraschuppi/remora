@@ -1,4 +1,4 @@
-//! Draws a terminal screen with wgpu: one instanced quad per background, glyph and cursor.
+//! Draws frames with wgpu: rectangles, text and terminal screens, all as instanced quads.
 //! The target is any texture view, so a window, a browser canvas and an offscreen image
 //! all go through the same code.
 
@@ -10,7 +10,7 @@ use fontdue::{Font, FontSettings};
 pub const DEFAULT_FG: [u8; 3] = [0xd8, 0xd8, 0xd8];
 pub const DEFAULT_BG: [u8; 3] = [0x16, 0x16, 0x1a];
 const CURSOR: [u8; 3] = [0xb4, 0xb4, 0xb4];
-const ATLAS: u32 = 1024;
+const ATLAS: u32 = 2048;
 
 const SHADER: &str = r#"
 struct U { screen: vec2<f32>, pad: vec2<f32> };
@@ -64,57 +64,12 @@ struct Glyph {
     ymin: f32,
 }
 
-/// Glyph cache: rasterized on the CPU on first use, packed in rows into one R8 texture.
-struct Atlas {
-    pixels: Vec<u8>,
-    glyphs: HashMap<char, Option<Glyph>>,
-    x: u32,
-    y: u32,
-    row_h: u32,
-    dirty: bool,
-}
-
-impl Atlas {
-    fn new() -> Self {
-        let mut a = Atlas {
-            pixels: vec![0; (ATLAS * ATLAS) as usize],
-            glyphs: HashMap::new(),
-            x: 0,
-            y: 0,
-            row_h: 0,
-            dirty: true,
-        };
-        a.reset();
-        a
-    }
-
-    fn reset(&mut self) {
-        self.pixels.fill(0);
-        self.glyphs.clear();
-        // A 2x2 white block at the origin: solid quads sample its middle.
-        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            self.pixels[(y * ATLAS + x) as usize] = 255;
-        }
-        self.x = 3;
-        self.y = 0;
-        self.row_h = 2;
-        self.dirty = true;
-    }
-
-    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        if self.x + w + 1 > ATLAS {
-            self.x = 0;
-            self.y += self.row_h + 1;
-            self.row_h = 0;
-        }
-        if self.y + h + 1 > ATLAS || w + 1 > ATLAS {
-            return None;
-        }
-        let at = (self.x, self.y);
-        self.x += w + 1;
-        self.row_h = self.row_h.max(h);
-        Some(at)
-    }
+/// Cell size and baseline of the terminal font at one pixel size.
+#[derive(Clone, Copy, Debug)]
+pub struct Metrics {
+    pub cw: f32,
+    pub ch: f32,
+    pub ascent: f32,
 }
 
 pub struct Renderer {
@@ -126,15 +81,19 @@ pub struct Renderer {
     instance_cap: usize,
     srgb_target: bool,
     fonts: Vec<Font>,
-    atlas: Atlas,
-    px: f32,
-    cell_w: f32,
-    cell_h: f32,
-    ascent: f32,
+    // Glyph cache: rasterized on the CPU on first use, per character and pixel size, packed
+    // in rows into one R8 texture.
+    glyphs: HashMap<(char, u16), Option<Glyph>>,
+    pack: (u32, u32, u32),
+    uploads: Vec<(u32, u32, u32, u32, Vec<u8>)>,
+    atlas_was_reset: bool,
+    list: Vec<Inst>,
+    size: (u32, u32),
+    clear: [u8; 3],
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, font_px: f32) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let mut fonts = vec![
             Font::from_bytes(epaint_default_fonts::HACK_REGULAR, FontSettings::default())
                 .expect("bundled font"),
@@ -147,7 +106,7 @@ impl Renderer {
         fonts.extend(system_fallback_fonts());
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("term"),
+            label: Some("quads"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -177,7 +136,7 @@ impl Renderer {
             ..Default::default()
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("term"),
+            label: Some("quads"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -208,7 +167,7 @@ impl Renderer {
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("term"),
+            label: Some("quads"),
             layout: &layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -226,13 +185,13 @@ impl Renderer {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("term"),
+            label: Some("quads"),
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
         let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("term"),
+            label: Some("quads"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -264,24 +223,25 @@ impl Renderer {
             cache: None,
         });
 
-        let instance_cap = 4096;
-        let instances = Self::instance_buffer(device, instance_cap);
+        let instance_cap = 8192;
         let mut r = Renderer {
             pipeline,
             bind_group,
             uniform,
             texture,
-            instances,
+            instances: Self::instance_buffer(device, instance_cap),
             instance_cap,
             srgb_target: format.has_srgb_suffix(),
             fonts,
-            atlas: Atlas::new(),
-            px: 0.0,
-            cell_w: 1.0,
-            cell_h: 1.0,
-            ascent: 0.0,
+            glyphs: HashMap::new(),
+            pack: (0, 0, 0),
+            uploads: Vec::new(),
+            atlas_was_reset: false,
+            list: Vec::new(),
+            size: (1, 1),
+            clear: DEFAULT_BG,
         };
-        r.set_font_px(font_px);
+        r.reset_atlas();
         r
     }
 
@@ -294,77 +254,90 @@ impl Renderer {
         })
     }
 
-    pub fn font_px(&self) -> f32 {
-        self.px
+    fn reset_atlas(&mut self) {
+        self.glyphs.clear();
+        // A 2x2 white block at the origin: solid quads sample its middle.
+        self.uploads.push((0, 0, 2, 2, vec![255; 4]));
+        self.pack = (3, 0, 2);
     }
 
-    pub fn set_font_px(&mut self, px: f32) {
-        let px = px.clamp(6.0, 96.0).round();
-        if px == self.px {
-            return;
+    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let (mut x, mut y, mut row_h) = self.pack;
+        if x + w + 1 > ATLAS {
+            x = 0;
+            y += row_h + 1;
+            row_h = 0;
         }
-        self.px = px;
+        if y + h + 1 > ATLAS || w + 1 > ATLAS {
+            return None;
+        }
+        self.pack = (x + w + 1, y, row_h.max(h));
+        Some((x, y))
+    }
+
+    /// Cell size of the terminal font at `px`.
+    pub fn metrics(&self, px: f32) -> Metrics {
+        // Cell sizes stay fractional and each cell is rounded to a pixel when drawn. That
+        // keeps small sizes (the tiles of the overview) from wasting a pixel per cell.
         let font = &self.fonts[0];
         let lm = font
             .horizontal_line_metrics(px)
             .expect("font has line metrics");
-        self.ascent = lm.ascent.round();
-        self.cell_h = (lm.ascent - lm.descent + lm.line_gap).ceil().max(1.0);
-        self.cell_w = font.metrics('M', px).advance_width.ceil().max(1.0);
-        self.atlas.reset();
+        Metrics {
+            cw: font.metrics('M', px).advance_width.max(0.5),
+            ch: (lm.ascent - lm.descent + lm.line_gap).max(0.5),
+            ascent: lm.ascent.round(),
+        }
     }
 
-    /// Cell size in pixels.
-    pub fn cell_size(&self) -> (f32, f32) {
-        (self.cell_w, self.cell_h)
-    }
-
-    /// How many columns and rows fit into a target of this size.
-    pub fn grid_for(&self, width: u32, height: u32) -> (u16, u16) {
-        let cols = (width as f32 / self.cell_w).floor().clamp(2.0, 1000.0);
-        let rows = (height as f32 / self.cell_h).floor().clamp(1.0, 1000.0);
+    /// How many columns and rows fit into `w` x `h` pixels at `px`.
+    pub fn grid_for(&self, px: f32, w: f32, h: f32) -> (u16, u16) {
+        let m = self.metrics(px);
+        let cols = (w / m.cw).floor().clamp(2.0, 1000.0);
+        let rows = (h / m.ch).floor().clamp(1.0, 1000.0);
         (cols as u16, rows as u16)
     }
 
-    fn glyph(&mut self, ch: char) -> Option<Glyph> {
-        if let Some(g) = self.atlas.glyphs.get(&ch) {
+    /// The largest font size (in quarter pixels, at most `max_px`) at which a grid fits
+    /// into `w` x `h`.
+    pub fn fit_px(&self, cols: u16, rows: u16, w: f32, h: f32, max_px: f32) -> f32 {
+        let unit = self.metrics(100.0);
+        let by_w = w / cols as f32 / unit.cw * 100.0;
+        let by_h = h / rows as f32 / unit.ch * 100.0;
+        ((by_w.min(by_h) * 4.0).floor() / 4.0).clamp(1.0, max_px)
+    }
+
+    fn glyph(&mut self, ch: char, px: f32) -> Option<Glyph> {
+        let key = (ch, (px * 4.0).round() as u16);
+        if let Some(g) = self.glyphs.get(&key) {
             return *g;
         }
-        let made = self.rasterize(ch);
-        self.atlas.glyphs.insert(ch, made);
+        let made = self.rasterize(ch, px);
+        self.glyphs.insert(key, made);
         made
     }
 
-    fn rasterize(&mut self, ch: char) -> Option<Glyph> {
+    fn rasterize(&mut self, ch: char, px: f32) -> Option<Glyph> {
         // The first font that has the glyph wins. Fallback fonts are drawn a little smaller
         // so their symbols stay inside one or two cells. No font: draw nothing.
         let idx = self.fonts.iter().position(|f| f.has_glyph(ch))?;
-        let px = if idx == 0 {
-            self.px
-        } else {
-            (self.px * 0.85).round()
-        };
+        let px = if idx == 0 { px } else { px * 0.85 };
         let (m, bitmap) = self.fonts[idx].rasterize(ch, px);
         if m.width == 0 || m.height == 0 {
             return None;
         }
         let (w, h) = (m.width as u32, m.height as u32);
-        let (x, y) = match self.atlas.alloc(w, h) {
+        let (x, y) = match self.alloc(w, h) {
             Some(at) => at,
             None => {
-                // Full: start over. The frame being built keeps a few stale quads for one
-                // frame; the next frame is clean.
-                self.atlas.reset();
-                self.atlas.alloc(w, h)?
+                // Full: start over. Quads already in this frame point at stale places, so
+                // `end` asks for one more frame.
+                self.reset_atlas();
+                self.atlas_was_reset = true;
+                self.alloc(w, h)?
             }
         };
-        for row in 0..h {
-            let dst = ((y + row) * ATLAS + x) as usize;
-            let src = (row * w) as usize;
-            self.atlas.pixels[dst..dst + w as usize]
-                .copy_from_slice(&bitmap[src..src + w as usize]);
-        }
-        self.atlas.dirty = true;
+        self.uploads.push((x, y, w, h, bitmap));
         let a = ATLAS as f32;
         Some(Glyph {
             uv: [
@@ -396,34 +369,80 @@ impl Renderer {
         [f(rgb[0]), f(rgb[1]), f(rgb[2]), alpha]
     }
 
-    fn solid(&self, x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3]) -> Inst {
+    fn solid(&self, x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3], alpha: f32) -> Inst {
         let t = 1.0 / ATLAS as f32;
         Inst {
             rect: [x, y, w, h],
             uv: [t, t, t, t],
-            color: self.color(rgb, 1.0),
+            color: self.color(rgb, alpha),
         }
     }
 
-    /// Draws `screen` into `view`, which is `size` pixels large. The grid sits at the top left.
-    pub fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        view: &wgpu::TextureView,
-        size: (u32, u32),
-        screen: &vt100::Screen,
-    ) {
+    /// Starts a frame for a target of `size` pixels. Later calls paint over earlier ones.
+    pub fn begin(&mut self, size: (u32, u32), clear: [u8; 3]) {
+        self.list.clear();
+        self.size = size;
+        self.clear = clear;
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        (self.size.0 as f32, self.size.1 as f32)
+    }
+
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3], alpha: f32) {
+        if w > 0.0 && h > 0.0 {
+            let inst = self.solid(x.round(), y.round(), w.round(), h.round(), rgb, alpha);
+            self.list.push(inst);
+        }
+    }
+
+    /// One line of text with its top left at (x, y). Returns the width it took.
+    pub fn text(&mut self, x: f32, y: f32, px: f32, rgb: [u8; 3], text: &str) -> f32 {
+        let px = px.round().max(1.0);
+        let m = self.metrics(px);
+        let (x, y) = (x.round(), y.round());
+        let mut col = 0.0;
+        for c in text.chars() {
+            if c != ' ' {
+                if let Some(g) = self.glyph(c, px) {
+                    let cx = x + (col * m.cw).round();
+                    let gx = if g.w + g.xmin > m.cw {
+                        cx + ((m.cw - g.w) / 2.0).round()
+                    } else {
+                        cx + g.xmin
+                    };
+                    let inst = Inst {
+                        rect: [gx, y + m.ascent - g.ymin - g.h, g.w, g.h],
+                        uv: g.uv,
+                        color: self.color(rgb, 1.0),
+                    };
+                    self.list.push(inst);
+                }
+            }
+            col += 1.0;
+        }
+        col * m.cw
+    }
+
+    /// Width of `chars` characters at `px`.
+    pub fn text_width(&self, px: f32, chars: usize) -> f32 {
+        self.metrics(px).cw * chars as f32
+    }
+
+    /// A terminal screen with its top left at (x, y), drawn at font size `px`.
+    pub fn terminal(&mut self, screen: &vt100::Screen, x: f32, y: f32, px: f32, cursor: bool) {
+        let px = ((px * 4.0).round() / 4.0).max(1.0);
+        let m = self.metrics(px);
+        let (ox, oy) = (x.round(), y.round());
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
-        let (cw, ch) = (self.cell_w, self.cell_h);
-        let cursor = if screen.hide_cursor() || screen.scrollback() > 0 {
+        let (cw, ch) = (m.cw, m.ch);
+        let cursor = if !cursor || screen.hide_cursor() || screen.scrollback() > 0 {
             None
         } else {
             Some(screen.cursor_position())
         };
 
-        let mut backs: Vec<Inst> = Vec::new();
         let mut fronts: Vec<Inst> = Vec::new();
         for row in 0..rows {
             for col in 0..cols {
@@ -446,13 +465,19 @@ impl Renderer {
                     fg = DEFAULT_BG;
                 }
                 let span = if cell.is_wide() { 2.0 } else { 1.0 };
-                let (x, y) = (col as f32 * cw, row as f32 * ch);
+                let (x, y) = (
+                    ox + (col as f32 * cw).round(),
+                    oy + (row as f32 * ch).round(),
+                );
+                let cell_w = ox + ((col as f32 + span) * cw).round() - x;
+                let cell_h = oy + ((row as f32 + 1.0) * ch).round() - y;
                 if bg != DEFAULT_BG {
-                    backs.push(self.solid(x, y, cw * span, ch, bg));
+                    let inst = self.solid(x, y, cell_w, cell_h, bg, 1.0);
+                    self.list.push(inst);
                 }
                 if cell.underline() {
-                    let t = (self.px / 14.0).round().max(1.0);
-                    fronts.push(self.solid(x, y + self.ascent + t, cw * span, t, fg));
+                    let t = (px / 14.0).round().max(1.0);
+                    fronts.push(self.solid(x, y + m.ascent + t, cell_w, t, fg, 1.0));
                 }
                 let Some(c) = cell.contents().chars().next() else {
                     continue;
@@ -460,67 +485,73 @@ impl Renderer {
                 if c == ' ' {
                     continue;
                 }
-                if let Some(g) = self.glyph(c) {
+                if let Some(g) = self.glyph(c, px) {
                     // Centre glyphs that are wider than their cells (symbols from the
-                    // fallback font); normal glyphs keep their own bearing.
+                    // fallback fonts); normal glyphs keep their own bearing.
                     let avail = cw * span;
                     let gx = if g.w + g.xmin > avail {
                         x + ((avail - g.w) / 2.0).round()
                     } else {
                         x + g.xmin
                     };
-                    let gy = y + self.ascent - g.ymin - g.h;
                     fronts.push(Inst {
-                        rect: [gx, gy, g.w, g.h],
+                        rect: [gx, y + m.ascent - g.ymin - g.h, g.w, g.h],
                         uv: g.uv,
                         color: self.color(fg, 1.0),
                     });
                 }
             }
         }
-        backs.append(&mut fronts);
-        let all = backs;
+        self.list.append(&mut fronts);
+    }
 
-        if self.atlas.dirty {
+    /// Sends the frame to `view`. Returns true when the frame should be drawn once more
+    /// (the glyph cache was rebuilt while it was being put together).
+    pub fn end(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+    ) -> bool {
+        for (x, y, w, h, pixels) in self.uploads.drain(..) {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
                     mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &self.atlas.pixels,
+                &pixels,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(ATLAS),
-                    rows_per_image: Some(ATLAS),
+                    bytes_per_row: Some(w),
+                    rows_per_image: Some(h),
                 },
                 wgpu::Extent3d {
-                    width: ATLAS,
-                    height: ATLAS,
+                    width: w,
+                    height: h,
                     depth_or_array_layers: 1,
                 },
             );
-            self.atlas.dirty = false;
         }
-        if all.len() > self.instance_cap {
-            self.instance_cap = all.len().next_power_of_two();
+        if self.list.len() > self.instance_cap {
+            self.instance_cap = self.list.len().next_power_of_two();
             self.instances = Self::instance_buffer(device, self.instance_cap);
         }
-        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&all));
+        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.list));
         queue.write_buffer(
             &self.uniform,
             0,
-            bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, 0.0, 0.0]),
+            bytemuck::cast_slice(&[self.size.0 as f32, self.size.1 as f32, 0.0, 0.0]),
         );
 
-        let clear = self.color(DEFAULT_BG, 1.0);
+        let clear = self.color(self.clear, 1.0);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("term"),
+            label: Some("frame"),
         });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("term"),
+                label: Some("frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -540,9 +571,10 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instances.slice(..));
-            pass.draw(0..4, 0..all.len() as u32);
+            pass.draw(0..4, 0..self.list.len() as u32);
         }
         queue.submit([encoder.finish()]);
+        std::mem::take(&mut self.atlas_was_reset)
     }
 }
 

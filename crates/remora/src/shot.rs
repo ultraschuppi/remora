@@ -1,24 +1,28 @@
-//! Renders a terminal screen to a PNG without opening a window. This is how an agent (or a
-//! test) looks at the UI.
+//! Renders a frame to a PNG without opening a window. This is how an agent (or a test)
+//! looks at the UI.
 
 use std::path::Path;
 
 use crate::render::Renderer;
 
+/// `size` picks the image size once the renderer exists (it knows the font metrics);
+/// `paint` puts the frame together.
 pub fn render_png(
-    screen: &vt100::Screen,
-    font_px: f32,
     software: bool,
     out: &Path,
+    clear: [u8; 3],
+    size: impl FnOnce(&Renderer) -> (u32, u32),
+    paint: impl FnOnce(&mut Renderer),
 ) -> Result<(u32, u32), String> {
-    pollster::block_on(render(screen, font_px, software, out))
+    pollster::block_on(render(software, out, clear, size, paint))
 }
 
 async fn render(
-    screen: &vt100::Screen,
-    font_px: f32,
     software: bool,
     out: &Path,
+    clear: [u8; 3],
+    size: impl FnOnce(&Renderer) -> (u32, u32),
+    paint: impl FnOnce(&mut Renderer),
 ) -> Result<(u32, u32), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let mut adapter = None;
@@ -44,11 +48,9 @@ async fn render(
         .map_err(|e| format!("no graphics device: {e}"))?;
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut renderer = Renderer::new(&device, format, font_px);
-    let (cw, ch) = renderer.cell_size();
-    let (rows, cols) = screen.size();
-    let width = (cols.get() as f32 * cw) as u32;
-    let height = (rows.get() as f32 * ch) as u32;
+    let mut renderer = Renderer::new(&device, format);
+    let (width, height) = size(&renderer);
+    let (width, height) = (width.clamp(1, 8192), height.clamp(1, 8192));
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shot"),
@@ -66,7 +68,9 @@ async fn render(
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    renderer.draw(&device, &queue, &view, (width, height), screen);
+    renderer.begin((width, height), clear);
+    paint(&mut renderer);
+    renderer.end(&device, &queue, &view);
 
     let stride = (width * 4).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
