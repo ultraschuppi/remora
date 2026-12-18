@@ -201,6 +201,10 @@ pub fn edit_settings(path: &Path, exe: &str, install: bool) -> Result<String, St
 
 /// Finds Claude Code on the PATH. Returns the command line that starts it.
 pub fn find_claude() -> Option<Vec<String>> {
+    // Named outright, for a Claude Code that is not on the PATH.
+    if let Some(program) = std::env::var_os("REMORA_CLAUDE").filter(|p| !p.is_empty()) {
+        return Some(vec![program.to_string_lossy().to_string()]);
+    }
     let path = std::env::var_os("PATH")?;
     let names: &[&str] = if cfg!(windows) {
         &["claude.exe", "claude.cmd", "claude.bat"]

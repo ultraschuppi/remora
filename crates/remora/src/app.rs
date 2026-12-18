@@ -28,6 +28,8 @@ struct App {
     command: Vec<String>,
     scenario: Option<Scenario>,
     scripted: bool,
+    /// Whether to start again what ran last time, and to remember what runs now.
+    restore: bool,
     /// The cell where the mouse button went down in the terminal in focus.
     drag_from: Option<(u16, u16)>,
     /// The window's current name, and whether the user is in it.
@@ -148,10 +150,24 @@ impl ApplicationHandler<()> for App {
         self.scripted = self.scenario.is_some();
         if let Some(scenario) = self.scenario.take() {
             scenario.play_live(&self.ctl.hub);
-        } else if let Err(e) = self.ctl.hub.spawn(&self.command, None) {
-            eprintln!("remora: {e}");
-            event_loop.exit();
-            return;
+        } else {
+            // With no program named, pick up what ran when remora was last closed.
+            let file = self
+                .restore
+                .then(server::sessions_file)
+                .and_then(Result::ok);
+            let saved = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+            let restored = saved.map_or(0, |text| self.ctl.hub.restore(&text));
+            if restored == 0 {
+                if let Err(e) = self.ctl.hub.spawn(&self.command, None) {
+                    eprintln!("remora: {e}");
+                    event_loop.exit();
+                    return;
+                }
+            }
+            if let Some(file) = file {
+                self.ctl.hub.persist(file);
+            }
         }
         if !self.scripted {
             self.ctl.hub.watch_places();
@@ -305,6 +321,7 @@ pub fn run(
     command: &[String],
     port: Option<u16>,
     scenario: Option<Scenario>,
+    restore: bool,
 ) -> Result<(), String> {
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -346,6 +363,7 @@ pub fn run(
         command: command.to_vec(),
         scenario,
         scripted: false,
+        restore: restore && command.is_empty(),
         drag_from: None,
         title: "remora".into(),
         focused: true,
@@ -356,6 +374,7 @@ pub fn run(
     let result = event_loop
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
+    hub.freeze();
     hub.cleanup();
     if let Some(web) = web {
         web.unregister();

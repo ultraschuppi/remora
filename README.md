@@ -24,6 +24,20 @@ are kept as inspiration, not as requirements.
 - **Scenarios:** scripted terminals instead of real ones, to try the UI and to render it to
   images without a window. See `scenarios/five-agents.scn`.
 
+## After a restart
+
+remora remembers which terminals run: the folder of each, and for Claude Code the
+conversation. Started again with no program named, after closing the window, a crash
+or a reboot, it opens a shell or Claude Code in each of those folders, and each agent
+picks up its conversation (`claude --resume`). A shell in which you started Claude Code
+by hand comes back as that agent too.
+
+What is running inside a shell is not brought back, nor its scrollback: the terminals
+themselves end with remora. A terminal you closed is forgotten; a folder that no longer
+exists is skipped; a program named on the command line is not remembered. `--fresh`
+starts with one new shell and leaves the remembered list alone. If Claude Code is not
+on the PATH, name it in `REMORA_CLAUDE`.
+
 ## When remora is not in front
 
 The window and the browser tab are named after who waits: `2 need you · remora`. When
@@ -153,6 +167,8 @@ looked at, also halfway through the zoom:
   without one; checks and reviews only against recorded `gh` answers.
 - Text typed by an input method does not reach a terminal in the browser view. Pasting
   there was tried with a made-up paste event, not with the real paste key.
+- Restoring is tried with shells across a hard stop. Resuming a conversation is tested
+  only up to the command remora starts, not with a real Claude Code.
 - The hook path is tested with a stand-in program, not yet with a real Claude Code.
 - If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state;
   after five minutes without a sign the tile says "quiet" and for how long.

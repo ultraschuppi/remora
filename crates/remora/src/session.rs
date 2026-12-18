@@ -19,6 +19,26 @@ use crate::git::{self, Pr};
 
 /// Output newer than this counts as "working".
 const WORKING_MS: u64 = 1200;
+/// What a terminal was started as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The user's shell.
+    Shell,
+    /// Claude Code.
+    Agent,
+    /// Some other program; remora does not start it again by itself.
+    Other,
+}
+
+/// One terminal as remembered between runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub dir: PathBuf,
+    pub agent: bool,
+    /// Claude Code's name for the conversation, when it told.
+    pub resume: Option<String>,
+}
+
 /// An agent that says it works but gave no sign for this long is called quiet: it may
 /// have died without saying so.
 const QUIET_MS: u64 = 5 * 60 * 1000;
@@ -115,6 +135,10 @@ struct Shared {
     pr: Option<Pr>,
     /// When the agent last reported anything.
     last_hook: Option<u64>,
+    /// Claude Code's own name for the conversation running here, from its hooks.
+    agent_id: Option<String>,
+    /// What was started here, as far as remora can start it again.
+    kind: Kind,
 }
 
 struct Pty {
@@ -133,6 +157,8 @@ pub struct Session {
     /// The folder it was started in, when one was named.
     pub start_dir: Option<PathBuf>,
     /// True for a worktree with no terminal: a tile that only offers to start one.
+    /// The program and its arguments; empty for what has none.
+    pub command: Vec<String>,
     pub dormant: bool,
     /// A branch to show instead of reading it from disk (a scripted worktree).
     shown_branch: Option<String>,
@@ -189,6 +215,8 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         branch: None,
         pr: None,
         last_hook: None,
+        agent_id: None,
+        kind: Kind::Other,
     }))
 }
 
@@ -306,6 +334,7 @@ impl Session {
             shared,
             clock,
             start_dir: cwd.map(Path::to_path_buf),
+            command: command.to_vec(),
             dormant: false,
             shown_branch: None,
             pty: Some(Pty {
@@ -325,6 +354,7 @@ impl Session {
             clock,
             pty: None,
             start_dir: None,
+            command: Vec::new(),
             dormant: false,
             shown_branch: None,
         })
@@ -508,6 +538,36 @@ impl Session {
         }
     }
 
+    /// Keeps the conversation of an agent that could not be started this time, so it is
+    /// not forgotten: the next start tries again.
+    pub fn remember_agent(&self, resume: Option<&str>) {
+        let mut s = self.shared.lock().unwrap();
+        s.kind = Kind::Agent;
+        s.agent_id = resume.map(str::to_string);
+    }
+
+    pub fn set_kind(&self, kind: Kind) {
+        self.shared.lock().unwrap().kind = kind;
+    }
+
+    /// What it takes to start this again after remora was closed: the folder, and for an
+    /// agent the conversation to resume. None for what remora cannot bring back: a
+    /// program named on the command line, a tile without a terminal, something ended.
+    pub fn saved(&self) -> Option<Saved> {
+        if self.dormant || self.pty.is_none() {
+            return None;
+        }
+        let dir = self.dir()?;
+        let s = self.shared.lock().unwrap();
+        // A shell in which an agent runs comes back as that agent.
+        let agent = s.kind == Kind::Agent || s.agent_id.is_some();
+        (!s.exited && s.kind != Kind::Other).then(|| Saved {
+            dir,
+            agent,
+            resume: s.agent_id.clone(),
+        })
+    }
+
     pub fn pr(&self) -> Option<Pr> {
         self.shared.lock().unwrap().pr.clone()
     }
@@ -535,6 +595,7 @@ impl Session {
             clock,
             pty: None,
             start_dir: Some(dir.to_path_buf()),
+            command: Vec::new(),
             dormant: true,
             shown_branch: shown_branch.map(str::to_string),
         });
@@ -573,12 +634,16 @@ impl Session {
         let now = self.clock.now();
         let mut s = self.shared.lock().unwrap();
         s.last_hook = Some(now);
+        if let Some(id) = text("session_id") {
+            s.agent_id = Some(id);
+        }
         if let Some(cwd) = text("cwd") {
             s.branch = git::branch_of(Path::new(&cwd));
             s.cwd = Some(cwd);
         }
         if name == "SessionEnd" {
             s.agent = None;
+            s.agent_id = None;
             return;
         }
         let watched = s.watched();
