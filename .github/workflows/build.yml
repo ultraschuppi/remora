@@ -1,6 +1,6 @@
 name: build
+# Manual only for now: testing happens locally until CI becomes relevant.
 on:
-  push:
   workflow_dispatch:
 
 jobs:
