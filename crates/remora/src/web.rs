@@ -12,13 +12,13 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{BinaryType, HtmlCanvasElement, MessageEvent, WebSocket};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
 
-use crate::board::{Badge, Cmd, Effect, State, Tile, Tone};
+use crate::board::{copy_text, paste_bytes, Badge, Cmd, Effect, State, Tile, Tone};
 use crate::gpu::WindowGpu;
 use crate::keys;
 use crate::ui::{Mode, Ui, BACKDROP};
@@ -27,6 +27,20 @@ use crate::ui::{Mode, Ui, BACKDROP};
 const FRAME_OUTPUT: u8 = 0;
 const FRAME_SIZE: u8 = 1;
 const FRAME_SCREEN: u8 = 2;
+
+/// Hands text to the browser's clipboard. It may refuse, outside a key press or click.
+fn write_clipboard(text: &str) {
+    let clipboard = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &"navigator".into()).ok())
+        .and_then(|n| js_sys::Reflect::get(&n, &"clipboard".into()).ok());
+    let write = clipboard
+        .as_ref()
+        .and_then(|c| js_sys::Reflect::get(c, &"writeText".into()).ok())
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    if let (Some(write), Some(clipboard)) = (write, clipboard) {
+        let _ = write.call1(&clipboard, &text.into());
+    }
+}
 
 fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
@@ -101,7 +115,7 @@ impl Board {
             let text = |key: &str| item[key].as_str().map(str::to_string);
             let parser = match old.iter().position(|m| m.id == id) {
                 Some(i) => old.swap_remove(i).parser,
-                None => vt100::Parser::new(nz(30), nz(100), 0),
+                None => vt100::Parser::new(nz(30), nz(100), 5000),
             };
             self.mirrors.push(Mirror {
                 id,
@@ -144,7 +158,7 @@ impl Board {
             }
             FRAME_SCREEN if payload.len() >= 4 => {
                 let (cols, rows) = size(payload);
-                mirror.parser = vt100::Parser::new(nz(rows), nz(cols), 0);
+                mirror.parser = vt100::Parser::new(nz(rows), nz(cols), 5000);
                 mirror.parser.process(&payload[4..]);
             }
             _ => {}
@@ -170,6 +184,10 @@ struct App {
     /// True after asking the host for a new session: zoom into it when it shows up.
     follow_new: bool,
     newest: u32,
+    /// The cell where the mouse button went down in the terminal in focus.
+    drag_from: Option<(u16, u16)>,
+    /// Text the browser handed over on a paste, until it is sent on.
+    pasted: Rc<RefCell<Option<String>>>,
     /// What the host was last told this view is looking at.
     watching: u32,
 }
@@ -177,6 +195,39 @@ struct App {
 impl App {
     fn now(&self) -> u64 {
         (js_sys::Date::now() - self.start) as u64
+    }
+
+    /// Scrolls a mirror back by lines or by pages of its own height.
+    fn scroll(&self, id: u32, amount: i32, pages: bool) {
+        let mut board = self.board.borrow_mut();
+        if let Some(mirror) = board.mirrors.iter_mut().find(|m| m.id == id) {
+            let (rows, _) = mirror.parser.screen().size();
+            let lines = if pages {
+                amount.saturating_mul((rows.get() as i32 - 1).max(1))
+            } else {
+                amount
+            };
+            let now = mirror.parser.screen().scrollback() as i32;
+            mirror
+                .parser
+                .screen_mut()
+                .set_scrollback(now.saturating_add(lines).max(0) as usize);
+        }
+    }
+
+    /// Sends input to a session and returns its view to the newest line.
+    fn input(&mut self, id: u32, bytes: &[u8]) {
+        self.ui.selection = None;
+        self.scroll(id, i32::MIN / 2, false);
+        let mut message = id.to_be_bytes().to_vec();
+        message.extend_from_slice(bytes);
+        let _ = self.ws.send_with_u8_array(&message);
+    }
+
+    fn bracketed(&self, id: u32) -> bool {
+        let board = self.board.borrow();
+        let mirror = board.mirrors.iter().find(|m| m.id == id);
+        mirror.is_some_and(|m| m.parser.screen().bracketed_paste())
     }
 
     fn redraw(&self) {
@@ -251,10 +302,15 @@ impl App {
             Effect::Start(agent) => {
                 self.follow_new = self.send(if agent { "agent" } else { "new" });
             }
-            // The host keeps the history; this view has none to scroll.
-            Effect::Scroll(..) => {}
-            // Copying from the browser view is not built yet.
-            Effect::Copy(..) => {}
+            // This view keeps its own history, from the moment it connected.
+            Effect::Scroll(i, pages) => self.scroll(ids[i], pages, true),
+            Effect::Copy(i, span) => {
+                let board = self.board.borrow();
+                let text = copy_text(board.mirrors[i].parser.screen(), span);
+                if !text.is_empty() {
+                    write_clipboard(&text);
+                }
+            }
             Effect::StartAt(i, agent) => {
                 let kind = if agent { "agent" } else { "shell" };
                 self.follow_new = self.send(&format!("start {} {kind}", ids[i]));
@@ -302,6 +358,11 @@ impl ApplicationHandler<()> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        let pasted = self.pasted.borrow_mut().take();
+        if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
+            let bytes = paste_bytes(&text, self.bracketed(id));
+            self.input(id, &bytes);
+        }
         self.reconcile();
         self.redraw();
     }
@@ -320,12 +381,38 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
+                if let (Some((r1, c1)), Some((r2, c2))) =
+                    (self.drag_from, self.ui.cell_at(self.mouse.0, self.mouse.1))
+                {
+                    if (r1, c1) != (r2, c2) || self.ui.selection.is_some() {
+                        self.apply(Cmd::Select(r1, c1, r2, c2));
+                    }
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.apply(Cmd::Click(self.mouse.0, self.mouse.1)),
+            } => {
+                self.apply(Cmd::Click(self.mouse.0, self.mouse.1));
+                self.drag_from = self.ui.cell_at(self.mouse.0, self.mouse.1);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => self.drag_from = None,
+            WindowEvent::MouseWheel { delta, .. } if self.ui.mode == Mode::Focus => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
+                };
+                if let Some(id) = self.selected {
+                    self.ui.selection = None;
+                    self.scroll(id, lines.round() as i32, false);
+                }
+                self.redraw();
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let Some(cmd) = keys::global_cmd(&event, self.mods.get()) {
                     self.apply(cmd);
@@ -335,18 +422,25 @@ impl ApplicationHandler<()> for App {
                     self.apply(keys::overview_cmd(&event.logical_key));
                     return;
                 }
+                // Ctrl+Shift+C copies; so does Ctrl+C while something is marked.
+                let mods = self.mods.get();
+                let is_c =
+                    matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case("c"));
+                if is_c && mods.control_key() && (mods.shift_key() || self.ui.selection.is_some()) {
+                    self.apply(Cmd::Copy);
+                    return;
+                }
                 let Some(id) = self.selected else {
                     return;
                 };
-                let board = self.board.borrow();
-                let Some(mirror) = board.mirrors.iter().find(|m| m.id == id) else {
-                    return;
+                let app_cursor = {
+                    let board = self.board.borrow();
+                    let mirror = board.mirrors.iter().find(|m| m.id == id);
+                    mirror.is_some_and(|m| m.parser.screen().application_cursor())
                 };
-                let app_cursor = mirror.parser.screen().application_cursor();
-                if let Some(bytes) = keys::encode(&event, self.mods.get(), app_cursor) {
-                    let mut message = id.to_be_bytes().to_vec();
-                    message.extend_from_slice(&bytes);
-                    let _ = self.ws.send_with_u8_array(&message);
+                if let Some(bytes) = keys::encode(&event, mods, app_cursor) {
+                    self.input(id, &bytes);
+                    self.redraw();
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -433,6 +527,11 @@ pub fn start() -> Result<(), JsValue> {
             state.set(ModifiersState::ALT, ev.alt_key());
             state.set(ModifiersState::SUPER, ev.meta_key());
             mods.set(state);
+            // The paste key belongs to the browser: only then does it hand over the text.
+            // So the canvas never sees it, and never holds it back.
+            if ev.key().eq_ignore_ascii_case("v") && (ev.ctrl_key() || ev.meta_key()) {
+                ev.stop_propagation();
+            }
         })
     };
     // Capturing, so this runs before the canvas gets the key.
@@ -445,6 +544,31 @@ pub fn start() -> Result<(), JsValue> {
         )?;
     }
     on_key.forget();
+
+    // A paste arrives as the browser's own event; no key press carries the text.
+    let pasted = Rc::new(RefCell::new(None));
+    let on_paste = {
+        let pasted = pasted.clone();
+        let proxy = proxy.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let data = js_sys::Reflect::get(&ev, &"clipboardData".into()).ok();
+            let get = data
+                .as_ref()
+                .and_then(|d| js_sys::Reflect::get(d, &"getData".into()).ok())
+                .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+            let text = get
+                .zip(data)
+                .and_then(|(f, d)| f.call1(&d, &"text".into()).ok())
+                .and_then(|v| v.as_string());
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                ev.prevent_default();
+                *pasted.borrow_mut() = Some(text);
+                let _ = proxy.send_event(());
+            }
+        })
+    };
+    target.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref())?;
+    on_paste.forget();
 
     event_loop.spawn_app(App {
         board,
@@ -460,6 +584,8 @@ pub fn start() -> Result<(), JsValue> {
         follow_new: false,
         newest: 0,
         watching: 0,
+        drag_from: None,
+        pasted,
     });
     Ok(())
 }

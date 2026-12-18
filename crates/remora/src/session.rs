@@ -19,6 +19,9 @@ use crate::git::{self, Pr};
 
 /// Output newer than this counts as "working".
 const WORKING_MS: u64 = 1200;
+/// An agent that says it works but gave no sign for this long is called quiet: it may
+/// have died without saying so.
+const QUIET_MS: u64 = 5 * 60 * 1000;
 /// A stretch of output at least this long, seen by nobody, leaves the session "unseen".
 const BURST_MS: u64 = 1500;
 
@@ -110,6 +113,8 @@ struct Shared {
     branch: Option<String>,
     /// The pull request of that branch, as last looked up.
     pr: Option<Pr>,
+    /// When the agent last reported anything.
+    last_hook: Option<u64>,
 }
 
 struct Pty {
@@ -183,6 +188,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         cwd: None,
         branch: None,
         pr: None,
+        last_hook: None,
     }))
 }
 
@@ -345,13 +351,7 @@ impl Session {
     /// Pastes text, bracketed when the program asked for that.
     pub fn paste(&self, text: &str) {
         let bracketed = self.with_screen(|s| s.bracketed_paste());
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        if bracketed {
-            let clean = text.replace("\x1b[201~", "");
-            self.write(format!("\x1b[200~{clean}\x1b[201~").as_bytes());
-        } else {
-            self.write(text.as_bytes());
-        }
+        self.write(&crate::board::paste_bytes(text, bracketed));
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -453,11 +453,19 @@ impl Session {
     /// A few words on the state, when hooks gave some: why the agent waits, or the tool
     /// it is using.
     pub fn note(&self) -> Option<String> {
+        let now = self.clock.now();
         let s = self.shared.lock().unwrap();
         let agent = s.agent.as_ref().filter(|_| !s.exited)?;
+        // Neither a report nor output for a long time: say so, rather than "working".
+        let last = s.last_hook.max(s.last_output).unwrap_or(now);
+        let quiet = now.saturating_sub(last);
+        let quiet = (quiet >= QUIET_MS).then(|| format!("quiet {}m", quiet / 60_000));
         match &agent.need {
             Some(need) => Some(need.clone()),
-            None if agent.working => agent.tool.clone(),
+            None if agent.working => match (agent.tool.clone(), quiet) {
+                (Some(tool), Some(quiet)) => Some(format!("{tool} \u{b7} {quiet}")),
+                (tool, quiet) => tool.or(quiet),
+            },
             None => None,
         }
     }
@@ -562,7 +570,9 @@ impl Session {
         let Some(name) = text("hook_event_name") else {
             return;
         };
+        let now = self.clock.now();
         let mut s = self.shared.lock().unwrap();
+        s.last_hook = Some(now);
         if let Some(cwd) = text("cwd") {
             s.branch = git::branch_of(Path::new(&cwd));
             s.cwd = Some(cwd);

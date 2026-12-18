@@ -65,6 +65,13 @@ impl App {
         self.fit();
     }
 
+    fn copy(&mut self) {
+        self.apply(Cmd::Copy);
+        if let Some(text) = self.ctl.copied.take() {
+            let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
+        }
+    }
+
     fn set_zoom(&mut self, zoom: f32) {
         self.ctl.ui.zoom = zoom.clamp(0.5, 4.0);
         self.fit();
@@ -92,12 +99,7 @@ impl App {
                     server::open_in_browser(&web.link(session.id));
                 }
             }
-            "c" if (ctrl_shift || cmd) && focus => {
-                self.apply(Cmd::Copy);
-                if let Some(text) = self.ctl.copied.take() {
-                    let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
-                }
-            }
+            "c" if (ctrl_shift || cmd) && focus => self.copy(),
             "v" if (ctrl_shift || cmd) && focus => {
                 if let (Some(session), Ok(text)) = (
                     self.ctl.selected(),
@@ -248,6 +250,13 @@ impl ApplicationHandler<()> for App {
                 }
                 if self.ctl.ui.mode == Mode::Overview {
                     self.apply(keys::overview_cmd(&event.logical_key));
+                    return;
+                }
+                // Ctrl+C copies while something is marked, as terminals on Windows do.
+                let is_c =
+                    matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case("c"));
+                if is_c && self.mods.control_key() && self.ctl.ui.selection.is_some() {
+                    self.copy();
                     return;
                 }
                 let Some(session) = self.ctl.selected() else {
