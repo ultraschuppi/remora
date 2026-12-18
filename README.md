@@ -65,6 +65,7 @@ you.
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | drag with the mouse | mark text in the terminal in focus |
+| `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
 | in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
@@ -138,13 +139,13 @@ looked at, also halfway through the zoom:
 
 - Symbols outside the two bundled fonts come from system fonts on the desktop and are
   missing in the browser. Bold and italic are drawn as regular.
-- The browser view cannot resize terminals or scroll back, and tiny tiles are harder to
-  read there than in the window.
-- No mouse reporting. Marking and copying work in the window only, on what the terminal
-  shows right now; the browser view cannot copy yet.
-- The pull request lookup is tested against recorded `gh` answers and against a branch
-  without a pull request, not yet against a real pull request with checks.
-- Text typed by an input method or pasted does not reach a terminal in the browser view;
-  key presses do.
+- The browser view cannot resize terminals, its history starts when it connects, and tiny
+  tiles are harder to read there than in the window.
+- No mouse reporting. Marking and copying work on what the terminal shows right now.
+- The pull request lookup was tried against one real draft pull request and a branch
+  without one; checks and reviews only against recorded `gh` answers.
+- Text typed by an input method does not reach a terminal in the browser view. Pasting
+  there was tried with a made-up paste event, not with the real paste key.
 - The hook path is tested with a stand-in program, not yet with a real Claude Code.
-- If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state.
+- If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state;
+  after five minutes without a sign the tile says "quiet" and for how long.

@@ -105,13 +105,7 @@ impl Control {
             Effect::None => {}
             Effect::Start(agent) => self.new_session(agent),
             Effect::Copy(i, span) => {
-                let text = list[i].with_screen(|s| match span {
-                    Some(((r1, c1), (r2, c2))) => s.contents_between(r1, c1, r2, c2 + 1),
-                    None => s.contents(),
-                });
-                // Without the blanks a terminal pads its lines and its end with.
-                let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-                let text = lines.join("\n").trim_end().to_string();
+                let text = list[i].with_screen(|s| crate::board::copy_text(s, span));
                 if !text.is_empty() {
                     self.copied = Some(text);
                 }
@@ -487,5 +481,28 @@ $2000
         // Moving on drops a mark.
         run(&mut ctl, "select:0,0,0,4 scroll:1");
         assert_eq!(ctl.ui.selection, None);
+    }
+
+    #[test]
+    fn an_agent_that_works_without_a_sign_for_long_is_called_quiet() {
+        let text = concat!(
+            "session one\n",
+            "^0 {\"hook_event_name\":\"UserPromptSubmit\"}\n",
+            "^1000 {\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\"}\n",
+            "@2000 running\n",
+        );
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 60_000);
+        let session = ctl.hub.list()[0].clone();
+        assert_eq!(session.note().as_deref(), Some("Bash"));
+        // Twelve minutes later nothing has come: still "working", but honestly so.
+        ctl.hub.clock.set(2000 + 12 * 60_000);
+        assert_eq!(session.state(), State::Working);
+        assert_eq!(session.note().as_deref(), Some("Bash \u{b7} quiet 12m"));
+        // Any sign ends the quiet.
+        session.hook("{\"hook_event_name\":\"PostToolUse\"}");
+        assert_eq!(session.note().as_deref(), Some("Bash"));
     }
 }

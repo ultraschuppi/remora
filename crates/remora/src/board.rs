@@ -193,3 +193,26 @@ pub enum Effect {
     /// Close the session at this index for good.
     Close(usize),
 }
+
+/// The text of a screen as it goes to the clipboard: the marked cells, or all that is shown,
+/// without the blanks a terminal pads its lines and its end with.
+pub fn copy_text(screen: &vt100::Screen, span: Option<Span>) -> String {
+    let text = match span {
+        Some(((r1, c1), (r2, c2))) => screen.contents_between(r1, c1, r2, c2 + 1),
+        None => screen.contents(),
+    };
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    lines.join("\n").trim_end().to_string()
+}
+
+/// Pasted text as the program in a terminal expects it.
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        // The end mark inside the text would end the paste early.
+        let clean = text.replace("\x1b[201~", "");
+        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
+    } else {
+        text.into_bytes()
+    }
+}

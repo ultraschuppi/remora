@@ -73,3 +73,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
 27. **Copy works without a mouse.** Dragging marks text; `Ctrl+Shift+C` copies it, and with
     nothing marked it copies everything the terminal shows. A mark is on cells of the
     visible screen, so any command that moves on (scrolling, zooming out, typing) drops it.
+28. **The browser view keeps its own history and clipboard path.** It scrolls back through
+    what arrived since it connected. Pasting uses the browser's paste event, so the paste
+    key is left to the browser and never reaches the terminal as a key. Copying uses the
+    browser's clipboard. `Ctrl+C` copies while text is marked, in window and browser.
+29. **A silent "working" is called quiet, not ended.** remora cannot know that an agent
+    died without its closing hook. After five minutes with neither a hook nor output the
+    tile adds "quiet Nm" to what it says. The light stays as it is.
