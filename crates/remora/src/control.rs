@@ -101,6 +101,11 @@ impl Control {
         match self.ui.apply(cmd, &states, w, h, self.hub.clock.now()) {
             Effect::None => {}
             Effect::Start(agent) => self.new_session(agent),
+            Effect::Scroll(i, pages) => {
+                let (_, rows) = list[i].grid();
+                // One line stays in sight, to keep one's place.
+                list[i].scroll(pages * (rows as i32 - 1).max(1));
+            }
             Effect::Close(i) => {
                 list[i].kill();
                 // A scripted session is gone at once; a program takes a moment and
@@ -386,5 +391,27 @@ $2000
         ctl.sync();
         player.advance(&ctl.hub, 6500);
         assert_eq!(finishes.state(), State::Idle);
+    }
+
+    #[test]
+    fn scrolling_pages_back_and_forth_in_focus_only() {
+        let text = "session long 40x10\n@0 start\\n\n@+10x60 line\\n\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 5000);
+        let session = ctl.hub.list()[0].clone();
+        let back = || session.with_screen(|s| s.scrollback());
+        run(&mut ctl, "scroll:1");
+        assert_eq!(back(), 0);
+        run(&mut ctl, "open scroll:1 scroll:1");
+        assert_eq!(back(), 18);
+        run(&mut ctl, "scroll:-1");
+        assert_eq!(back(), 9);
+        // Never past the newest line or the oldest.
+        run(&mut ctl, "scroll:-5");
+        assert_eq!(back(), 0);
+        run(&mut ctl, "scroll:99");
+        assert_eq!(back(), 52);
     }
 }

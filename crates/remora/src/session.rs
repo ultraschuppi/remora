@@ -300,7 +300,7 @@ impl Session {
         Arc::new(Session {
             id,
             name: name.to_string(),
-            shared: new_shared(cols, rows, 0),
+            shared: new_shared(cols, rows, 5000),
             clock,
             pty: None,
         })

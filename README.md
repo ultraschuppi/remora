@@ -48,6 +48,7 @@ you.
 | `Ctrl+Shift+J` | go to the next terminal that waits for you |
 | `Ctrl+Shift+O` | open the browser view on the selected terminal |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
+| `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | `Ctrl` with `+` `-` `0` | text size |
 | in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
 

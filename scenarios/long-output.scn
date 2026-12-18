@@ -1,0 +1,11 @@
+# One terminal with more output than fits, to try scrolling back. All names are made up.
+#
+# Image:    remora shot --scenario scenarios/long-output.scn --at 3000 --view focus --do "scroll:1" --out scroll.png
+
+session build-log 80x20
+@0 \e]0;build: full log\x07
+@0 $ make all\n
+@+20x30 compiling module\n
+@+20 \e[33mwarning:\e[0m unused variable `retries` in src/net/client.rs\n
+@+20x30 linking object\n
+@+20 \e[32mdone\e[0m in 41s\n$ 

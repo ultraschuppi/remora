@@ -243,6 +243,8 @@ impl App {
             Effect::Start(agent) => {
                 self.follow_new = self.send(if agent { "agent" } else { "new" });
             }
+            // The host keeps the history; this view has none to scroll.
+            Effect::Scroll(..) => {}
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
             }

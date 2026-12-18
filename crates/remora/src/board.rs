@@ -79,6 +79,8 @@ pub enum Cmd {
     Agent,
     /// Select session number N (from 1) and zoom into it.
     Jump(usize),
+    /// Scroll the terminal in focus back by this many pages (negative: forward).
+    Scroll(i32),
     /// A click at a point of the window.
     Click(f32, f32),
 }
@@ -102,6 +104,8 @@ impl Cmd {
             _ => {
                 if let Some(n) = word.strip_prefix("jump:") {
                     Cmd::Jump(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(n) = word.strip_prefix("scroll:") {
+                    Cmd::Scroll(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(at) = word.strip_prefix("click:") {
                     let (x, y) = at
                         .split_once(',')
@@ -123,6 +127,8 @@ pub enum Effect {
     None,
     /// Start a session: Claude Code when true, else the user's shell.
     Start(bool),
+    /// Scroll the session at this index back by this many pages.
+    Scroll(usize, i32),
     /// Close the session at this index for good.
     Close(usize),
 }

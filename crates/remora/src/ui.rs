@@ -277,13 +277,19 @@ impl Ui {
             .enumerate()
             .filter(|(i, st)| *i != index && **st == State::NeedsYou)
             .count();
+        let mut back = 0;
+        session.screen(&mut |screen| back = screen.scrollback());
+        let scrolled = match back {
+            0 => String::new(),
+            n => format!("{n} lines back \u{b7} shift+pgdn   "),
+        };
         let notice = match waiting {
             0 => String::new(),
             1 => "1 needs you \u{b7} ctrl+shift+j   ".to_string(),
             n => format!("{n} need you \u{b7} ctrl+shift+j   "),
         };
         let right_chars = if z >= 1.0 {
-            notice.chars().count() + others.len() * 2
+            scrolled.chars().count() + notice.chars().count() + others.len() * 2
         } else {
             label.chars().count()
         };
@@ -302,6 +308,7 @@ impl Ui {
         }
         let mut rx = rect.x + rect.w - pad - right_w;
         if z >= 1.0 {
+            rx += r.text(rx, ty, px, TEXT, &scrolled);
             rx += r.text(rx, ty, px, NEED, &notice);
             for (i, other) in others.iter().enumerate() {
                 let mark = if i == index { "◉" } else { "●" };
@@ -467,6 +474,9 @@ impl Ui {
             };
             self.go(mode, n, now);
             return Effect::None;
+        }
+        if let (Cmd::Scroll(pages), Mode::Focus, true) = (cmd, self.mode, self.cursor < n) {
+            return Effect::Scroll(self.cursor, pages);
         }
         if self.mode == Mode::Focus {
             return Effect::None;

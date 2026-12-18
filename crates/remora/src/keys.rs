@@ -125,6 +125,8 @@ pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
     match &ev.logical_key {
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("h") => Some(Cmd::Toggle),
         Key::Named(NamedKey::Tab) if ctrl => Some(Cmd::Toggle),
+        Key::Named(NamedKey::PageUp) if mods.shift_key() => Some(Cmd::Scroll(1)),
+        Key::Named(NamedKey::PageDown) if mods.shift_key() => Some(Cmd::Scroll(-1)),
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("j") => Some(Cmd::Next),
         _ => None,
     }

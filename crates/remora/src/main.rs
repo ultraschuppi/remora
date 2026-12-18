@@ -22,6 +22,7 @@ remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
     Ctrl+Shift+N      new terminal running your shell
     Ctrl+Shift+O      open the browser view on the selected terminal
     Ctrl+Shift+V      paste (macOS: Cmd+V)
+    Shift+PageUp/Down scroll the terminal back and forth
     Ctrl + - 0        text size
     Ctrl+Shift+A      new terminal running Claude Code, reporting to remora
     Ctrl+Shift+J      go to the next terminal that waits for you
@@ -37,7 +38,7 @@ remora shot --out FILE.png [--software] ...
       --scenario FILE --at MS [--view overview|focus] [--select N] [--size WxH]
           [--do 'STEPS']
           the window as it looks MS milliseconds into a scenario, after STEPS:
-          left right up down open toggle next close yes other jump:N click:X,Y
+          left right up down open toggle next close yes other jump:N click:X,Y scroll:N
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal
