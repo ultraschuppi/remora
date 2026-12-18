@@ -84,3 +84,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     after how many terminals wait. The window asks the system for attention once when one
     more starts waiting and the user is elsewhere; no sounds, no notification popups, which
     would need permissions and settings.
+31. **Terminals come back by being started again, not by being kept alive.** remora writes
+    down the folder of each terminal and, for Claude Code, the conversation its hooks name;
+    the next start opens them again, agents with `claude --resume`. This also survives a
+    reboot, which a background process holding the terminals would not, and it needs no
+    tmux. The price: what ran inside a plain shell is gone, and so is the scrollback.
+32. **Only what the user closed is forgotten.** A terminal closed with `x` leaves the list
+    at once. Any other change is written once it has lasted a few seconds, and nothing is
+    written while remora closes: when the machine shuts down terminals die just before
+    remora does, and that must not empty the list. Starting an agent again is starting a
+    program, not typing into a terminal; remora still never sends keys on its own.

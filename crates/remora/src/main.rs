@@ -14,8 +14,10 @@ use remora_ui::{app, server, shot};
 use serde_json::json;
 
 const HELP: &str = "\
-remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
-    Open the window. Without COMMAND the first terminal runs your shell.
+remora [--port N | --no-web] [--fresh] [--scenario FILE] [-- COMMAND...]
+    Opens the window. With no COMMAND it starts again what ran when remora was
+    last closed: a shell or Claude Code in each folder, agents with their
+    conversations (claude --resume). --fresh starts with one new shell instead.
     With --scenario the terminals are scripted (see scenarios/).
 
     Ctrl+Tab          overview <-> the selected terminal (also Ctrl+Shift+H)
@@ -80,6 +82,7 @@ struct Args {
     size: (u32, u32),
     steps: String,
     software: bool,
+    fresh: bool,
     out: Option<PathBuf>,
     input: Option<PathBuf>,
     scenario: Option<PathBuf>,
@@ -99,6 +102,7 @@ fn parse() -> Result<Args, String> {
         size: (1280, 800),
         steps: String::new(),
         software: false,
+        fresh: false,
         out: None,
         input: None,
         scenario: None,
@@ -123,6 +127,7 @@ fn parse() -> Result<Args, String> {
             }
             "--port" => a.port = Some(num("--port", value("--port")?)? as u16),
             "--no-web" => a.port = None,
+            "--fresh" => a.fresh = true,
             "--cols" => a.cols = num("--cols", value("--cols")?)?.clamp(2, 500) as u16,
             "--rows" => a.rows = num("--rows", value("--rows")?)?.clamp(1, 300) as u16,
             "--font-px" => a.font_px = num("--font-px", value("--font-px")?)? as f32,
@@ -219,7 +224,17 @@ fn run(a: Args) -> Result<(), String> {
             match a.scenario.as_deref().map(Scenario::load).transpose()? {
                 Some(scenario) => scenario.play_live(&hub),
                 None => {
-                    hub.spawn(&a.command, None)?;
+                    // With no program named, pick up what ran when remora was last closed.
+                    let file = (a.command.is_empty() && !a.fresh)
+                        .then(server::sessions_file)
+                        .and_then(Result::ok);
+                    let saved = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
+                    if saved.map_or(0, |text| hub.restore(&text)) == 0 {
+                        hub.spawn(&a.command, None)?;
+                    }
+                    if let Some(file) = file {
+                        hub.persist(file);
+                    }
                     hub.watch_places();
                 }
             }
@@ -236,13 +251,14 @@ fn run(a: Args) -> Result<(), String> {
                     break;
                 }
             }
+            hub.freeze();
             web.unregister();
             hub.cleanup();
             Ok(())
         }
         _ => {
             let scenario = a.scenario.as_deref().map(Scenario::load).transpose()?;
-            app::run(&a.command, a.port, scenario)
+            app::run(&a.command, a.port, scenario, !a.fresh)
         }
     }
 }

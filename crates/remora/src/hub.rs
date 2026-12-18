@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use crate::git;
 use crate::hooks;
-use crate::session::{default_command, Clock, Session};
+use crate::session::{default_command, Clock, Kind, Session};
+use serde_json::{json, Value};
 
 /// Something only the window can do, asked for from outside.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +37,12 @@ pub struct Hub {
     home: Option<PathBuf>,
     /// Worktrees the user hid for this run.
     hidden: Mutex<Vec<PathBuf>>,
+    /// True once remora is closing: the saved list stays as it is.
+    frozen: AtomicBool,
+    /// Where `persist` writes.
+    save_file: Mutex<Option<PathBuf>>,
+    /// Set in tests: the program to start as Claude Code, or none at all.
+    agent_program: Mutex<Option<Option<Vec<String>>>>,
 }
 
 impl Hub {
@@ -85,6 +92,9 @@ impl Hub {
             requests: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
+            frozen: AtomicBool::new(false),
+            save_file: Mutex::new(None),
+            agent_program: Mutex::new(None),
         })
     }
 
@@ -108,6 +118,11 @@ impl Hub {
     /// Starts a program (the user's shell when `command` is empty) in a new session.
     /// `cwd` is the folder it starts in; without one, the folder remora runs in.
     pub fn spawn(&self, command: &[String], cwd: Option<&Path>) -> Result<Arc<Session>, String> {
+        let kind = if command.is_empty() {
+            Kind::Shell
+        } else {
+            Kind::Other
+        };
         let fallback;
         let command = if command.is_empty() {
             fallback = default_command();
@@ -139,6 +154,7 @@ impl Hub {
             &env,
             cwd,
         )?;
+        s.set_kind(kind);
         s.refresh();
         self.sessions.lock().unwrap().push(s.clone());
         Ok(s)
@@ -147,7 +163,19 @@ impl Hub {
     /// Starts Claude Code in a new session, with remora's hooks switched on for just that
     /// run. Claude Code's own settings file is not touched.
     pub fn spawn_agent(&self, cwd: Option<&Path>) -> Result<Arc<Session>, String> {
-        let mut command = hooks::find_claude().ok_or("claude was not found on the PATH")?;
+        self.spawn_agent_resuming(cwd, None)
+    }
+
+    /// Starts Claude Code, picking up the conversation with this name when one is given.
+    pub fn spawn_agent_resuming(
+        &self,
+        cwd: Option<&Path>,
+        resume: Option<&str>,
+    ) -> Result<Arc<Session>, String> {
+        let named = self.agent_program.lock().unwrap().clone();
+        let mut command = named
+            .unwrap_or_else(hooks::find_claude)
+            .ok_or("claude was not found on the PATH")?;
         let dir = self.hook_dir.as_ref().ok_or("no folder for hook events")?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let settings = dir.join("claude-settings.json");
@@ -155,7 +183,13 @@ impl Hub {
         std::fs::write(&settings, text).map_err(|e| format!("{}: {e}", settings.display()))?;
         command.push("--settings".into());
         command.push(settings.to_string_lossy().to_string());
-        self.spawn(&command, cwd)
+        if let Some(id) = resume {
+            command.push("--resume".into());
+            command.push(id.to_string());
+        }
+        let session = self.spawn(&command, cwd)?;
+        session.set_kind(Kind::Agent);
+        Ok(session)
     }
 
     /// A tile for a worktree with no terminal in it.
@@ -195,6 +229,10 @@ impl Hub {
         if let (true, Some(dir)) = (session.dormant, &session.start_dir) {
             self.hidden.lock().unwrap().push(dir.clone());
         }
+        // The user closed it: forget it at once, not only after it has been gone a while.
+        if let Some(file) = self.save_file.lock().unwrap().as_ref() {
+            let _ = std::fs::write(file, self.saved_without(session.id));
+        }
         session.kill();
     }
 
@@ -223,6 +261,107 @@ impl Hub {
 
     /// Removes the hook files. Call when the app ends; a hub that other threads still
     /// hold is never dropped.
+    /// Names the program to start as Claude Code instead of looking for it; `None` acts
+    /// as if there were none.
+    pub fn set_agent_program(&self, program: Option<Vec<String>>) {
+        *self.agent_program.lock().unwrap() = Some(program);
+    }
+
+    /// What to start again next time, as text for the state folder.
+    pub fn saved(&self) -> String {
+        self.saved_without(0)
+    }
+
+    fn saved_without(&self, id: u32) -> String {
+        let list: Vec<Value> = self
+            .list()
+            .iter()
+            .filter(|s| s.id != id)
+            .filter_map(|s| s.saved())
+            .map(|s| json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume }))
+            .collect();
+        json!({ "sessions": list }).to_string()
+    }
+
+    /// Starts again what `saved` wrote down: a shell or Claude Code in each folder, the
+    /// agents with their conversations. Skips folders that are gone. Returns how many
+    /// terminals it started.
+    pub fn restore(&self, text: &str) -> usize {
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return 0;
+        };
+        let mut started = 0;
+        for item in value["sessions"].as_array().into_iter().flatten() {
+            let Some(dir) = item["dir"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|d| d.is_dir())
+            else {
+                continue;
+            };
+            let agent = item["agent"].as_bool() == Some(true);
+            let resumed = agent
+                .then(|| {
+                    self.spawn_agent_resuming(Some(&dir), item["resume"].as_str())
+                        .ok()
+                })
+                .flatten();
+            // Without Claude Code on this machine the folder at least gets its shell back.
+            let resume = item["resume"].as_str();
+            if resumed.is_some() {
+                started += 1;
+            } else if let Ok(shell) = self.spawn(&[], Some(&dir)) {
+                if agent {
+                    shell.remember_agent(resume);
+                }
+                started += 1;
+            }
+        }
+        started
+    }
+
+    /// Keeps the file up to date with what runs, until the hub is gone or `freeze` is
+    /// called. A change is written once it has lasted a few seconds: when the machine
+    /// shuts down, terminals die moments before remora does, and that must not count as
+    /// the user closing them.
+    pub fn persist(self: &Arc<Hub>, file: PathBuf) {
+        *self.save_file.lock().unwrap() = Some(file.clone());
+        let hub = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let mut written = std::fs::read_to_string(&file).unwrap_or_default();
+            let mut seen = (String::new(), 0u32);
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(hub) = hub.upgrade() else {
+                    return;
+                };
+                if hub.frozen.load(Ordering::Relaxed) {
+                    return;
+                }
+                let now = hub.saved();
+                seen = if now == seen.0 {
+                    (now, seen.1 + 1)
+                } else {
+                    (now, 0)
+                };
+                if seen.0 != written && seen.1 >= 4 {
+                    // Whole or not at all: write beside it, then swap.
+                    let temp = file.with_extension("json.new");
+                    if std::fs::write(&temp, &seen.0).is_ok()
+                        && std::fs::rename(&temp, &file).is_ok()
+                    {
+                        written = seen.0.clone();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Stops `persist`: what follows is remora closing, not the user closing terminals.
+    pub fn freeze(&self) {
+        self.frozen.store(true, Ordering::Relaxed);
+    }
+
     pub fn cleanup(&self) {
         if let Some(dir) = &self.hook_dir {
             let _ = std::fs::remove_dir_all(dir);
@@ -457,5 +596,74 @@ mod tests {
         hub.reap();
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(dormant(&hub), ["shop-fix"]);
+    }
+
+    #[test]
+    fn what_ran_is_written_down_and_started_again() {
+        let root = std::env::temp_dir().join("remora-test").join("restore");
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b, gone) = (root.join("a"), root.join("b"), root.join("gone"));
+        for dir in [&a, &b, &gone] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let hub = Hub::new(Clock::real(), || {});
+        let shell = hub.spawn(&[], Some(&a)).unwrap();
+        // A shell in which an agent reported: it comes back as that agent.
+        let with_agent = hub.spawn(&[], Some(&b)).unwrap();
+        with_agent.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"abc-123"}"#);
+        let lost = hub.spawn(&[], Some(&gone)).unwrap();
+        // A program named on the command line and a tile without a terminal are not kept.
+        hub.spawn(&default_command(), Some(&a)).unwrap();
+        hub.add_dormant(&a, None);
+        let saved: Value = serde_json::from_str(&hub.saved()).unwrap();
+        let list = saved["sessions"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["agent"], false);
+        assert_eq!(list[1]["agent"], true);
+        assert_eq!(list[1]["resume"], "abc-123");
+
+        // An agent that said goodbye is a plain shell again; a closed terminal is forgotten.
+        with_agent.hook(r#"{"hook_event_name":"SessionEnd"}"#);
+        assert_eq!(with_agent.saved().unwrap().resume, None);
+        assert!(!with_agent.saved().unwrap().agent);
+        hub.close(&shell);
+        wait_for("the shell ended", || shell.exited());
+        assert_eq!(shell.saved(), None);
+
+        // Next run: one folder is gone meanwhile, the other two get their terminals.
+        lost.kill();
+        wait_for("the folder went away", || {
+            std::fs::remove_dir_all(&gone).is_ok()
+        });
+        let next = Hub::new(Clock::real(), || {});
+        next.set_agent_program(None);
+        assert_eq!(next.restore(&saved.to_string()), 2);
+        let dirs: Vec<PathBuf> = next.list().iter().filter_map(|s| s.dir()).collect();
+        assert_eq!(dirs, [a, b]);
+        // Claude Code is not here, so the agent's folder got a shell; its conversation
+        // is still remembered for a start where it is.
+        assert_eq!(
+            next.list()[1].saved().unwrap().resume.as_deref(),
+            Some("abc-123")
+        );
+        assert_eq!(next.restore("not json"), 0);
+        for s in hub.list().iter().chain(next.list().iter()) {
+            s.kill();
+        }
+    }
+
+    #[test]
+    fn an_agent_is_started_with_its_conversation() {
+        // A stand-in for Claude Code that only shows how it was called.
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        let echo = default_command();
+        hub.set_agent_program(Some(vec![echo[0].clone()]));
+        let session = hub.spawn_agent_resuming(None, Some("abc-123")).unwrap();
+        let command = session.command.join(" ");
+        assert!(command.contains("--settings"), "{command}");
+        assert!(command.ends_with("--resume abc-123"), "{command}");
+        assert!(session.saved().unwrap().agent);
+        session.kill();
+        hub.cleanup();
     }
 }

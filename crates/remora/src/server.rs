@@ -467,8 +467,8 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
     }
 }
 
-/// Where remora notes which listener is running, for `remora ctl`.
-fn instance_file() -> Result<PathBuf, String> {
+/// The folder for what remora keeps between runs.
+pub fn state_dir() -> Result<PathBuf, String> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let dir = if let Some(dir) = var("REMORA_STATE_DIR") {
         dir
@@ -486,7 +486,19 @@ fn instance_file() -> Result<PathBuf, String> {
             .ok_or("HOME is not set")?
             .join("remora")
     };
-    Ok(dir.join("instance.json"))
+    Ok(dir)
+}
+
+/// Where remora notes which listener is running, for `remora ctl`.
+fn instance_file() -> Result<PathBuf, String> {
+    Ok(state_dir()?.join("instance.json"))
+}
+
+/// Where remora notes which terminals to start again next time.
+pub fn sessions_file() -> Result<PathBuf, String> {
+    let dir = state_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir.join("sessions.json"))
 }
 
 impl Web {
