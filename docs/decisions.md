@@ -80,3 +80,7 @@ Calls made by agents while building remora, newest last. One short entry each: w
 29. **A silent "working" is called quiet, not ended.** remora cannot know that an agent
     died without its closing hook. After five minutes with neither a hook nor output the
     tile adds "quiet Nm" to what it says. The light stays as it is.
+30. **Outside the window, the title carries the answer.** Window and browser tab are named
+    after how many terminals wait. The window asks the system for attention once when one
+    more starts waiting and the user is elsewhere; no sounds, no notification popups, which
+    would need permissions and settings.

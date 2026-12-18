@@ -24,6 +24,13 @@ are kept as inspiration, not as requirements.
 - **Scenarios:** scripted terminals instead of real ones, to try the UI and to render it to
   images without a window. See `scenarios/five-agents.scn`.
 
+## When remora is not in front
+
+The window and the browser tab are named after who waits: `2 need you · remora`. When
+one more terminal starts waiting while the window is not in front, the window asks for
+attention the way the system does it (a flashing taskbar entry, a bouncing dock icon).
+It does so once per new wait, not again for the same one.
+
 ## Worktrees and pull requests
 
 Started inside a git repository, remora also shows that repository's other worktrees:
