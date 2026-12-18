@@ -8,6 +8,7 @@
 session auth-fix
 @0 \e]0;auth-fix: token refresh race\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/auth-fix"}
+%0 {"number":27,"state":"draft","checks":"pending"}
 @0 \e[2m~/src/shop-wt/auth-fix\e[0m\n\n\e[1m> fix the race in the token refresh\e[0m\n\n
 @+400 \e[32m●\e[0m Read src/auth/refresh.rs\n
 @+500 \e[32m●\e[0m Read src/auth/store.rs\n
@@ -28,6 +29,7 @@ session auth-fix
 session docs-update
 @0 \e]0;docs-update: API reference\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/docs-update"}
+%0 {"number":24,"state":"open","checks":"passing","review":"approved"}
 @0 \e[2m~/src/shop-wt/docs-update\e[0m\n\n\e[1m> bring the API reference in line with v3\e[0m\n\n
 @+500 \e[32m●\e[0m Read docs/api/orders.md\n
 @+400 \e[32m●\e[0m Read docs/api/customers.md\n
@@ -72,3 +74,7 @@ session billing-migration
 session shell
 @0 \e]0;shell\x07
 @0 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ git status -sb\n## main...origin/main\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+# What their work produced so far, and two worktrees nobody is in.
+worktree checkout-redesign feat/checkout-redesign {"number":31,"state":"open","checks":"failing"}
+worktree spike-search spike/search

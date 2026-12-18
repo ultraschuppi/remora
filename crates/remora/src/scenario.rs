@@ -13,6 +13,10 @@
 //! ^+300 {"hook_event_name":"Stop"}
 //!                           an agent hook event, as Claude Code would send it
 //! $+500                     the program ends
+//! %+500 {"number":12,"state":"open","checks":"passing","review":"approved"}
+//!                           the pull request of its branch, as a lookup would find it
+//! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
+//!                           request as above)
 //! ```
 //!
 //! Times work the same for all three kinds of line. Escapes in output text: `\e` (ESC),
@@ -21,6 +25,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::git::Pr;
 use crate::hub::Hub;
 use crate::session::Session;
 
@@ -29,6 +34,7 @@ pub enum Event {
     Output(Vec<u8>),
     /// The JSON an agent hook passes on.
     Hook(String),
+    Pr(Option<Pr>),
     End,
 }
 
@@ -42,6 +48,8 @@ pub struct Script {
 
 pub struct Scenario {
     pub scripts: Vec<Script>,
+    /// Worktrees with no terminal: name, branch, pull request.
+    pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
 }
 
 fn unescape(text: &str) -> Result<Vec<u8>, String> {
@@ -69,10 +77,18 @@ fn unescape(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn pr_from(json: &str) -> Result<Pr, String> {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| Pr::from_short(&v))
+        .ok_or(format!("bad pull request {json}"))
+}
+
 fn apply(session: &Session, event: &Event) {
     match event {
         Event::Output(bytes) => session.feed(bytes),
         Event::Hook(json) => session.hook(json),
+        Event::Pr(pr) => session.set_pr(pr.clone()),
         Event::End => session.end(),
     }
 }
@@ -80,6 +96,7 @@ fn apply(session: &Session, event: &Event) {
 impl Scenario {
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut scripts: Vec<Script> = Vec::new();
+        let mut worktrees = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let err = |what: String| format!("line {}: {what}", n + 1);
             if line.trim().is_empty() || line.starts_with('#') {
@@ -103,8 +120,19 @@ impl Scenario {
                 });
                 continue;
             }
+            if let Some(rest) = line.strip_prefix("worktree ") {
+                let mut parts = rest.splitn(3, ' ');
+                let name = parts.next().unwrap_or("").to_string();
+                let branch = parts.next().map(str::to_string);
+                let pr = match parts.next() {
+                    Some(json) => Some(pr_from(json).map_err(err)?),
+                    None => None,
+                };
+                worktrees.push((name, branch, pr));
+                continue;
+            }
             let kind = line.chars().next().unwrap_or(' ');
-            if !"@^$".contains(kind) {
+            if !"@^$%".contains(kind) {
                 return Err(err(
                     "expected `session NAME`, `@TIME TEXT`, `^TIME JSON` or `$TIME`".into(),
                 ));
@@ -117,6 +145,7 @@ impl Scenario {
             let event = match kind {
                 '@' => Event::Output(unescape(text).map_err(err)?),
                 '^' => Event::Hook(text.trim().to_string()),
+                '%' => Event::Pr(Some(pr_from(text).map_err(err)?)),
                 _ => Event::End,
             };
             let last = script.events.last().map(|e| e.0).unwrap_or(0);
@@ -140,7 +169,7 @@ impl Scenario {
         if scripts.is_empty() {
             return Err("the scenario has no session".into());
         }
-        Ok(Scenario { scripts })
+        Ok(Scenario { scripts, worktrees })
     }
 
     pub fn load(path: &std::path::Path) -> Result<Scenario, String> {
@@ -156,6 +185,10 @@ impl Scenario {
             for (at, event) in &script.events {
                 all.push((*at, session.clone(), event.clone()));
             }
+        }
+        for (name, branch, pr) in &self.worktrees {
+            let dir = std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
+            hub.add_dormant(&dir, branch.as_deref()).set_pr(pr.clone());
         }
         all.sort_by_key(|e| e.0);
         all

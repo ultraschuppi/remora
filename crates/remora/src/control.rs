@@ -91,7 +91,7 @@ impl Control {
             }
             self.sync();
         }
-        self.hub.list().is_empty()
+        self.hub.deserted()
     }
 
     /// Carries out one command in a window of `w` x `h` pixels.
@@ -106,8 +106,15 @@ impl Control {
                 // One line stays in sight, to keep one's place.
                 list[i].scroll(pages * (rows as i32 - 1).max(1));
             }
+            Effect::StartAt(i, agent) => match self.hub.wake_dormant(list[i].id, agent) {
+                Ok(_) => {
+                    self.ui.cursor = i;
+                    self.set_mode(Mode::Focus);
+                }
+                Err(e) => self.ui.message = Some(e),
+            },
             Effect::Close(i) => {
-                list[i].kill();
+                self.hub.close(&list[i]);
                 // A scripted session is gone at once; a program takes a moment and
                 // reports back through the hub.
                 self.reap();
@@ -413,5 +420,31 @@ $2000
         assert_eq!(back(), 0);
         run(&mut ctl, "scroll:99");
         assert_eq!(back(), 52);
+    }
+
+    #[test]
+    fn a_dormant_tile_offers_to_start_there_and_can_be_hidden_without_a_question() {
+        let text = "session one\n@0 a\nworktree spare main\nworktree other feat/x\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 5000);
+        assert_eq!(states(&ctl), [State::Idle, State::Dormant, State::Dormant]);
+        // Nobody waits in a dormant tile.
+        run(&mut ctl, "next");
+        assert_eq!(ctl.ui.mode, Mode::Overview);
+        // Its folder does not exist here, so starting fails, and says so, and the tile stays.
+        run(&mut ctl, "right open");
+        assert_eq!(ctl.ui.mode, Mode::Overview);
+        assert!(ctl
+            .ui
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("is not a folder"));
+        assert_eq!(ctl.hub.list().len(), 3);
+        run(&mut ctl, "close");
+        assert!(!ctl.ui.confirm_close);
+        assert_eq!(states(&ctl), [State::Idle, State::Dormant]);
     }
 }

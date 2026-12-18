@@ -269,6 +269,7 @@ fn describe(session: &Session) -> Value {
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),
+        "badge": session.badge().map(|b| json!({ "text": b.text, "tone": b.tone.name() })),
     })
 }
 
@@ -296,7 +297,7 @@ pub const FRAME_SCREEN: u8 = 2;
 /// To the browser: a text message with the list of sessions whenever it changed, and binary
 /// frames per session (its screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
-/// `agent`, `close ID` and `watch ID` (0 for none).
+/// `agent`, `start ID shell|agent` (in a dormant tile), `close ID` and `watch ID` (0 for none).
 fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
     let mut subs: HashMap<u32, Receiver<Msg>> = HashMap::new();
     let mut last_list = String::new();
@@ -355,12 +356,14 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                 let mut words = text.split(' ');
                 let word = words.next().unwrap_or("");
                 let id = words.next().and_then(|v| v.parse::<u32>().ok());
+                let kind = words.next().unwrap_or("");
                 let failed = match (word, id) {
                     ("new", _) => hub.spawn(&[], None).err(),
                     ("agent", _) => hub.spawn_agent(None).err(),
+                    ("start", Some(id)) => hub.wake_dormant(id, kind == "agent").err(),
                     ("close", Some(id)) => {
                         if let Some(session) = hub.get(id) {
-                            session.kill();
+                            hub.close(&session);
                         }
                         None
                     }
@@ -440,7 +443,8 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
             Ok(json!({ "id": session.id, "link": web.link(session.id) }))
         }
         "close" => {
-            session(id()?)?.kill();
+            let target = session(id()?)?;
+            hub.close(&target);
             hub.wake();
             Ok(json!({}))
         }

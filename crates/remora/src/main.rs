@@ -218,6 +218,7 @@ fn run(a: Args) -> Result<(), String> {
                 Some(scenario) => scenario.play_live(&hub),
                 None => {
                     hub.spawn(&a.command, None)?;
+                    hub.watch_places();
                 }
             }
             let web = server::start(hub.clone(), a.port.unwrap_or(4791))?;
@@ -229,7 +230,7 @@ fn run(a: Args) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 hub.reap();
-                if hub.list().is_empty() {
+                if hub.deserted() {
                     break;
                 }
             }
@@ -298,11 +299,12 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 state = format!("{state} ({})", text("note"));
             }
             println!(
-                "{:<3} {:<24} {}  {}",
+                "{:<3} {:<24} {}  {}  {}",
                 s["id"],
                 state,
                 text("title"),
-                text("place")
+                text("place"),
+                s["badge"]["text"].as_str().unwrap_or("")
             );
         }
     } else if let Some(link) = answer["link"].as_str() {

@@ -1,7 +1,7 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{Cmd, Effect, State, Tile};
+use crate::board::{Cmd, Effect, State, Tile, Tone};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -51,7 +51,7 @@ fn light(state: State) -> [u8; 3] {
         State::NeedsYou => NEED,
         State::Working => [0xe7, 0xc5, 0x47],
         State::Unseen => [0x7a, 0xa6, 0xda],
-        State::Idle | State::Ended => [0x5c, 0x5c, 0x66],
+        State::Idle | State::Ended | State::Dormant => [0x5c, 0x5c, 0x66],
     }
 }
 
@@ -62,6 +62,25 @@ fn word(state: State) -> &'static str {
         State::Unseen => "unseen",
         State::Idle => "idle",
         State::Ended => "ended",
+        State::Dormant => "no terminal",
+    }
+}
+
+/// The light itself: hollow where nothing runs.
+fn mark(state: State) -> &'static str {
+    match state {
+        State::Dormant => "\u{25cb}",
+        _ => "\u{25cf}",
+    }
+}
+
+fn tone(tone: Tone) -> [u8; 3] {
+    match tone {
+        Tone::Good => [0x8f, 0xc0, 0x6f],
+        // Not the red of "needs you": a failing check is news, not a question.
+        Tone::Bad => [0xe0, 0x8a, 0x4a],
+        Tone::Wait => [0xe7, 0xc5, 0x47],
+        Tone::Dim => DIM,
     }
 }
 
@@ -268,7 +287,7 @@ impl Ui {
         r.rect(rect.x, rect.y, rect.w, strip_h, STRIP, 1.0);
         let state = session.state();
         let mut x = rect.x + pad;
-        x += r.text(x, ty, px, light(state), "●") + m.cw;
+        x += r.text(x, ty, px, light(state), mark(state)) + m.cw;
 
         let label = label(session, state);
         // In focus the other sessions are out of sight, so say when one of them waits.
@@ -297,13 +316,26 @@ impl Ui {
         let room = ((rect.x + rect.w - pad - right_w - m.cw - x) / m.cw)
             .floor()
             .max(0.0);
-        let title = clip(&session.title(), room as usize);
+        // The pull request says more than the end of a long title, so it gets its room first.
+        let badge = session.badge();
+        let reserve = badge.as_ref().map_or(0, |b| b.text.chars().count() + 2);
+        let room = room as usize;
+        let title = clip(
+            &session.title(),
+            room.saturating_sub(reserve).max(room.min(12)),
+        );
         x += r.text(x, ty, px, TEXT, &title) + m.cw * 2.0;
-        // Where it works, when there is room and the title does not say it already.
+        // Where it works and how its pull request stands, as far as there is room.
+        let mut used = title.chars().count() + 2;
         if let Some(place) = session.place().filter(|p| !title.contains(p.as_str())) {
-            let used = title.chars().count() + 2;
-            if room as usize >= used + place.chars().count() {
-                r.text(x, ty, px, DIM, &place);
+            if room >= used + reserve + place.chars().count() {
+                x += r.text(x, ty, px, DIM, &place) + m.cw * 2.0;
+                used += place.chars().count() + 2;
+            }
+        }
+        if let Some(badge) = badge {
+            if room >= used + badge.text.chars().count() {
+                r.text(x, ty, px, tone(badge.tone), &badge.text);
             }
         }
         let mut rx = rect.x + rect.w - pad - right_w;
@@ -311,10 +343,10 @@ impl Ui {
             rx += r.text(rx, ty, px, TEXT, &scrolled);
             rx += r.text(rx, ty, px, NEED, &notice);
             for (i, other) in others.iter().enumerate() {
-                let mark = if i == index { "◉" } else { "●" };
+                let mark = if i == index { "\u{25c9}" } else { mark(*other) };
                 rx += r.text(rx, ty, px, light(*other), mark) + m.cw;
             }
-        } else if room > 0.0 {
+        } else if room > 0 {
             let color = if state == State::NeedsYou { NEED } else { DIM };
             r.text(rx, ty, px, color, &label);
         }
@@ -381,10 +413,11 @@ impl Ui {
                 State::Working,
                 State::Idle,
                 State::Ended,
+                State::Dormant,
             ] {
                 let count = states.iter().filter(|st| **st == state).count();
                 if count > 0 {
-                    x += r.text(x, y, px, light(state), "●") + m.cw;
+                    x += r.text(x, y, px, light(state), mark(state)) + m.cw;
                     let word = match (state, count) {
                         (State::NeedsYou, 2..) => "need you",
                         _ => word(state),
@@ -490,6 +523,9 @@ impl Ui {
         }
         match cmd {
             Cmd::New => return Effect::Start(false),
+            Cmd::Agent if n > 0 && states[self.cursor.min(n - 1)] == State::Dormant => {
+                return Effect::StartAt(self.cursor.min(n - 1), true)
+            }
             Cmd::Agent => return Effect::Start(true),
             _ if n == 0 => return Effect::None,
             _ => {}
@@ -501,17 +537,27 @@ impl Ui {
             Cmd::Right if cursor + 1 < n => self.cursor = cursor + 1,
             Cmd::Up if cursor >= cols => self.cursor = cursor - cols,
             Cmd::Down if cursor + cols < n => self.cursor = cursor + cols,
+            // A dormant tile has nothing to zoom into: opening it starts a shell there.
+            Cmd::Open if states[cursor] == State::Dormant => return Effect::StartAt(cursor, false),
             Cmd::Open => self.go(Mode::Focus, n, now),
             // Nothing runs in an ended session any more, so there is nothing to ask.
-            Cmd::Close if states[cursor] == State::Ended => return Effect::Close(cursor),
+            Cmd::Close if matches!(states[cursor], State::Ended | State::Dormant) => {
+                return Effect::Close(cursor)
+            }
             Cmd::Close => self.confirm_close = true,
             Cmd::Jump(i) if (1..=n).contains(&i) => {
                 self.cursor = i - 1;
+                if states[i - 1] == State::Dormant {
+                    return Effect::StartAt(i - 1, false);
+                }
                 self.go(Mode::Focus, n, now);
             }
             Cmd::Click(x, y) => {
                 if let Some(i) = self.tile_at(n, w, h, x, y) {
                     self.cursor = i;
+                    if states[i] == State::Dormant {
+                        return Effect::StartAt(i, false);
+                    }
                     self.go(Mode::Focus, n, now);
                 }
             }

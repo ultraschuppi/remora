@@ -27,6 +27,7 @@ struct App {
     /// What to start once the window exists.
     command: Vec<String>,
     scenario: Option<Scenario>,
+    scripted: bool,
 }
 
 impl App {
@@ -131,12 +132,16 @@ impl ApplicationHandler<()> for App {
             }
         }
         self.fit();
+        self.scripted = self.scenario.is_some();
         if let Some(scenario) = self.scenario.take() {
             scenario.play_live(&self.ctl.hub);
         } else if let Err(e) = self.ctl.hub.spawn(&self.command, None) {
             eprintln!("remora: {e}");
             event_loop.exit();
             return;
+        }
+        if !self.scripted {
+            self.ctl.hub.watch_places();
         }
         self.ctl.sync();
     }
@@ -288,6 +293,7 @@ pub fn run(
         mouse: (0.0, 0.0),
         command: command.to_vec(),
         scenario,
+        scripted: false,
     };
     let hub = app.ctl.hub.clone();
     let web = app.web.clone();

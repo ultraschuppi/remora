@@ -199,25 +199,6 @@ pub fn edit_settings(path: &Path, exe: &str, install: bool) -> Result<String, St
     ))
 }
 
-/// The git branch checked out in `dir` or the repository around it, read from git's own
-/// files. None outside a repository and on a detached HEAD.
-pub fn branch_of(dir: &Path) -> Option<String> {
-    let dot_git = dir
-        .ancestors()
-        .map(|d| d.join(".git"))
-        .find(|p| p.exists())?;
-    // In a worktree `.git` is a file that points at the real folder.
-    let git_dir = if dot_git.is_file() {
-        let text = std::fs::read_to_string(&dot_git).ok()?;
-        let target = Path::new(text.trim().strip_prefix("gitdir:")?.trim());
-        dot_git.parent()?.join(target)
-    } else {
-        dot_git
-    };
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    Some(head.trim().strip_prefix("ref: refs/heads/")?.to_string())
-}
-
 /// Finds Claude Code on the PATH. Returns the command line that starts it.
 pub fn find_claude() -> Option<Vec<String>> {
     let path = std::env::var_os("PATH")?;
@@ -347,27 +328,6 @@ mod tests {
         edit_settings(&file, "/opt/remora", true).unwrap();
         let backup = file.with_extension("json.remora-backup");
         assert_eq!(std::fs::read_to_string(backup).unwrap(), THEIRS);
-    }
-
-    #[test]
-    fn the_branch_is_read_from_a_repository_a_subfolder_and_a_worktree() {
-        let root = temp_file("branch", None).parent().unwrap().to_path_buf();
-        let repo = root.join("shop");
-        std::fs::create_dir_all(repo.join(".git/worktrees/fix")).unwrap();
-        std::fs::create_dir_all(repo.join("src/api")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert_eq!(branch_of(&repo).as_deref(), Some("main"));
-        assert_eq!(branch_of(&repo.join("src/api")).as_deref(), Some("main"));
-        let head = repo.join(".git/worktrees/fix/HEAD");
-        std::fs::write(head, "ref: refs/heads/feat/fix-auth\n").unwrap();
-        let tree = root.join("shop-fix");
-        std::fs::create_dir_all(&tree).unwrap();
-        let link = format!("gitdir: {}\n", repo.join(".git/worktrees/fix").display());
-        std::fs::write(tree.join(".git"), link).unwrap();
-        assert_eq!(branch_of(&tree).as_deref(), Some("feat/fix-auth"));
-        // A detached HEAD names no branch.
-        std::fs::write(repo.join(".git/HEAD"), "4f2a9c0d\n").unwrap();
-        assert_eq!(branch_of(&repo), None);
     }
 
     #[test]

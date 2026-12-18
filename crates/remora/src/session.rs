@@ -4,6 +4,7 @@
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -11,8 +12,10 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
+use crate::board::Badge;
 pub use crate::board::State;
 use crate::board::Tile;
+use crate::git::{self, Pr};
 
 /// Output newer than this counts as "working".
 const WORKING_MS: u64 = 1200;
@@ -105,6 +108,8 @@ struct Shared {
     cwd: Option<String>,
     /// The git branch checked out there, read when a hook reports in.
     branch: Option<String>,
+    /// The pull request of that branch, as last looked up.
+    pr: Option<Pr>,
 }
 
 struct Pty {
@@ -120,6 +125,12 @@ pub struct Session {
     shared: Arc<Mutex<Shared>>,
     clock: Arc<Clock>,
     pty: Option<Pty>,
+    /// The folder it was started in, when one was named.
+    pub start_dir: Option<PathBuf>,
+    /// True for a worktree with no terminal: a tile that only offers to start one.
+    pub dormant: bool,
+    /// A branch to show instead of reading it from disk (a scripted worktree).
+    shown_branch: Option<String>,
 }
 
 fn nz(v: u16) -> NonZeroU16 {
@@ -171,6 +182,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         agent: None,
         cwd: None,
         branch: None,
+        pr: None,
     }))
 }
 
@@ -287,6 +299,9 @@ impl Session {
             name,
             shared,
             clock,
+            start_dir: cwd.map(Path::to_path_buf),
+            dormant: false,
+            shown_branch: None,
             pty: Some(Pty {
                 writer,
                 master: Mutex::new(pair.master),
@@ -303,6 +318,9 @@ impl Session {
             shared: new_shared(cols, rows, 5000),
             clock,
             pty: None,
+            start_dir: None,
+            dormant: false,
+            shown_branch: None,
         })
     }
 
@@ -423,6 +441,7 @@ impl Session {
             .is_some_and(|t| now.saturating_sub(t) < WORKING_MS);
         match &s.agent {
             _ if s.exited => State::Ended,
+            _ if self.dormant => State::Dormant,
             Some(agent) if agent.need.is_some() => State::NeedsYou,
             Some(agent) if agent.working => State::Working,
             None if fresh_output => State::Working,
@@ -448,14 +467,85 @@ impl Session {
         self.shared.lock().unwrap().cwd.clone()
     }
 
+    /// The folder it works in: what its agent reported, else where it was started.
+    pub fn dir(&self) -> Option<PathBuf> {
+        let reported = self.shared.lock().unwrap().cwd.clone();
+        reported
+            .map(PathBuf::from)
+            .or_else(|| self.start_dir.clone())
+    }
+
+    /// The git worktree it works in.
+    pub fn worktree(&self) -> Option<PathBuf> {
+        git::worktree_of(&self.dir()?)
+    }
+
+    /// Reads the branch again; a dormant tile also rewrites what it shows.
+    pub fn refresh(&self) {
+        let Some(dir) = self.dir() else {
+            return;
+        };
+        let branch = self.shown_branch.clone().or_else(|| git::branch_of(&dir));
+        let mut s = self.shared.lock().unwrap();
+        let changed = s.branch != branch;
+        s.branch = branch;
+        if self.dormant && (changed || s.last_output.is_none()) {
+            let branch = s.branch.clone().unwrap_or("no branch".into());
+            let text = format!(
+                "\x1b[2J\x1b[H\x1b[2m{}\x1b[0m\r\n\r\n  branch \x1b[1m{branch}\x1b[0m\r\n\r\n  \x1b[2mno terminal here\x1b[0m\r\n\r\n  \x1b[1menter\x1b[0m shell    \x1b[1ma\x1b[0m agent    \x1b[1mx\x1b[0m hide",
+                dir.display()
+            );
+            s.parser.process(text.as_bytes());
+            s.last_output = Some(0);
+        }
+    }
+
+    pub fn pr(&self) -> Option<Pr> {
+        self.shared.lock().unwrap().pr.clone()
+    }
+
+    pub fn set_pr(&self, pr: Option<Pr>) {
+        self.shared.lock().unwrap().pr = pr;
+    }
+
+    pub fn badge(&self) -> Option<Badge> {
+        self.shared.lock().unwrap().pr.as_ref().map(Pr::badge)
+    }
+
+    /// A worktree with no terminal in it, as a tile.
+    pub fn dormant(
+        id: u32,
+        dir: &Path,
+        shown_branch: Option<&str>,
+        clock: Arc<Clock>,
+    ) -> Arc<Session> {
+        let name = dir.file_name().map(|n| n.to_string_lossy().to_string());
+        let session = Arc::new(Session {
+            id,
+            name: name.unwrap_or_else(|| dir.display().to_string()),
+            shared: new_shared(64, 10, 0),
+            clock,
+            pty: None,
+            start_dir: Some(dir.to_path_buf()),
+            dormant: true,
+            shown_branch: shown_branch.map(str::to_string),
+        });
+        session.refresh();
+        session
+    }
+
     /// Where the agent works, in a few characters: the folder's name and its git branch.
     pub fn place(&self) -> Option<String> {
+        let dir = self.dir()?.to_string_lossy().to_string();
         let s = self.shared.lock().unwrap();
-        let cwd = s.cwd.as_ref()?;
-        let folder = cwd
+        let folder = dir
             .trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()?;
+        // A dormant tile is named after its folder already.
+        if self.dormant {
+            return s.branch.clone();
+        }
         Some(match &s.branch {
             Some(branch) if branch != folder => format!("{folder} @ {branch}"),
             _ => folder.to_string(),
@@ -474,7 +564,7 @@ impl Session {
         };
         let mut s = self.shared.lock().unwrap();
         if let Some(cwd) = text("cwd") {
-            s.branch = crate::hooks::branch_of(std::path::Path::new(&cwd));
+            s.branch = git::branch_of(Path::new(&cwd));
             s.cwd = Some(cwd);
         }
         if name == "SessionEnd" {
@@ -591,6 +681,9 @@ impl Tile for Arc<Session> {
     }
     fn note(&self) -> Option<String> {
         Session::note(self)
+    }
+    fn badge(&self) -> Option<Badge> {
+        Session::badge(self)
     }
     fn place(&self) -> Option<String> {
         Session::place(self)

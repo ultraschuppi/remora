@@ -24,6 +24,21 @@ are kept as inspiration, not as requirements.
 - **Scenarios:** scripted terminals instead of real ones, to try the UI and to render it to
   images without a window. See `scenarios/five-agents.scn`.
 
+## Worktrees and pull requests
+
+Started inside a git repository, remora also shows that repository's other worktrees:
+each one without a terminal gets a quiet tile with a hollow light. `Enter` starts a shell
+there, `a` starts Claude Code there, `x` hides the tile until remora is restarted. The
+worktree itself is never touched. Worktrees added or removed while remora runs appear
+and disappear within a few seconds.
+
+Next to a tile's folder and branch stands the pull request of that branch, when there
+is one: `#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`,
+`#7 merged`. remora asks the `gh` command for it, about every 90 seconds per worktree,
+and at once after a branch switch. Without `gh`, without a sign-in or without network
+the tile simply says nothing. A failing check is orange, not red: red stays reserved
+for "an agent waits for you".
+
 ## Agent hooks
 
 Claude Code runs `remora hook` on its hook events. The command passes the event's name,
@@ -51,6 +66,7 @@ you.
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | `Ctrl` with `+` `-` `0` | text size |
 | in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
+| on a worktree tile | `Enter` shell there, `a` agent there, `x` hide the tile |
 
 ## Build and run
 
@@ -103,6 +119,8 @@ looked at, also halfway through the zoom:
 - `hub.rs`: all sessions. `scenario.rs`: scripted sessions on a timeline, hook events
   included.
 - `hooks.rs`: the link to Claude Code: the `remora hook` command and the settings entries.
+- `git.rs`: worktrees and branches read from git's files, and the pull request of a branch
+  from `gh`.
 - `control.rs`: what the user can do, as commands. Keys, tests and image scripts all go
   through it.
 - `board.rs`: what window and browser share about sessions: states, commands, what a tile
@@ -121,5 +139,9 @@ looked at, also halfway through the zoom:
 - The browser view cannot resize terminals or scroll back, and tiny tiles are harder to
   read there than in the window.
 - No mouse reporting, selection or copy yet.
+- The pull request lookup is tested against recorded `gh` answers and against a branch
+  without a pull request, not yet against a real pull request with checks.
+- Text typed by an input method or pasted does not reach a terminal in the browser view;
+  key presses do.
 - The hook path is tested with a stand-in program, not yet with a real Claude Code.
 - If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state.

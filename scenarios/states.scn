@@ -42,3 +42,6 @@ session over 60x12
 @+800 uploading 14 files\n
 @+900 \e[31merror:\e[0m staging refused the upload (disk full)\n
 $+200
+
+# A worktree nobody is in, with the pull request of its branch.
+worktree spare-parts feat/spare-parts {"number":8,"state":"open","checks":"pending"}

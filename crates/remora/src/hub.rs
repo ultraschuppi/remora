@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use crate::git;
 use crate::hooks;
 use crate::session::{default_command, Clock, Session};
 
@@ -31,6 +32,10 @@ pub struct Hub {
     has_window: AtomicBool,
     /// What the command line asked of the window; the window picks it up when woken.
     requests: Mutex<Vec<Request>>,
+    /// The folder remora was started in: its repository's worktrees get tiles.
+    home: Option<PathBuf>,
+    /// Worktrees the user hid for this run.
+    hidden: Mutex<Vec<PathBuf>>,
 }
 
 impl Hub {
@@ -51,6 +56,18 @@ impl Hub {
         hub
     }
 
+    /// Starts giving the worktrees around remora their tiles and looking up their pull
+    /// requests. Not for scripted sessions, whose folders are made up.
+    pub fn watch_places(self: &Arc<Hub>) {
+        let weak = Arc::downgrade(self);
+        std::thread::spawn(move || watch_worktrees(weak));
+    }
+
+    /// True when no terminal is left: only tiles that offer to start one, or nothing.
+    pub fn deserted(&self) -> bool {
+        self.list().iter().all(|s| s.dormant)
+    }
+
     fn build(
         clock: Arc<Clock>,
         wake: impl Fn() + Send + Sync + 'static,
@@ -66,6 +83,8 @@ impl Hub {
             next_viewer: AtomicU32::new(1),
             has_window: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
+            home: std::env::current_dir().ok(),
+            hidden: Mutex::new(Vec::new()),
         })
     }
 
@@ -96,6 +115,8 @@ impl Hub {
         } else {
             command
         };
+        // Without a folder it starts where remora did; say so, so the tile knows its place.
+        let cwd = cwd.or(self.home.as_deref());
         let (cols, rows) = *self.grid.lock().unwrap();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let env: Vec<(String, String)> = self
@@ -118,6 +139,7 @@ impl Hub {
             &env,
             cwd,
         )?;
+        s.refresh();
         self.sessions.lock().unwrap().push(s.clone());
         Ok(s)
     }
@@ -134,6 +156,46 @@ impl Hub {
         command.push("--settings".into());
         command.push(settings.to_string_lossy().to_string());
         self.spawn(&command, cwd)
+    }
+
+    /// A tile for a worktree with no terminal in it.
+    pub fn add_dormant(&self, dir: &Path, shown_branch: Option<&str>) -> Arc<Session> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let s = Session::dormant(id, dir, shown_branch, self.clock.clone());
+        self.sessions.lock().unwrap().push(s.clone());
+        s
+    }
+
+    /// Starts a terminal in the worktree of a dormant tile (Claude Code when `agent`)
+    /// and puts it in the tile's place.
+    pub fn wake_dormant(&self, id: u32, agent: bool) -> Result<Arc<Session>, String> {
+        let tile = self
+            .get(id)
+            .filter(|s| s.dormant)
+            .ok_or("not a dormant tile")?;
+        let dir = tile.start_dir.clone();
+        let session = if agent {
+            self.spawn_agent(dir.as_deref())?
+        } else {
+            self.spawn(&[], dir.as_deref())?
+        };
+        session.set_pr(tile.pr());
+        let mut list = self.sessions.lock().unwrap();
+        list.retain(|s| s.id != session.id);
+        match list.iter().position(|s| s.id == id) {
+            Some(i) => list[i] = session.clone(),
+            None => list.push(session.clone()),
+        }
+        Ok(session)
+    }
+
+    /// Closes a session. A dormant tile is only hidden, for this run; its worktree is
+    /// not touched.
+    pub fn close(&self, session: &Session) {
+        if let (true, Some(dir)) = (session.dormant, &session.start_dir) {
+            self.hidden.lock().unwrap().push(dir.clone());
+        }
+        session.kill();
     }
 
     pub fn add_scripted(&self, name: &str, cols: u16, rows: u16) -> Arc<Session> {
@@ -243,5 +305,157 @@ fn tail_hooks(hub: Weak<Hub>) {
         if changed {
             hub.wake();
         }
+    }
+}
+
+/// Keeps the tiles in line with the worktrees on disk, and looks up their pull requests,
+/// until the hub is gone.
+fn watch_worktrees(hub: Weak<Hub>) {
+    let mut looked_up: HashMap<PathBuf, (std::time::Instant, Option<String>)> = HashMap::new();
+    loop {
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        let changed = hub.sync_worktrees();
+        // Pull requests change slowly and asking costs a network call, so not too often.
+        // A branch switch asks again at once.
+        let mut asked = false;
+        for session in hub.list() {
+            let Some(dir) = session.worktree() else {
+                continue;
+            };
+            let branch = git::branch_of(&dir);
+            let fresh = looked_up
+                .get(&dir)
+                .is_some_and(|(at, b)| *b == branch && at.elapsed() < Duration::from_secs(90));
+            if !fresh {
+                looked_up.insert(dir.clone(), (std::time::Instant::now(), branch.clone()));
+                // When gh cannot say, the tile says nothing rather than something old.
+                let pr = branch.and_then(|_| git::fetch_pr(&dir)).flatten();
+                for other in hub.list() {
+                    if other.worktree().as_deref() == Some(dir.as_path()) {
+                        other.set_pr(pr.clone());
+                    }
+                }
+                asked = true;
+            }
+        }
+        if changed || asked {
+            hub.wake();
+        }
+        drop(hub);
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+impl Hub {
+    /// Gives every worktree without a terminal a dormant tile and takes away the tiles
+    /// that are no longer needed. Returns true when the list changed.
+    pub fn sync_worktrees(&self) -> bool {
+        self.sync_worktrees_from(self.home.as_deref())
+    }
+
+    /// The same, with the folder remora counts as started in given.
+    pub fn sync_worktrees_from(&self, home: Option<&Path>) -> bool {
+        let sessions = self.list();
+        for s in &sessions {
+            s.refresh();
+        }
+        let live: Vec<PathBuf> = sessions
+            .iter()
+            .filter(|s| !s.dormant && !s.exited())
+            .filter_map(|s| s.worktree())
+            .collect();
+        // Every repository remora has to do with: where it was started, and where its
+        // terminals work.
+        let mut known: Vec<PathBuf> = Vec::new();
+        let home = home.and_then(git::worktree_of);
+        for root in home.iter().chain(live.iter()) {
+            for dir in git::worktrees(root) {
+                if !known.iter().any(|k| git::same_dir(k, &dir)) {
+                    known.push(dir);
+                }
+            }
+        }
+        let hidden = self.hidden.lock().unwrap().clone();
+        let has = |list: &[PathBuf], dir: &Path| list.iter().any(|d| git::same_dir(d, dir));
+        let mut changed = false;
+        for s in sessions.iter().filter(|s| s.dormant && !s.exited()) {
+            let dir = s.start_dir.clone().unwrap_or_default();
+            if has(&live, &dir) || !has(&known, &dir) {
+                s.kill();
+                changed = true;
+            }
+        }
+        let dormant: Vec<PathBuf> = sessions
+            .iter()
+            .filter(|s| s.dormant && !s.exited())
+            .filter_map(|s| s.start_dir.clone())
+            .collect();
+        for dir in &known {
+            if !has(&live, dir) && !has(&dormant, dir) && !has(&hidden, dir) {
+                self.add_dormant(dir, None);
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::State;
+
+    fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !check() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "timed out: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn worktrees_without_a_terminal_get_a_tile_until_one_starts_there() {
+        let (main, linked) = git::tests::repo("hub-worktrees");
+        let hub = Hub::new(Clock::real(), || {});
+        let dormant = |hub: &Hub| -> Vec<String> {
+            let list = hub.list();
+            let tiles = list.iter().filter(|s| s.state() == State::Dormant);
+            tiles.map(|s| s.name.clone()).collect()
+        };
+        assert!(hub.sync_worktrees_from(Some(&main.join("src"))));
+        assert_eq!(dormant(&hub), ["shop", "shop-fix"]);
+        assert_eq!(hub.list()[1].place().as_deref(), Some("feat/fix-auth"));
+        // Nothing changed on disk: nothing changes here.
+        assert!(!hub.sync_worktrees_from(Some(&main)));
+
+        // A shell starts in the linked worktree and takes the tile's place.
+        let tile = hub.list()[1].id;
+        let shell = hub.wake_dormant(tile, false).unwrap();
+        hub.reap();
+        assert_eq!(hub.list()[1].id, shell.id);
+        assert!(git::same_dir(&shell.worktree().unwrap(), &linked));
+        assert_eq!(shell.place().as_deref(), Some("shop-fix @ feat/fix-auth"));
+        hub.sync_worktrees_from(Some(&main));
+        assert_eq!(dormant(&hub), ["shop"]);
+
+        // Hiding a tile lasts; the worktree itself stays.
+        let tile = hub.list()[0].clone();
+        hub.close(&tile);
+        hub.reap();
+        hub.sync_worktrees_from(Some(&main));
+        assert!(dormant(&hub).is_empty());
+        assert!(main.join(".git/HEAD").is_file());
+
+        // The shell ends: its worktree is free again.
+        shell.kill();
+        wait_for("the shell ended", || shell.exited());
+        hub.reap();
+        hub.sync_worktrees_from(Some(&main));
+        assert_eq!(dormant(&hub), ["shop-fix"]);
     }
 }

@@ -57,3 +57,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
 23. **Ctrl+Shift+H also toggles overview and focus**, because browsers keep Ctrl+Tab.
     In the browser the modifier keys are read from the browser's own key events: winit
     reports a modifier change only after the key that came with it when input is synthetic.
+24. **Worktrees are tiles, not a second list.** A worktree without a terminal is a dormant
+    tile in the same grid; starting something there replaces the tile in place. Dormant
+    tiles never count as "needs you" and `x` only hides them for this run. remora reads
+    worktrees and branches from git's own files, so it needs no git program. When no
+    terminal is left the app ends, dormant tiles or not, as before.
+25. **Pull request state comes from `gh`, and is a badge, not a light.** The light answers
+    "does an agent need me"; the badge says how the branch's pull request stands. A failing
+    check is orange so that red keeps one meaning. When `gh` cannot answer, the badge is
+    removed instead of showing something old. remora only ever runs `gh pr view` (read
+    only), at most every 90 seconds per worktree. The old app's stewarding states are not
+    rebuilt: remora shows what GitHub knows, nothing it would have to guess.
+26. **Scripted sessions never trigger lookups.** Scenarios state worktrees and pull
+    requests themselves (`worktree` and `%` lines), so images and tests need no network.

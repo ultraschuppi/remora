@@ -13,6 +13,8 @@ pub enum State {
     Unseen,
     Idle,
     Ended,
+    /// A worktree with no terminal in it: a place to start one.
+    Dormant,
 }
 
 impl State {
@@ -24,6 +26,7 @@ impl State {
             State::Unseen => "unseen",
             State::Idle => "idle",
             State::Ended => "ended",
+            State::Dormant => "dormant",
         }
     }
 
@@ -34,6 +37,7 @@ impl State {
             State::Unseen,
             State::Idle,
             State::Ended,
+            State::Dormant,
         ]
         .into_iter()
         .find(|s| s.name() == name)
@@ -48,11 +52,47 @@ pub trait Tile {
     fn note(&self) -> Option<String>;
     /// Where it works: folder and branch.
     fn place(&self) -> Option<String>;
+    /// The state of what the work there produced: its pull request and checks.
+    fn badge(&self) -> Option<Badge>;
     /// Columns and rows.
     fn grid(&self) -> (u16, u16);
     /// True when the grid never follows the window (a scripted session).
     fn fixed_size(&self) -> bool;
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen));
+}
+
+/// How a badge should read at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Bad,
+    Wait,
+    Dim,
+}
+
+impl Tone {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tone::Good => "good",
+            Tone::Bad => "bad",
+            Tone::Wait => "wait",
+            Tone::Dim => "dim",
+        }
+    }
+
+    pub fn parse(name: &str) -> Tone {
+        [Tone::Good, Tone::Bad, Tone::Wait]
+            .into_iter()
+            .find(|t| t.name() == name)
+            .unwrap_or(Tone::Dim)
+    }
+}
+
+/// A few words on a tile about its pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Badge {
+    pub text: String,
+    pub tone: Tone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +169,9 @@ pub enum Effect {
     Start(bool),
     /// Scroll the session at this index back by this many pages.
     Scroll(usize, i32),
+    /// Start a session in the worktree of the dormant tile at this index (Claude Code
+    /// when true) and put it in the tile's place.
+    StartAt(usize, bool),
     /// Close the session at this index for good.
     Close(usize),
 }

@@ -18,7 +18,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
 
-use crate::board::{Cmd, Effect, State, Tile};
+use crate::board::{Badge, Cmd, Effect, State, Tile, Tone};
 use crate::gpu::WindowGpu;
 use crate::keys;
 use crate::ui::{Mode, Ui, BACKDROP};
@@ -40,6 +40,7 @@ struct Mirror {
     note: Option<String>,
     place: Option<String>,
     fixed: bool,
+    badge: Option<Badge>,
     parser: vt100::Parser,
 }
 
@@ -55,6 +56,9 @@ impl Tile for Mirror {
     }
     fn place(&self) -> Option<String> {
         self.place.clone()
+    }
+    fn badge(&self) -> Option<Badge> {
+        self.badge.clone()
     }
     fn grid(&self) -> (u16, u16) {
         let (rows, cols) = self.parser.screen().size();
@@ -108,6 +112,10 @@ impl Board {
                 note: text("note"),
                 place: text("place"),
                 fixed: item["fixed"].as_bool().unwrap_or(false),
+                badge: item["badge"]["text"].as_str().map(|text| Badge {
+                    text: text.to_string(),
+                    tone: Tone::parse(item["badge"]["tone"].as_str().unwrap_or("")),
+                }),
                 parser,
             });
         }
@@ -245,6 +253,10 @@ impl App {
             }
             // The host keeps the history; this view has none to scroll.
             Effect::Scroll(..) => {}
+            Effect::StartAt(i, agent) => {
+                let kind = if agent { "agent" } else { "shell" };
+                self.follow_new = self.send(&format!("start {} {kind}", ids[i]));
+            }
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
             }
