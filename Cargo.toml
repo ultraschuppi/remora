@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/remora", "xtask"]
+
+[profile.release]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 2
