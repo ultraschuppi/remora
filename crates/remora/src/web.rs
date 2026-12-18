@@ -18,7 +18,7 @@ use winit::keyboard::{Key, ModifiersState};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
 
-use crate::board::{copy_text, paste_bytes, Badge, Cmd, Effect, State, Tile, Tone};
+use crate::board::{copy_text, paste_bytes, window_title, Badge, Cmd, Effect, State, Tile, Tone};
 use crate::gpu::WindowGpu;
 use crate::keys;
 use crate::ui::{Mode, Ui, BACKDROP};
@@ -186,6 +186,8 @@ struct App {
     newest: u32,
     /// The cell where the mouse button went down in the terminal in focus.
     drag_from: Option<(u16, u16)>,
+    /// What the tab is called right now.
+    title: String,
     /// Text the browser handed over on a paste, until it is sent on.
     pasted: Rc<RefCell<Option<String>>>,
     /// What the host was last told this view is looking at.
@@ -358,6 +360,18 @@ impl ApplicationHandler<()> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        // The tab's name counts who waits, so it shows while another tab is in front.
+        let title = {
+            let board = self.board.borrow();
+            let states: Vec<State> = board.mirrors.iter().map(|m| m.state).collect();
+            window_title(&states)
+        };
+        if title != self.title {
+            if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+                document.set_title(&title);
+            }
+            self.title = title;
+        }
         let pasted = self.pasted.borrow_mut().take();
         if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
             let bytes = paste_bytes(&text, self.bracketed(id));
@@ -585,6 +599,7 @@ pub fn start() -> Result<(), JsValue> {
         newest: 0,
         watching: 0,
         drag_from: None,
+        title: String::new(),
         pasted,
     });
     Ok(())

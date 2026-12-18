@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 pub use crate::board::Cmd;
-use crate::board::Effect;
+use crate::board::{Effect, State};
 use crate::hub::Hub;
 use crate::session::Session;
 use crate::ui::{Mode, Ui};
@@ -19,6 +19,8 @@ pub struct Control {
     pub ui: Ui,
     /// Text the user copied, until the window puts it on the clipboard.
     pub copied: Option<String>,
+    /// How many terminals waited for the user when `attention` last looked.
+    waiting: usize,
 }
 
 impl Control {
@@ -27,6 +29,7 @@ impl Control {
             hub,
             ui: Ui::new(mode, 1.0),
             copied: None,
+            waiting: 0,
         }
     }
 
@@ -42,6 +45,16 @@ impl Control {
         for (i, s) in list.iter().enumerate() {
             s.set_watched(WINDOW, self.ui.mode == Mode::Focus && i == self.ui.cursor);
         }
+    }
+
+    /// What the window should be called now, and whether one more terminal waits for the
+    /// user than at the last call: the moment to ask for attention.
+    pub fn attention(&mut self) -> (String, bool) {
+        let states: Vec<State> = self.hub.list().iter().map(|s| s.state()).collect();
+        let waiting = states.iter().filter(|s| **s == State::NeedsYou).count();
+        let more = waiting > self.waiting;
+        self.waiting = waiting;
+        (crate::board::window_title(&states), more)
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
@@ -504,5 +517,36 @@ $2000
         // Any sign ends the quiet.
         session.hook("{\"hook_event_name\":\"PostToolUse\"}");
         assert_eq!(session.note().as_deref(), Some("Bash"));
+    }
+
+    #[test]
+    fn the_title_counts_who_waits_and_attention_is_asked_once_per_new_wait() {
+        let text = concat!(
+            "session one\n^1000 {\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"AskUserQuestion\"}\n",
+            "^3000 {\"hook_event_name\":\"PostToolUse\"}\n",
+            "session two\n^2000 {\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"ExitPlanMode\"}\n",
+        );
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        assert_eq!(ctl.attention(), ("remora".to_string(), false));
+        player.advance(&ctl.hub, 1500);
+        assert_eq!(
+            ctl.attention(),
+            ("1 needs you \u{b7} remora".to_string(), true)
+        );
+        // Still the same one waiting: no second call for attention.
+        assert!(!ctl.attention().1);
+        player.advance(&ctl.hub, 2500);
+        assert_eq!(
+            ctl.attention(),
+            ("2 need you \u{b7} remora".to_string(), true)
+        );
+        // One was answered: fewer wait, nothing new.
+        player.advance(&ctl.hub, 3500);
+        assert_eq!(
+            ctl.attention(),
+            ("1 needs you \u{b7} remora".to_string(), false)
+        );
     }
 }

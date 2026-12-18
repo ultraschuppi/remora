@@ -216,3 +216,13 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
         text.into_bytes()
     }
 }
+
+/// What the window and the browser tab are called: it says how many terminals wait, so the
+/// answer is in sight even when remora is not.
+pub fn window_title(states: &[State]) -> String {
+    match states.iter().filter(|s| **s == State::NeedsYou).count() {
+        0 => "remora".to_string(),
+        1 => "1 needs you \u{b7} remora".to_string(),
+        n => format!("{n} need you \u{b7} remora"),
+    }
+}

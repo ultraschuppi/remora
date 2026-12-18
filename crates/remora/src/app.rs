@@ -7,7 +7,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState};
-use winit::window::{Window, WindowId};
+use winit::window::{UserAttentionType, Window, WindowId};
 
 use crate::control::{Cmd, Control};
 use crate::gpu::WindowGpu;
@@ -30,6 +30,9 @@ struct App {
     scripted: bool,
     /// The cell where the mouse button went down in the terminal in focus.
     drag_from: Option<(u16, u16)>,
+    /// The window's current name, and whether the user is in it.
+    title: String,
+    focused: bool,
 }
 
 impl App {
@@ -188,6 +191,19 @@ impl ApplicationHandler<()> for App {
                 Request::Next => self.apply(Cmd::Next),
             }
         }
+        // Outside the window too: its name counts who waits, and it asks for attention
+        // when one more does while the user is elsewhere.
+        let (title, more) = self.ctl.attention();
+        if let Some(gpu) = &self.gpu {
+            if title != self.title {
+                gpu.window.set_title(&title);
+                self.title = title;
+            }
+            if more && !self.focused {
+                gpu.window
+                    .request_user_attention(Some(UserAttentionType::Informational));
+            }
+        }
         // A session changed. When the last one ended, so does the app.
         if self.ctl.reap() && self.gpu.is_some() {
             event_loop.exit();
@@ -198,6 +214,7 @@ impl ApplicationHandler<()> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(focused) => self.focused = focused,
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
@@ -330,6 +347,8 @@ pub fn run(
         scenario,
         scripted: false,
         drag_from: None,
+        title: "remora".into(),
+        focused: true,
     };
     let hub = app.ctl.hub.clone();
     let web = app.web.clone();
