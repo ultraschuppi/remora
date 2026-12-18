@@ -1,0 +1,195 @@
+//! What the window and the browser view share about sessions: the states, what a tile needs
+//! to be drawn, and the commands a user can give. No terminals, no network.
+
+/// What a session is doing. With agent hooks this is what the agent reports; without, it
+/// is read off the terminal output and can only tell working from quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// The agent waits for the user: a permission, a question, a plan to approve.
+    NeedsYou,
+    /// A turn is running, or output is arriving.
+    Working,
+    /// It finished a turn (or worked and went quiet), and nobody has looked since.
+    Unseen,
+    Idle,
+    Ended,
+    /// A worktree with no terminal in it: a place to start one.
+    Dormant,
+}
+
+impl State {
+    /// The word used outside the app: in the browser link's messages and the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            State::NeedsYou => "needs-you",
+            State::Working => "working",
+            State::Unseen => "unseen",
+            State::Idle => "idle",
+            State::Ended => "ended",
+            State::Dormant => "dormant",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<State> {
+        [
+            State::NeedsYou,
+            State::Working,
+            State::Unseen,
+            State::Idle,
+            State::Ended,
+            State::Dormant,
+        ]
+        .into_iter()
+        .find(|s| s.name() == name)
+    }
+}
+
+/// One session as the overview draws it.
+pub trait Tile {
+    fn title(&self) -> String;
+    fn state(&self) -> State;
+    /// A few words on the state: why the agent waits, or the tool it is using.
+    fn note(&self) -> Option<String>;
+    /// Where it works: folder and branch.
+    fn place(&self) -> Option<String>;
+    /// The state of what the work there produced: its pull request and checks.
+    fn badge(&self) -> Option<Badge>;
+    /// Columns and rows.
+    fn grid(&self) -> (u16, u16);
+    /// True when the grid never follows the window (a scripted session).
+    fn fixed_size(&self) -> bool;
+    fn screen(&self, f: &mut dyn FnMut(&vt100::Screen));
+}
+
+/// Marked text in a terminal: first row and column, last row and column, in reading
+/// order and both included.
+pub type Span = ((u16, u16), (u16, u16));
+
+/// How a badge should read at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Bad,
+    Wait,
+    Dim,
+}
+
+impl Tone {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tone::Good => "good",
+            Tone::Bad => "bad",
+            Tone::Wait => "wait",
+            Tone::Dim => "dim",
+        }
+    }
+
+    pub fn parse(name: &str) -> Tone {
+        [Tone::Good, Tone::Bad, Tone::Wait]
+            .into_iter()
+            .find(|t| t.name() == name)
+            .unwrap_or(Tone::Dim)
+    }
+}
+
+/// A few words on a tile about its pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Badge {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cmd {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Zoom into the selected session.
+    Open,
+    /// Overview <-> focus.
+    Toggle,
+    /// Ask to close the selected session.
+    Close,
+    /// The answer to that question.
+    Yes,
+    /// Any key that means nothing here. It still cancels a pending question.
+    Other,
+    /// Go to the next session that waits for the user; failing that, the next unseen one.
+    Next,
+    /// Start the user's shell in a new session.
+    New,
+    /// Start Claude Code in a new session, reporting to remora.
+    Agent,
+    /// Select session number N (from 1) and zoom into it.
+    Jump(usize),
+    /// Scroll the terminal in focus back by this many pages (negative: forward).
+    Scroll(i32),
+    /// Mark text in the terminal in focus: from row and column to row and column of what
+    /// it shows, both ends included.
+    Select(u16, u16, u16, u16),
+    /// Copy the marked text; with nothing marked, all the terminal shows.
+    Copy,
+    /// A click at a point of the window.
+    Click(f32, f32),
+}
+
+impl Cmd {
+    /// One word of a command script, as `remora shot --do` takes them.
+    pub fn parse(word: &str) -> Result<Cmd, String> {
+        Ok(match word {
+            "left" => Cmd::Left,
+            "right" => Cmd::Right,
+            "up" => Cmd::Up,
+            "down" => Cmd::Down,
+            "open" => Cmd::Open,
+            "toggle" => Cmd::Toggle,
+            "close" => Cmd::Close,
+            "yes" => Cmd::Yes,
+            "other" => Cmd::Other,
+            "next" => Cmd::Next,
+            "new" => Cmd::New,
+            "agent" => Cmd::Agent,
+            "copy" => Cmd::Copy,
+            _ => {
+                if let Some(n) = word.strip_prefix("jump:") {
+                    Cmd::Jump(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(at) = word.strip_prefix("select:") {
+                    let cells: Vec<u16> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+                    match cells[..] {
+                        [r1, c1, r2, c2] => Cmd::Select(r1, c1, r2, c2),
+                        _ => return Err(format!("bad command {word}")),
+                    }
+                } else if let Some(n) = word.strip_prefix("scroll:") {
+                    Cmd::Scroll(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(at) = word.strip_prefix("click:") {
+                    let (x, y) = at
+                        .split_once(',')
+                        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+                        .ok_or(format!("bad command {word}, expected click:X,Y"))?;
+                    Cmd::Click(x, y)
+                } else {
+                    return Err(format!("unknown command {word}"));
+                }
+            }
+        })
+    }
+}
+
+/// What a command asks of whoever owns the sessions. Everything else a command does
+/// happens inside the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    None,
+    /// Start a session: Claude Code when true, else the user's shell.
+    Start(bool),
+    /// Scroll the session at this index back by this many pages.
+    Scroll(usize, i32),
+    /// Start a session in the worktree of the dormant tile at this index (Claude Code
+    /// when true) and put it in the tile's place.
+    StartAt(usize, bool),
+    /// Copy from the session at this index: the marked cells, or all it shows.
+    Copy(usize, Option<Span>),
+    /// Close the session at this index for good.
+    Close(usize),
+}

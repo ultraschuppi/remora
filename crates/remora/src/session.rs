@@ -1,0 +1,700 @@
+//! One terminal session: the parsed screen plus where its output comes from. That is a
+//! program on a pty this process owns, or a script (see `scenario.rs`). Viewers (the window,
+//! browser tabs) subscribe and get the screen state, then the raw output.
+
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+
+use crate::board::Badge;
+pub use crate::board::State;
+use crate::board::Tile;
+use crate::git::{self, Pr};
+
+/// Output newer than this counts as "working".
+const WORKING_MS: u64 = 1200;
+/// A stretch of output at least this long, seen by nobody, leaves the session "unseen".
+const BURST_MS: u64 = 1500;
+
+/// Milliseconds since the app started, or a time a test sets by hand.
+pub struct Clock {
+    start: Instant,
+    fixed: Option<AtomicU64>,
+}
+
+impl Clock {
+    pub fn real() -> Arc<Clock> {
+        Arc::new(Clock {
+            start: Instant::now(),
+            fixed: None,
+        })
+    }
+
+    pub fn fixed() -> Arc<Clock> {
+        Arc::new(Clock {
+            start: Instant::now(),
+            fixed: Some(AtomicU64::new(0)),
+        })
+    }
+
+    pub fn set(&self, ms: u64) {
+        if let Some(f) = &self.fixed {
+            f.store(ms, Ordering::Relaxed);
+        }
+    }
+
+    pub fn now(&self) -> u64 {
+        match &self.fixed {
+            Some(f) => f.load(Ordering::Relaxed),
+            None => self.start.elapsed().as_millis() as u64,
+        }
+    }
+}
+
+impl Shared {
+    fn watched(&self) -> bool {
+        !self.watchers.is_empty()
+    }
+}
+
+/// What agent hooks told about a session.
+struct Agent {
+    working: bool,
+    /// Why the agent waits for the user, when it does.
+    need: Option<String>,
+    /// The tool of the last tool call.
+    tool: Option<String>,
+}
+
+pub enum Msg {
+    Output(Vec<u8>),
+    Size(u16, u16),
+    Exited,
+}
+
+#[derive(Default)]
+struct Titles {
+    title: Option<String>,
+}
+
+impl vt100::Callbacks for Titles {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        let text = String::from_utf8_lossy(title).trim().to_string();
+        self.title = (!text.is_empty()).then_some(text);
+    }
+}
+
+struct Shared {
+    parser: vt100::Parser<Titles>,
+    subs: Vec<Sender<Msg>>,
+    exited: bool,
+    last_output: Option<u64>,
+    burst_start: u64,
+    unseen: bool,
+    /// Who is looking at it right now: the window, browser views.
+    watchers: Vec<u32>,
+    /// Set once the session may leave the board: the user closed it, or it ended while
+    /// they were looking at it.
+    dismissed: bool,
+    /// Present once an agent hook reported in.
+    agent: Option<Agent>,
+    /// The folder the agent works in, from its hooks.
+    cwd: Option<String>,
+    /// The git branch checked out there, read when a hook reports in.
+    branch: Option<String>,
+    /// The pull request of that branch, as last looked up.
+    pr: Option<Pr>,
+}
+
+struct Pty {
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+}
+
+pub struct Session {
+    pub id: u32,
+    /// Shown until the program sets a title of its own.
+    pub name: String,
+    shared: Arc<Mutex<Shared>>,
+    clock: Arc<Clock>,
+    pty: Option<Pty>,
+    /// The folder it was started in, when one was named.
+    pub start_dir: Option<PathBuf>,
+    /// True for a worktree with no terminal: a tile that only offers to start one.
+    pub dormant: bool,
+    /// A branch to show instead of reading it from disk (a scripted worktree).
+    shown_branch: Option<String>,
+}
+
+fn nz(v: u16) -> NonZeroU16 {
+    NonZeroU16::new(v.max(1)).unwrap()
+}
+
+fn size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows: rows.max(1),
+        cols: cols.max(2),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+/// The user's shell, when no command is given.
+pub fn default_command() -> Vec<String> {
+    if cfg!(windows) {
+        let has_pwsh = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join("pwsh.exe").is_file()))
+            .unwrap_or(false);
+        vec![if has_pwsh {
+            "pwsh.exe"
+        } else {
+            "powershell.exe"
+        }
+        .into()]
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        vec![shell, "-l".into()]
+    }
+}
+
+fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
+    Arc::new(Mutex::new(Shared {
+        parser: vt100::Parser::new_with_callbacks(
+            nz(rows),
+            nz(cols),
+            scrollback,
+            Titles::default(),
+        ),
+        subs: Vec::new(),
+        exited: false,
+        last_output: None,
+        burst_start: 0,
+        unseen: false,
+        watchers: Vec::new(),
+        dismissed: false,
+        agent: None,
+        cwd: None,
+        branch: None,
+        pr: None,
+    }))
+}
+
+/// Takes output into the screen, passes it to the viewers and keeps the activity times.
+fn feed(shared: &Mutex<Shared>, now: u64, bytes: &[u8]) -> Vec<u8> {
+    let mut s = shared.lock().unwrap();
+    s.parser.process(bytes);
+    s.subs
+        .retain(|tx| tx.send(Msg::Output(bytes.to_vec())).is_ok());
+    if s.last_output
+        .is_none_or(|t| now.saturating_sub(t) > WORKING_MS)
+    {
+        s.burst_start = now;
+    }
+    s.last_output = Some(now);
+    // With an agent, its hooks say when a turn ends; output alone proves nothing.
+    if s.agent.is_none() && !s.watched() && now - s.burst_start >= BURST_MS {
+        s.unseen = true;
+    }
+    queries(bytes, s.parser.screen())
+}
+
+impl Session {
+    /// Starts `command` on a new pty. `wake` runs (on another thread) after every change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
+        id: u32,
+        command: &[String],
+        cols: u16,
+        rows: u16,
+        clock: Arc<Clock>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        env: &[(String, String)],
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Arc<Session>, String> {
+        let pair = native_pty_system()
+            .openpty(size(cols, rows))
+            .map_err(|e| format!("no pty: {e}"))?;
+        let mut cmd = CommandBuilder::new(&command[0]);
+        cmd.args(&command[1..]);
+        let dir = match cwd {
+            Some(dir) if dir.is_dir() => Some(dir.to_path_buf()),
+            Some(dir) => return Err(format!("{} is not a folder", dir.display())),
+            None => std::env::current_dir().ok(),
+        };
+        if let Some(dir) = dir {
+            cmd.cwd(dir);
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("cannot start {}: {e}", command[0]))?;
+        drop(pair.slave);
+        let killer = child.clone_killer();
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("no pty reader: {e}"))?;
+        let writer = Arc::new(Mutex::new(
+            pair.master
+                .take_writer()
+                .map_err(|e| format!("no pty writer: {e}"))?,
+        ));
+        let shared = new_shared(cols, rows, 5000);
+
+        {
+            let shared = shared.clone();
+            let writer = writer.clone();
+            let wake = wake.clone();
+            let clock = clock.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 16384];
+                loop {
+                    let n = match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let reply = feed(&shared, clock.now(), &buf[..n]);
+                    if !reply.is_empty() {
+                        let mut w = writer.lock().unwrap();
+                        let _ = w.write_all(&reply);
+                        let _ = w.flush();
+                    }
+                    wake();
+                }
+                finish(&shared);
+                wake();
+            });
+        }
+        {
+            // On Windows the pty reader does not end when the program does, so watch the
+            // program itself too.
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                // Let the reader drain what is left.
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                finish(&shared);
+                wake();
+            });
+        }
+
+        let name = std::path::Path::new(&command[0])
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| command[0].clone());
+        Ok(Arc::new(Session {
+            id,
+            name,
+            shared,
+            clock,
+            start_dir: cwd.map(Path::to_path_buf),
+            dormant: false,
+            shown_branch: None,
+            pty: Some(Pty {
+                writer,
+                master: Mutex::new(pair.master),
+                killer: Mutex::new(killer),
+            }),
+        }))
+    }
+
+    /// A session with no program behind it; its output comes from `feed`.
+    pub fn scripted(id: u32, name: &str, cols: u16, rows: u16, clock: Arc<Clock>) -> Arc<Session> {
+        Arc::new(Session {
+            id,
+            name: name.to_string(),
+            shared: new_shared(cols, rows, 5000),
+            clock,
+            pty: None,
+            start_dir: None,
+            dormant: false,
+            shown_branch: None,
+        })
+    }
+
+    /// Output for a scripted session.
+    pub fn feed(&self, bytes: &[u8]) {
+        feed(&self.shared, self.clock.now(), bytes);
+    }
+
+    /// True when the grid size is the script's and must stay as it is.
+    pub fn fixed_size(&self) -> bool {
+        self.pty.is_none()
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        if let Some(pty) = &self.pty {
+            let mut w = pty.writer.lock().unwrap();
+            let _ = w.write_all(bytes);
+            let _ = w.flush();
+        }
+    }
+
+    /// Pastes text, bracketed when the program asked for that.
+    pub fn paste(&self, text: &str) {
+        let bracketed = self.with_screen(|s| s.bracketed_paste());
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        if bracketed {
+            let clean = text.replace("\x1b[201~", "");
+            self.write(format!("\x1b[200~{clean}\x1b[201~").as_bytes());
+        } else {
+            self.write(text.as_bytes());
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let Some(pty) = &self.pty else {
+            return;
+        };
+        let mut s = self.shared.lock().unwrap();
+        let (r, c) = s.parser.screen().size();
+        if (r.get(), c.get()) == (rows, cols) {
+            return;
+        }
+        let _ = pty.master.lock().unwrap().resize(size(cols, rows));
+        s.parser.screen_mut().set_size(nz(rows), nz(cols));
+        s.subs.retain(|tx| tx.send(Msg::Size(cols, rows)).is_ok());
+    }
+
+    /// Closes the session for good: ends the program and lets the session leave the board.
+    pub fn kill(&self) {
+        self.shared.lock().unwrap().dismissed = true;
+        match &self.pty {
+            Some(pty) => {
+                let _ = pty.killer.lock().unwrap().kill();
+            }
+            None => finish(&self.shared),
+        }
+    }
+
+    /// The program of a scripted session ends by itself.
+    pub fn end(&self) {
+        finish(&self.shared);
+    }
+
+    /// True when the session has ended and nothing is left to show.
+    pub fn gone(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        s.exited && s.dismissed
+    }
+    pub fn with_screen<R>(&self, f: impl FnOnce(&vt100::Screen) -> R) -> R {
+        f(self.shared.lock().unwrap().parser.screen())
+    }
+
+    /// Columns and rows.
+    pub fn grid(&self) -> (u16, u16) {
+        let (rows, cols) = self.with_screen(|s| s.size());
+        (cols.get(), rows.get())
+    }
+
+    /// The title the program set, else the name the session started with.
+    pub fn title(&self) -> String {
+        let s = self.shared.lock().unwrap();
+        s.parser
+            .callbacks()
+            .title
+            .clone()
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// Scrolls the view back by `delta` lines (negative: towards the present).
+    pub fn scroll(&self, delta: i32) {
+        let mut s = self.shared.lock().unwrap();
+        let now = s.parser.screen().scrollback() as i32;
+        s.parser
+            .screen_mut()
+            .set_scrollback((now + delta).max(0) as usize);
+    }
+
+    pub fn exited(&self) -> bool {
+        self.shared.lock().unwrap().exited
+    }
+
+    /// Tells the session whether the user has it in front of them. Looking clears "unseen".
+    /// Says whether one viewer (the window, a browser view) is looking at the session.
+    pub fn set_watched(&self, viewer: u32, watched: bool) {
+        let mut s = self.shared.lock().unwrap();
+        s.watchers.retain(|v| *v != viewer);
+        if watched {
+            s.watchers.push(viewer);
+            s.unseen = false;
+        }
+    }
+
+    pub fn state(&self) -> State {
+        let now = self.clock.now();
+        let s = self.shared.lock().unwrap();
+        let fresh_output = s
+            .last_output
+            .is_some_and(|t| now.saturating_sub(t) < WORKING_MS);
+        match &s.agent {
+            _ if s.exited => State::Ended,
+            _ if self.dormant => State::Dormant,
+            Some(agent) if agent.need.is_some() => State::NeedsYou,
+            Some(agent) if agent.working => State::Working,
+            None if fresh_output => State::Working,
+            _ if s.unseen => State::Unseen,
+            _ => State::Idle,
+        }
+    }
+
+    /// A few words on the state, when hooks gave some: why the agent waits, or the tool
+    /// it is using.
+    pub fn note(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        let agent = s.agent.as_ref().filter(|_| !s.exited)?;
+        match &agent.need {
+            Some(need) => Some(need.clone()),
+            None if agent.working => agent.tool.clone(),
+            None => None,
+        }
+    }
+
+    /// The folder the agent reported, if any.
+    pub fn cwd(&self) -> Option<String> {
+        self.shared.lock().unwrap().cwd.clone()
+    }
+
+    /// The folder it works in: what its agent reported, else where it was started.
+    pub fn dir(&self) -> Option<PathBuf> {
+        let reported = self.shared.lock().unwrap().cwd.clone();
+        reported
+            .map(PathBuf::from)
+            .or_else(|| self.start_dir.clone())
+    }
+
+    /// The git worktree it works in.
+    pub fn worktree(&self) -> Option<PathBuf> {
+        git::worktree_of(&self.dir()?)
+    }
+
+    /// Reads the branch again; a dormant tile also rewrites what it shows.
+    pub fn refresh(&self) {
+        let Some(dir) = self.dir() else {
+            return;
+        };
+        let branch = self.shown_branch.clone().or_else(|| git::branch_of(&dir));
+        let mut s = self.shared.lock().unwrap();
+        let changed = s.branch != branch;
+        s.branch = branch;
+        if self.dormant && (changed || s.last_output.is_none()) {
+            let branch = s.branch.clone().unwrap_or("no branch".into());
+            let text = format!(
+                "\x1b[2J\x1b[H\x1b[2m{}\x1b[0m\r\n\r\n  branch \x1b[1m{branch}\x1b[0m\r\n\r\n  \x1b[2mno terminal here\x1b[0m\r\n\r\n  \x1b[1menter\x1b[0m shell    \x1b[1ma\x1b[0m agent    \x1b[1mx\x1b[0m hide",
+                dir.display()
+            );
+            s.parser.process(text.as_bytes());
+            s.last_output = Some(0);
+        }
+    }
+
+    pub fn pr(&self) -> Option<Pr> {
+        self.shared.lock().unwrap().pr.clone()
+    }
+
+    pub fn set_pr(&self, pr: Option<Pr>) {
+        self.shared.lock().unwrap().pr = pr;
+    }
+
+    pub fn badge(&self) -> Option<Badge> {
+        self.shared.lock().unwrap().pr.as_ref().map(Pr::badge)
+    }
+
+    /// A worktree with no terminal in it, as a tile.
+    pub fn dormant(
+        id: u32,
+        dir: &Path,
+        shown_branch: Option<&str>,
+        clock: Arc<Clock>,
+    ) -> Arc<Session> {
+        let name = dir.file_name().map(|n| n.to_string_lossy().to_string());
+        let session = Arc::new(Session {
+            id,
+            name: name.unwrap_or_else(|| dir.display().to_string()),
+            shared: new_shared(64, 10, 0),
+            clock,
+            pty: None,
+            start_dir: Some(dir.to_path_buf()),
+            dormant: true,
+            shown_branch: shown_branch.map(str::to_string),
+        });
+        session.refresh();
+        session
+    }
+
+    /// Where the agent works, in a few characters: the folder's name and its git branch.
+    pub fn place(&self) -> Option<String> {
+        let dir = self.dir()?.to_string_lossy().to_string();
+        let s = self.shared.lock().unwrap();
+        let folder = dir
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()?;
+        // A dormant tile is named after its folder already.
+        if self.dormant {
+            return s.branch.clone();
+        }
+        Some(match &s.branch {
+            Some(branch) if branch != folder => format!("{folder} @ {branch}"),
+            _ => folder.to_string(),
+        })
+    }
+
+    /// Takes one agent hook event: the JSON Claude Code passes to a hook command.
+    /// Anything unknown or malformed is ignored.
+    pub fn hook(&self, json: &str) {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(json) else {
+            return;
+        };
+        let text = |key: &str| event.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        let Some(name) = text("hook_event_name") else {
+            return;
+        };
+        let mut s = self.shared.lock().unwrap();
+        if let Some(cwd) = text("cwd") {
+            s.branch = git::branch_of(Path::new(&cwd));
+            s.cwd = Some(cwd);
+        }
+        if name == "SessionEnd" {
+            s.agent = None;
+            return;
+        }
+        let watched = s.watched();
+        let mut finished = false;
+        let agent = s.agent.get_or_insert(Agent {
+            working: false,
+            need: None,
+            tool: None,
+        });
+        match name.as_str() {
+            "UserPromptSubmit" => {
+                agent.working = true;
+                agent.need = None;
+                agent.tool = None;
+            }
+            "PreToolUse" => {
+                let tool = text("tool_name").unwrap_or_default();
+                agent.working = true;
+                agent.need = match tool.as_str() {
+                    "AskUserQuestion" => Some("question".into()),
+                    "ExitPlanMode" => Some("plan".into()),
+                    _ => None,
+                };
+                agent.tool = Some(tool);
+            }
+            // The tool ran, so whatever was asked has been answered.
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
+                agent.working = true;
+                agent.need = None;
+            }
+            "Notification" => match text("notification_type").as_deref() {
+                Some("permission_prompt") => {
+                    agent.need = Some(match &agent.tool {
+                        Some(tool) => format!("permission: {tool}"),
+                        None => "permission".into(),
+                    });
+                }
+                Some("elicitation_dialog" | "agent_needs_input") => {
+                    agent.need = Some("input".into());
+                }
+                _ => {}
+            },
+            "Stop" | "Interrupt" => {
+                agent.working = false;
+                agent.need = None;
+                agent.tool = None;
+                finished = name == "Stop";
+            }
+            "StopFailure" => {
+                agent.working = false;
+                agent.need = Some("stopped with an error".into());
+            }
+            _ => {}
+        }
+        if finished && !watched {
+            s.unseen = true;
+        }
+    }
+
+    /// The size, the bytes that rebuild the current screen, and everything after that.
+    pub fn subscribe(&self) -> (u16, u16, Vec<u8>, Receiver<Msg>) {
+        let mut s = self.shared.lock().unwrap();
+        let (tx, rx) = channel();
+        let screen = s.parser.screen();
+        let (rows, cols) = screen.size();
+        let state = screen.state_formatted().into_bytes();
+        if s.exited {
+            let _ = tx.send(Msg::Exited);
+        } else {
+            s.subs.push(tx);
+        }
+        (cols.get(), rows.get(), state, rx)
+    }
+}
+
+fn finish(shared: &Mutex<Shared>) {
+    let mut s = shared.lock().unwrap();
+    if !s.exited {
+        s.exited = true;
+        // Ended in front of the user: nothing left to show. Otherwise it stays, so the
+        // user can read how it ended.
+        s.dismissed |= s.watched();
+        for tx in s.subs.drain(..) {
+            let _ = tx.send(Msg::Exited);
+        }
+    }
+}
+
+/// Answers the two questions programs (and the Windows pty itself) ask the terminal and
+/// wait on: where the cursor is, and what kind of terminal this is.
+fn queries(bytes: &[u8], screen: &vt100::Screen) -> Vec<u8> {
+    let mut out = Vec::new();
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    if has(b"\x1b[6n") {
+        let (row, col) = screen.cursor_position();
+        out.extend_from_slice(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
+    }
+    if has(b"\x1b[c") || has(b"\x1b[0c") {
+        out.extend_from_slice(b"\x1b[?62;22c");
+    }
+    out
+}
+
+impl Tile for Arc<Session> {
+    fn title(&self) -> String {
+        Session::title(self)
+    }
+    fn state(&self) -> State {
+        Session::state(self)
+    }
+    fn note(&self) -> Option<String> {
+        Session::note(self)
+    }
+    fn badge(&self) -> Option<Badge> {
+        Session::badge(self)
+    }
+    fn place(&self) -> Option<String> {
+        Session::place(self)
+    }
+    fn grid(&self) -> (u16, u16) {
+        Session::grid(self)
+    }
+    fn fixed_size(&self) -> bool {
+        Session::fixed_size(self)
+    }
+    fn screen(&self, f: &mut dyn FnMut(&vt100::Screen)) {
+        self.with_screen(|s| f(s));
+    }
+}

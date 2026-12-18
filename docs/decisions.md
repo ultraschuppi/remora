@@ -1,0 +1,75 @@
+# Decisions
+
+Calls made by agents while building remora, newest last. One short entry each: what, why.
+
+1. **Rust with wgpu, own renderer, no UI toolkit.** The content is almost only monospace
+   text and rectangles. One instanced draw call covers it, and the same code runs in a
+   window, in a browser (wasm) and offscreen for images. A toolkit would decide the look.
+2. **The app owns ptys; no tmux.** tmux does not run natively on Windows, and owning the
+   terminal removes the screen scraping and key injection the earlier app needed guards for.
+3. **vt100 crate for terminal parsing.** Small, pure Rust, runs in wasm too, and can replay
+   a screen as bytes (used for the web view). Swap it when it proves too limited.
+4. **Glyphs rasterized on the CPU (fontdue), one bundled font.** Identical text on every
+   machine, which keeps images comparable. System fonts fill in missing symbols for now.
+5. **Fractional cell metrics, cells rounded to pixels when drawn.** Otherwise small sizes
+   lose a pixel per cell and the overview tiles stay half empty.
+6. **Overview and focus are the same card at different sizes.** Sessions keep the grid they
+   have in focus, so a tile is a true miniature and zooming never reflows text.
+7. **The web view carries its key in the link's fragment and the WebSocket subprotocol**,
+   so it never appears in a request line or a log.
+8. **Controls are commands (`control.rs`), separate from the window.** Tests and
+   `shot --do` drive the same code as the keyboard, so an agent can try the UI.
+9. **Scenarios are plain text on a timeline** with a fixed clock for images. They stand in
+   for real agents in tests, images and demos.
+10. **Hook events travel through a file per session**, named in `REMORA_HOOK_FILE`. The
+    hook command appends a line, the hub reads new lines. No socket, no port, no key to
+    protect, and it works the same on every platform. The variable also tells the command
+    which session it belongs to, so nothing has to be matched up afterwards.
+11. **The hook command keeps only what the lights need** (event, tool name, folder). Prompts
+    and tool input never leave Claude Code.
+12. **Hooks only report.** remora does not answer permission prompts, although Claude Code
+    would let a hook do that. The user answers in the terminal.
+13. **`a` passes the hooks with `claude --settings` for that run** instead of editing the
+    user's settings. `remora hooks install` exists for those who want it everywhere, and
+    is the only code that writes outside the repo and the temp folder. Hook entries use
+    the exec form (`command` + `args`), so no shell quoting is involved.
+14. **With hooks, output no longer decides the light.** An agent that thinks quietly is
+    still working, and typing at its prompt is not work.
+15. **Red is for "an agent waits for you" and nothing else**, and it is the only state that
+    colours a tile's border.
+16. **A session that ended while nobody watched stays** until closed; one that ended in
+    front of the user leaves at once. Closing an ended one asks no question.
+17. **"Next waiting" skips the session you are on**, so a question you cannot answer yet does
+    not trap the key.
+18. **The git branch is read from `.git/HEAD`**, not by running git: no process, no
+    dependency, works in worktrees.
+19. **Window and browser share `ui.rs` and `board.rs`.** `Ui::apply` decides what a command
+    does to the view and returns what it asks of the sessions' owner (start, close). The
+    window carries that out on the hub, the browser sends it over its socket. A feature
+    built for one is there for the other.
+20. **The browser view is its own viewer**, with its own selection and zoom. A session is
+    "watched" while any viewer has it in focus.
+21. **One WebSocket carries all sessions**: the list as JSON whenever it changes, and binary
+    frames per session. Lights are computed by the host only.
+22. **`remora ctl` uses the same listener**, with the key from a file only the user can read,
+    and is refused when a request carries an Origin, so no web page can use it. It can
+    list, start, close and steer the window. It cannot type into a terminal; keep it so.
+23. **Ctrl+Shift+H also toggles overview and focus**, because browsers keep Ctrl+Tab.
+    In the browser the modifier keys are read from the browser's own key events: winit
+    reports a modifier change only after the key that came with it when input is synthetic.
+24. **Worktrees are tiles, not a second list.** A worktree without a terminal is a dormant
+    tile in the same grid; starting something there replaces the tile in place. Dormant
+    tiles never count as "needs you" and `x` only hides them for this run. remora reads
+    worktrees and branches from git's own files, so it needs no git program. When no
+    terminal is left the app ends, dormant tiles or not, as before.
+25. **Pull request state comes from `gh`, and is a badge, not a light.** The light answers
+    "does an agent need me"; the badge says how the branch's pull request stands. A failing
+    check is orange so that red keeps one meaning. When `gh` cannot answer, the badge is
+    removed instead of showing something old. remora only ever runs `gh pr view` (read
+    only), at most every 90 seconds per worktree. The old app's stewarding states are not
+    rebuilt: remora shows what GitHub knows, nothing it would have to guess.
+26. **Scripted sessions never trigger lookups.** Scenarios state worktrees and pull
+    requests themselves (`worktree` and `%` lines), so images and tests need no network.
+27. **Copy works without a mouse.** Dragging marks text; `Ctrl+Shift+C` copies it, and with
+    nothing marked it copies everything the terminal shows. A mark is on cells of the
+    visible screen, so any command that moves on (scrolling, zooming out, typing) drops it.

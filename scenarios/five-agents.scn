@@ -1,0 +1,80 @@
+# Five terminals as one person might have them open: agents at different points of their
+# work, one waiting for an answer, one waiting for a permission, and a plain shell. The
+# agents report through hook events (the ^ lines), the shell does not. All names are made up.
+#
+# Try it:   remora --scenario scenarios/five-agents.scn
+# Image:    remora shot --scenario scenarios/five-agents.scn --at 9000 --out overview.png
+
+session auth-fix
+@0 \e]0;auth-fix: token refresh race\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/auth-fix"}
+%0 {"number":27,"state":"draft","checks":"pending"}
+@0 \e[2m~/src/shop-wt/auth-fix\e[0m\n\n\e[1m> fix the race in the token refresh\e[0m\n\n
+@+400 \e[32m●\e[0m Read src/auth/refresh.rs\n
+@+500 \e[32m●\e[0m Read src/auth/store.rs\n
+@+600 \e[32m●\e[0m Search "refresh_token" \e[2m(14 matches in 6 files)\e[0m\n
+@+700 \n  Two requests can both see an expired token and both refresh it.\n  The second refresh fails, because the first one used up the token.\n  I will put the refresh behind a lock and let the second caller wait.\n\n
+@+800 \e[32m●\e[0m Edit src/auth/refresh.rs \e[2m(+18 -6)\e[0m\n
+@+300 \e[2m    41 \e[0m\e[31m-    let fresh = self.client.refresh(&old).await?;\e[0m\n
+@+100 \e[2m    41 \e[0m\e[32m+    let _guard = self.refreshing.lock().await;\e[0m\n
+@+100 \e[2m    42 \e[0m\e[32m+    if let Some(token) = self.store.fresh() {\e[0m\n
+@+100 \e[2m    43 \e[0m\e[32m+        return Ok(token);\e[0m\n
+@+100 \e[2m    44 \e[0m\e[32m+    }\e[0m\n
+@+100 \e[2m    45 \e[0m\e[32m+    let fresh = self.client.refresh(&old).await?;\e[0m\n\n
+@+600 \e[32m●\e[0m Edit src/auth/tests.rs \e[2m(+41 -0)\e[0m\n\n
+^+500 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run cargo test auth\n
+@+400x60 \r\e[33m  running\e[0m 212 tests \e[2m(esc to stop)\e[0m
+
+session docs-update
+@0 \e]0;docs-update: API reference\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/docs-update"}
+%0 {"number":24,"state":"open","checks":"passing","review":"approved"}
+@0 \e[2m~/src/shop-wt/docs-update\e[0m\n\n\e[1m> bring the API reference in line with v3\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/api/orders.md\n
+@+400 \e[32m●\e[0m Read docs/api/customers.md\n
+@+400 \e[32m●\e[0m Read src/api/routes.rs\n
+@+600 \e[32m●\e[0m Edit docs/api/orders.md \e[2m(+64 -31)\e[0m\n
+@+700 \e[32m●\e[0m Edit docs/api/customers.md \e[2m(+22 -9)\e[0m\n
+@+600 \e[32m●\e[0m Run make docs-check\n
+@+500x3 \r\e[33m  running\e[0m link check
+@+500 \r\e[32m  ok\e[0m 148 links, 0 broken     \n\n
+@+300   Both pages now match the v3 routes. I removed the two endpoints that\n  no longer exist and added the paging fields to every list call.\n\n\e[2m  2 files changed · 86 added · 40 removed\e[0m\n\n\e[1m> \e[0m
+^+100 {"hook_event_name":"Stop"}
+
+session flaky-test
+@0 \e]0;flaky-test: checkout spec\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/flaky-test"}
+@0 \e[2m~/src/shop-wt/flaky-test\e[0m\n\n\e[1m> find out why the checkout spec fails one run in ten\e[0m\n\n
+@+500 \e[32m●\e[0m Run npm test -- checkout --repeat 20\n
+@+400x12 \r\e[33m  running\e[0m checkout.spec.ts
+@+400 \r\e[31m  failed\e[0m 2 of 20 runs            \n\n
+@+600 \e[32m●\e[0m Read test/checkout.spec.ts\n
+@+500 \e[32m●\e[0m Read src/cart/totals.ts\n
+@+700 \n  The failing runs start within a second of midnight UTC. The spec builds\n  its order date from the local clock and the server from UTC.\n\n
+^+400 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}
+@+0 \e[1;33m  Question for you\e[0m\n  Fix the spec to use UTC, or change the server to accept local dates?\n\n    \e[1m1\e[0m  Fix the spec (small, test only)\n    \e[1m2\e[0m  Change the server (touches the orders API)\n\n\e[1m> \e[0m
+
+session billing-migration
+@0 \e]0;billing-migration: invoices table\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing-migration"}
+@0 \e[2m~/src/shop-wt/billing-migration\e[0m\n\n\e[1m> split the invoices table as planned in docs/billing.md\e[0m\n\n
+@3000 \e[32m●\e[0m Read docs/billing.md\n
+@+500 \e[32m●\e[0m Read db/schema.sql\n
+@+600 \e[32m●\e[0m Write db/migrations/0042_split_invoices.sql \e[2m(+57)\e[0m\n
+^+700 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run make migrate-dry-run\n
+@+400x12 \r\e[33m  running\e[0m copying rows \e[2m(esc to stop)\e[0m
+@+400 \r\e[32m  ok\e[0m 1,204,311 rows would move            \n\n
+^+0 {"hook_event_name":"PostToolUse","tool_name":"Bash"}
+^+600 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run make migrate\n\n\e[1;33m  Allow this command?\e[0m\n  make migrate \e[2m(changes the database)\e[0m\n\n    \e[1m1\e[0m  Yes\n    \e[1m2\e[0m  No, tell the agent what to do instead\n
+^+100 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session shell
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ git status -sb\n## main...origin/main\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+# What their work produced so far, and two worktrees nobody is in.
+worktree checkout-redesign feat/checkout-redesign {"number":31,"state":"open","checks":"failing"}
+worktree spike-search spike/search

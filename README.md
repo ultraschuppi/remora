@@ -1,0 +1,150 @@
+# remora
+
+A GPU-drawn home for coding-agent terminals: many terminals at once, and at a glance which
+one wants you. Rebuilt from scratch; the files in `docs/specs` describe an earlier app and
+are kept as inspiration, not as requirements.
+
+## What it does today
+
+- **Overview:** every terminal is a live tile with a light:
+  **red** when an agent waits for you (a question, a permission, a plan to approve),
+  yellow while it works, blue when it finished and you have not looked yet, grey when
+  idle or ended. `Tab` (anywhere: `Ctrl+Shift+J`) zooms into the next one that waits.
+- **Focus:** `Enter` or a click zooms a tile to the full window; `Ctrl+Tab` zooms back out.
+  The strip at the top keeps the lights of all other terminals in sight.
+- **Browser view:** the same overview and focus in a browser, on 127.0.0.1 only, with the
+  same keys. `Ctrl+Shift+O` opens it on the selected terminal; `remora ctl link` prints
+  the link. It is a view of its own, so it can sit on another screen.
+- **Command line:** `remora ctl` lists the terminals of the running remora, starts and
+  closes them, and steers the window. It never types into a terminal.
+- **Agents:** `a` starts Claude Code in a new terminal with remora's hooks switched on for
+  that run, so its light shows what the agent reports. Other terminals are judged by
+  their output alone, which can tell working from quiet and nothing more.
+- **Ended terminals stay** readable until you close them, unless you were watching.
+- **Scenarios:** scripted terminals instead of real ones, to try the UI and to render it to
+  images without a window. See `scenarios/five-agents.scn`.
+
+## Worktrees and pull requests
+
+Started inside a git repository, remora also shows that repository's other worktrees:
+each one without a terminal gets a quiet tile with a hollow light. `Enter` starts a shell
+there, `a` starts Claude Code there, `x` hides the tile until remora is restarted. The
+worktree itself is never touched. Worktrees added or removed while remora runs appear
+and disappear within a few seconds.
+
+Next to a tile's folder and branch stands the pull request of that branch, when there
+is one: `#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`,
+`#7 merged`. remora asks the `gh` command for it, about every 90 seconds per worktree,
+and at once after a branch switch. Without `gh`, without a sign-in or without network
+the tile simply says nothing. A failing check is orange, not red: red stays reserved
+for "an agent waits for you".
+
+## Agent hooks
+
+Claude Code runs `remora hook` on its hook events. The command passes the event's name,
+tool name and folder (never prompts, tool input or transcripts) to the remora it runs in,
+through a file named in `REMORA_HOOK_FILE`, which remora sets in its terminals. Anywhere
+else the command does nothing. The hooks only report; remora never answers a prompt for
+you.
+
+- `a` in remora needs no setup: the hooks are passed with `claude --settings` for that run.
+- `remora hooks install` adds the same hooks to `~/.claude/settings.json`, so that `claude`
+  typed into any remora terminal reports too. It changes only its own entries, keeps a
+  copy of the file from before its first change, and `remora hooks uninstall` takes them
+  out again. `remora hooks show` prints what would be added.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| `Ctrl+Tab` or `Ctrl+Shift+H` | overview <-> the selected terminal (a browser keeps `Ctrl+Tab` for itself) |
+| `Ctrl+Shift+N` | new terminal with your shell |
+| `Ctrl+Shift+A` | new terminal with Claude Code |
+| `Ctrl+Shift+J` | go to the next terminal that waits for you |
+| `Ctrl+Shift+O` | open the browser view on the selected terminal |
+| `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
+| `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
+| drag with the mouse | mark text in the terminal in focus |
+| `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
+| `Ctrl` with `+` `-` `0` | text size |
+| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
+| on a worktree tile | `Enter` shell there, `a` agent there, `x` hide the tile |
+
+## Build and run
+
+Needs Rust (https://rustup.rs). On Linux also `libxkbcommon-dev libwayland-dev`.
+
+    cargo run --release -p remora
+    cargo run --release -p remora -- --scenario scenarios/five-agents.scn
+
+The web view needs one more build step:
+
+    rustup target add wasm32-unknown-unknown
+    cargo install wasm-bindgen-cli --version 0.2.130 --locked
+    cargo xtask web
+
+## From outside
+
+    remora ctl list                    # number, state, title, folder
+    remora ctl new --agent             # Claude Code in the folder you are in
+    remora ctl new --cwd ../other -- npm test
+    remora ctl focus 3                 # zoom the window into terminal 3
+    remora ctl next                    # ... into the next one that waits for you
+    remora ctl close 3
+    remora ctl link                    # the browser link
+
+`remora ctl` talks to the remora that was started last, through the local listener. The
+key for it is in a file only you can read (`instance.json` in remora's state folder).
+`remora serve` runs terminals without a window, for the browser view and `ctl` alone.
+
+## Looking at it without a window
+
+    remora shot --scenario scenarios/five-agents.scn --at 12000 --out overview.png
+    remora shot --scenario scenarios/five-agents.scn --at 12000 --view focus --select 0 --out focus.png
+    remora shot --input shots/fixture.vt --cols 70 --rows 8 --out fixture.png
+
+`docs/shots` holds reference images as rendered on Windows; `states.png` shows every light.
+
+`--do` plays commands first, as a user would give them, so every state of the UI can be
+looked at, also halfway through the zoom:
+
+    remora shot --scenario scenarios/five-agents.scn --at 12000 --do "right open wait:50" --out zoom.png
+
+`cargo test -p remora` runs the same commands against the same logic the window uses
+(`control.rs`): moving, opening, clicking, closing, and how the lights change over time.
+
+## How it is built
+
+- `render.rs`: the renderer (wgpu). Rectangles, text and terminal screens are instanced
+  quads in one draw call; glyphs are rasterized on the CPU into one texture.
+- `session.rs`: one terminal: a program on a pty the app owns (no tmux), or a script.
+- `hub.rs`: all sessions. `scenario.rs`: scripted sessions on a timeline, hook events
+  included.
+- `hooks.rs`: the link to Claude Code: the `remora hook` command and the settings entries.
+- `git.rs`: worktrees and branches read from git's files, and the pull request of a branch
+  from `gh`.
+- `control.rs`: what the user can do, as commands. Keys, tests and image scripts all go
+  through it.
+- `board.rs`: what window and browser share about sessions: states, commands, what a tile
+  needs to be drawn.
+- `ui.rs`: overview and focus, and what each command does to them. Both are the same card
+  at different sizes. Compiled for the window and for the browser.
+- `app.rs`: the native window and its keys. `web.rs`: the browser build of the renderer.
+- `server.rs`: the local listener: the browser view's files and WebSocket, and the `ctl`
+  endpoint. Both can act on terminals, so every request needs the key, and the Host (and
+  for the browser the Origin) header must name the listener.
+
+## Known gaps
+
+- Symbols outside the two bundled fonts come from system fonts on the desktop and are
+  missing in the browser. Bold and italic are drawn as regular.
+- The browser view cannot resize terminals or scroll back, and tiny tiles are harder to
+  read there than in the window.
+- No mouse reporting. Marking and copying work in the window only, on what the terminal
+  shows right now; the browser view cannot copy yet.
+- The pull request lookup is tested against recorded `gh` answers and against a branch
+  without a pull request, not yet against a real pull request with checks.
+- Text typed by an input method or pasted does not reach a terminal in the browser view;
+  key presses do.
+- The hook path is tested with a stand-in program, not yet with a real Claude Code.
+- If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state.
