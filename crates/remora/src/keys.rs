@@ -1,6 +1,8 @@
 //! Turns key presses into the bytes a terminal program expects.
 
 use winit::event::KeyEvent;
+
+use crate::board::Cmd;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 /// Bytes for one key press, or `None` when the key sends nothing (a bare modifier, say).
@@ -86,4 +88,44 @@ pub fn encode(ev: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<V
     }
     out.extend_from_slice(text.as_bytes());
     Some(out)
+}
+
+/// The command a key means in the overview.
+pub fn overview_cmd(key: &Key) -> Cmd {
+    match key {
+        Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
+        Key::Named(NamedKey::Tab) => Cmd::Next,
+        Key::Named(NamedKey::ArrowLeft) => Cmd::Left,
+        Key::Named(NamedKey::ArrowRight) => Cmd::Right,
+        Key::Named(NamedKey::ArrowUp) => Cmd::Up,
+        Key::Named(NamedKey::ArrowDown) => Cmd::Down,
+        Key::Character(s) => match s.to_lowercase().as_str() {
+            "h" => Cmd::Left,
+            "l" => Cmd::Right,
+            "k" => Cmd::Up,
+            "j" => Cmd::Down,
+            "x" => Cmd::Close,
+            "n" => Cmd::New,
+            "a" => Cmd::Agent,
+            "y" => Cmd::Yes,
+            d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
+                Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
+            }
+            _ => Cmd::Other,
+        },
+        _ => Cmd::Other,
+    }
+}
+
+/// The commands that work in both modes, in the window and in a browser. A browser keeps
+/// Ctrl+Tab for itself, so Ctrl+Shift+H does the same.
+pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
+    let ctrl = mods.control_key();
+    let ctrl_shift = ctrl && mods.shift_key();
+    match &ev.logical_key {
+        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("h") => Some(Cmd::Toggle),
+        Key::Named(NamedKey::Tab) if ctrl => Some(Cmd::Toggle),
+        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("j") => Some(Cmd::Next),
+        _ => None,
+    }
 }

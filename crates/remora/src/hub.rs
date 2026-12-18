@@ -2,13 +2,21 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::hooks;
 use crate::session::{default_command, Clock, Session};
+
+/// Something only the window can do, asked for from outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Focus(u32),
+    Overview,
+    Next,
+}
 
 pub struct Hub {
     sessions: Mutex<Vec<Arc<Session>>>,
@@ -18,6 +26,11 @@ pub struct Hub {
     grid: Mutex<(u16, u16)>,
     /// Where agent hooks of this run write their events, one file per session.
     hook_dir: Option<PathBuf>,
+    next_viewer: AtomicU32,
+    /// True once a window shows this hub.
+    has_window: AtomicBool,
+    /// What the command line asked of the window; the window picks it up when woken.
+    requests: Mutex<Vec<Request>>,
 }
 
 impl Hub {
@@ -50,6 +63,9 @@ impl Hub {
             wake: Arc::new(wake),
             grid: Mutex::new((100, 30)),
             hook_dir,
+            next_viewer: AtomicU32::new(1),
+            has_window: AtomicBool::new(false),
+            requests: Mutex::new(Vec::new()),
         })
     }
 
@@ -71,7 +87,8 @@ impl Hub {
     }
 
     /// Starts a program (the user's shell when `command` is empty) in a new session.
-    pub fn spawn(&self, command: &[String]) -> Result<Arc<Session>, String> {
+    /// `cwd` is the folder it starts in; without one, the folder remora runs in.
+    pub fn spawn(&self, command: &[String], cwd: Option<&Path>) -> Result<Arc<Session>, String> {
         let fallback;
         let command = if command.is_empty() {
             fallback = default_command();
@@ -99,6 +116,7 @@ impl Hub {
             self.clock.clone(),
             self.wake.clone(),
             &env,
+            cwd,
         )?;
         self.sessions.lock().unwrap().push(s.clone());
         Ok(s)
@@ -106,7 +124,7 @@ impl Hub {
 
     /// Starts Claude Code in a new session, with remora's hooks switched on for just that
     /// run. Claude Code's own settings file is not touched.
-    pub fn spawn_agent(&self) -> Result<Arc<Session>, String> {
+    pub fn spawn_agent(&self, cwd: Option<&Path>) -> Result<Arc<Session>, String> {
         let mut command = hooks::find_claude().ok_or("claude was not found on the PATH")?;
         let dir = self.hook_dir.as_ref().ok_or("no folder for hook events")?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -115,7 +133,7 @@ impl Hub {
         std::fs::write(&settings, text).map_err(|e| format!("{}: {e}", settings.display()))?;
         command.push("--settings".into());
         command.push(settings.to_string_lossy().to_string());
-        self.spawn(&command)
+        self.spawn(&command, cwd)
     }
 
     pub fn add_scripted(&self, name: &str, cols: u16, rows: u16) -> Arc<Session> {
@@ -147,6 +165,36 @@ impl Hub {
         if let Some(dir) = &self.hook_dir {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A number for one more viewer of sessions (a browser view).
+    pub fn new_viewer(&self) -> u32 {
+        self.next_viewer.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Takes a viewer away from every session, when its view closes.
+    pub fn drop_viewer(&self, viewer: u32) {
+        for s in self.list() {
+            s.set_watched(viewer, false);
+        }
+    }
+
+    pub fn set_has_window(&self) {
+        self.has_window.store(true, Ordering::Relaxed);
+    }
+
+    /// Passes a request on to the window. False when there is none.
+    pub fn request(&self, request: Request) -> bool {
+        if !self.has_window.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.requests.lock().unwrap().push(request);
+        self.wake();
+        true
+    }
+
+    pub fn take_requests(&self) -> Vec<Request> {
+        std::mem::take(&mut self.requests.lock().unwrap())
     }
 
     pub fn wake(&self) {

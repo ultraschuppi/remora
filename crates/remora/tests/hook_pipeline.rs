@@ -42,8 +42,8 @@ fn an_event_from_a_program_in_the_terminal_reaches_its_session() {
         let line = format!("'{exe}' hook < '{}'; sleep 30", event.display());
         vec!["sh".into(), "-c".into(), line]
     };
-    let session = hub.spawn(&command).unwrap();
-    let other = hub.spawn(&[]).unwrap();
+    let session = hub.spawn(&command, None).unwrap();
+    let other = hub.spawn(&[], None).unwrap();
 
     wait_for("the session needs the user", || {
         session.state() == State::NeedsYou

@@ -43,3 +43,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
     not trap the key.
 18. **The git branch is read from `.git/HEAD`**, not by running git: no process, no
     dependency, works in worktrees.
+19. **Window and browser share `ui.rs` and `board.rs`.** `Ui::apply` decides what a command
+    does to the view and returns what it asks of the sessions' owner (start, close). The
+    window carries that out on the hub, the browser sends it over its socket. A feature
+    built for one is there for the other.
+20. **The browser view is its own viewer**, with its own selection and zoom. A session is
+    "watched" while any viewer has it in focus.
+21. **One WebSocket carries all sessions**: the list as JSON whenever it changes, and binary
+    frames per session. Lights are computed by the host only.
+22. **`remora ctl` uses the same listener**, with the key from a file only the user can read,
+    and is refused when a request carries an Origin, so no web page can use it. It can
+    list, start, close and steer the window. It cannot type into a terminal; keep it so.
+23. **Ctrl+Shift+H also toggles overview and focus**, because browsers keep Ctrl+Tab.
+    In the browser the modifier keys are read from the browser's own key events: winit
+    reports a modifier change only after the key that came with it when input is synthetic.

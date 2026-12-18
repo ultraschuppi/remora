@@ -1,5 +1,6 @@
 //! remora: a GPU-drawn home for agent terminals.
 
+pub mod board;
 pub mod gpu;
 pub mod keys;
 pub mod render;
@@ -20,7 +21,6 @@ pub mod server;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shot;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod ui;
 
 #[cfg(target_arch = "wasm32")]

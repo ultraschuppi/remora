@@ -11,15 +11,16 @@ use remora_ui::scenario::Scenario;
 use remora_ui::session::Clock;
 use remora_ui::ui::{Mode, BACKDROP};
 use remora_ui::{app, server, shot};
+use serde_json::json;
 
 const HELP: &str = "\
 remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
     Open the window. Without COMMAND the first terminal runs your shell.
     With --scenario the terminals are scripted (see scenarios/).
 
-    Ctrl+Tab          overview <-> the selected terminal
+    Ctrl+Tab          overview <-> the selected terminal (also Ctrl+Shift+H)
     Ctrl+Shift+N      new terminal running your shell
-    Ctrl+Shift+O      open the selected terminal in a browser
+    Ctrl+Shift+O      open the browser view on the selected terminal
     Ctrl+Shift+V      paste (macOS: Cmd+V)
     Ctrl + - 0        text size
     Ctrl+Shift+A      new terminal running Claude Code, reporting to remora
@@ -27,8 +28,9 @@ remora [--port N | --no-web] [--scenario FILE] [-- COMMAND...]
     In the overview:  arrows or hjkl move, Enter opens, Tab next waiting,
                       n shell, a agent, x close, 1-9 jump
 
-remora serve [--port N] [--cols N --rows N] [-- COMMAND...]
-    No window: run one terminal and print the link to its web view.
+remora serve [--port N] [--cols N --rows N] [--scenario FILE | -- COMMAND...]
+    No window: run terminals and print the link to the browser view, which shows the
+    same overview. Runs until the last terminal is closed.
 
 remora shot --out FILE.png [--software] ...
     Render to an image without a window, one of:
@@ -39,6 +41,19 @@ remora shot --out FILE.png [--software] ...
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal
+
+remora ctl COMMAND
+    Ask the running remora (the one started last) to do something:
+      list [--json]          the terminals: number, state, title, folder
+      new [--agent] [--cwd DIR] [-- COMMAND...]
+                             a new terminal, in this folder unless --cwd says otherwise:
+                             your shell, Claude Code with --agent, or COMMAND
+      close N                end terminal N
+      focus N                zoom the window into terminal N
+      overview               zoom the window out
+      next                   zoom the window into the next terminal that waits for you
+      link [N]               the browser link to the overview, or to terminal N
+    Nothing here types into a terminal.
 
 remora hooks show | install | uninstall [--settings FILE]
     Agents started with `a` report to remora by themselves. To get the same for
@@ -196,14 +211,29 @@ fn run(a: Args) -> Result<(), String> {
     match a.mode.as_str() {
         "shot" => shot(a),
         "serve" => {
-            let hub = Hub::new(Clock::real(), || {});
+            let hub = Hub::with_hooks(Clock::real(), || {});
             hub.resize_all(a.cols, a.rows);
-            let session = hub.spawn(&a.command)?;
-            let web = server::start(hub.clone(), a.port.unwrap_or(4791))?;
-            println!("web view: {}", web.link(session.id));
-            while !session.exited() {
-                std::thread::sleep(Duration::from_millis(100));
+            match a.scenario.as_deref().map(Scenario::load).transpose()? {
+                Some(scenario) => scenario.play_live(&hub),
+                None => {
+                    hub.spawn(&a.command, None)?;
+                }
             }
+            let web = server::start(hub.clone(), a.port.unwrap_or(4791))?;
+            if let Err(e) = web.register() {
+                eprintln!("remora: remora ctl will not find this one: {e}");
+            }
+            println!("web view: {}", web.overview_link());
+            // Until the last terminal is closed.
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                hub.reap();
+                if hub.list().is_empty() {
+                    break;
+                }
+            }
+            web.unregister();
+            hub.cleanup();
             Ok(())
         }
         _ => {
@@ -211,6 +241,76 @@ fn run(a: Args) -> Result<(), String> {
             app::run(&a.command, a.port, scenario)
         }
     }
+}
+
+/// `remora ctl ...`: asks the running remora to do something.
+fn ctl_command(args: &[String]) -> Result<(), String> {
+    let word = args.first().map(String::as_str).unwrap_or("");
+    let rest = args.get(1..).unwrap_or(&[]);
+    let id = || {
+        rest.first()
+            .and_then(|v| v.parse::<u32>().ok())
+            .ok_or(format!(
+                "ctl {word} needs a terminal number (see: remora ctl list)"
+            ))
+    };
+    let mut json_out = false;
+    let body = match word {
+        "list" => {
+            json_out = rest.first().is_some_and(|a| a == "--json");
+            json!({"cmd": "list"})
+        }
+        "new" => {
+            let mut agent = false;
+            let mut cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let mut command: Vec<String> = Vec::new();
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--agent" => agent = true,
+                    // Relative to where the command was typed, not to where remora runs.
+                    "--cwd" => cwd = cwd.join(it.next().ok_or("--cwd needs a folder")?),
+                    "--" => {
+                        command = it.cloned().collect();
+                        break;
+                    }
+                    other => return Err(format!("unknown option {other}")),
+                }
+            }
+            json!({"cmd": "new", "agent": agent, "cwd": cwd, "command": command})
+        }
+        "close" | "focus" => json!({"cmd": word, "id": id()?}),
+        "overview" | "next" => json!({"cmd": word}),
+        "link" if rest.is_empty() => json!({"cmd": "link"}),
+        "link" => json!({"cmd": "link", "id": id()?}),
+        _ => return Err("ctl needs list, new, close, focus, overview, next or link".into()),
+    };
+    let (port, key) = server::registered()?;
+    let answer = server::ctl_request(port, &key, &body)?;
+    if json_out {
+        println!("{answer}");
+    } else if let Some(sessions) = answer["sessions"].as_array() {
+        for s in sessions {
+            let text = |key: &str| s[key].as_str().unwrap_or("");
+            let mut state = text("state").to_string();
+            if !text("note").is_empty() {
+                state = format!("{state} ({})", text("note"));
+            }
+            println!(
+                "{:<3} {:<24} {}  {}",
+                s["id"],
+                state,
+                text("title"),
+                text("place")
+            );
+        }
+    } else if let Some(link) = answer["link"].as_str() {
+        match answer["id"].as_u64() {
+            Some(id) => println!("{id}  {link}"),
+            None => println!("{link}"),
+        }
+    }
+    Ok(())
 }
 
 fn hooks_command(args: &[String]) -> Result<(), String> {
@@ -239,6 +339,15 @@ fn main() -> ExitCode {
         Some("hook") => {
             hooks::run_hook();
             return ExitCode::SUCCESS;
+        }
+        Some("ctl") => {
+            return match ctl_command(&args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some("hooks") => {
             return match hooks_command(&args[1..]) {

@@ -12,7 +12,11 @@ are kept as inspiration, not as requirements.
   idle or ended. `Tab` (anywhere: `Ctrl+Shift+J`) zooms into the next one that waits.
 - **Focus:** `Enter` or a click zooms a tile to the full window; `Ctrl+Tab` zooms back out.
   The strip at the top keeps the lights of all other terminals in sight.
-- **Web view:** `Ctrl+Shift+O` opens the selected terminal in a browser, on 127.0.0.1 only.
+- **Browser view:** the same overview and focus in a browser, on 127.0.0.1 only, with the
+  same keys. `Ctrl+Shift+O` opens it on the selected terminal; `remora ctl link` prints
+  the link. It is a view of its own, so it can sit on another screen.
+- **Command line:** `remora ctl` lists the terminals of the running remora, starts and
+  closes them, and steers the window. It never types into a terminal.
 - **Agents:** `a` starts Claude Code in a new terminal with remora's hooks switched on for
   that run, so its light shows what the agent reports. Other terminals are judged by
   their output alone, which can tell working from quiet and nothing more.
@@ -38,11 +42,11 @@ you.
 
 | Key | Does |
 |---|---|
-| `Ctrl+Tab` | overview <-> the selected terminal |
+| `Ctrl+Tab` or `Ctrl+Shift+H` | overview <-> the selected terminal (a browser keeps `Ctrl+Tab` for itself) |
 | `Ctrl+Shift+N` | new terminal with your shell |
 | `Ctrl+Shift+A` | new terminal with Claude Code |
 | `Ctrl+Shift+J` | go to the next terminal that waits for you |
-| `Ctrl+Shift+O` | open the selected terminal in a browser |
+| `Ctrl+Shift+O` | open the browser view on the selected terminal |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
 | `Ctrl` with `+` `-` `0` | text size |
 | in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
@@ -59,6 +63,20 @@ The web view needs one more build step:
     rustup target add wasm32-unknown-unknown
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
     cargo xtask web
+
+## From outside
+
+    remora ctl list                    # number, state, title, folder
+    remora ctl new --agent             # Claude Code in the folder you are in
+    remora ctl new --cwd ../other -- npm test
+    remora ctl focus 3                 # zoom the window into terminal 3
+    remora ctl next                    # ... into the next one that waits for you
+    remora ctl close 3
+    remora ctl link                    # the browser link
+
+`remora ctl` talks to the remora that was started last, through the local listener. The
+key for it is in a file only you can read (`instance.json` in remora's state folder).
+`remora serve` runs terminals without a window, for the browser view and `ctl` alone.
 
 ## Looking at it without a window
 
@@ -86,17 +104,21 @@ looked at, also halfway through the zoom:
 - `hooks.rs`: the link to Claude Code: the `remora hook` command and the settings entries.
 - `control.rs`: what the user can do, as commands. Keys, tests and image scripts all go
   through it.
-- `ui.rs`: overview and focus. Both are the same card at different sizes.
+- `board.rs`: what window and browser share about sessions: states, commands, what a tile
+  needs to be drawn.
+- `ui.rs`: overview and focus, and what each command does to them. Both are the same card
+  at different sizes. Compiled for the window and for the browser.
 - `app.rs`: the native window and its keys. `web.rs`: the browser build of the renderer.
-- `server.rs`: the localhost web view. Its WebSocket can type into a terminal, so it needs
-  the key from the link, and the Host and Origin headers must name the listener.
-- `shot.rs`: a frame to a PNG, no window.
+- `server.rs`: the local listener: the browser view's files and WebSocket, and the `ctl`
+  endpoint. Both can act on terminals, so every request needs the key, and the Host (and
+  for the browser the Origin) header must name the listener.
 
 ## Known gaps
 
 - Symbols outside the two bundled fonts come from system fonts on the desktop and are
   missing in the browser. Bold and italic are drawn as regular.
-- The web view shows one terminal, mirrors its size and cannot resize it.
+- The browser view cannot resize terminals or scroll back, and tiny tiles are harder to
+  read there than in the window.
 - No mouse reporting, selection or copy yet.
 - The hook path is tested with a stand-in program, not yet with a real Claude Code.
 - If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state.

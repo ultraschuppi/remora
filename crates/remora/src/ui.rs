@@ -1,10 +1,8 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use std::sync::Arc;
-
+use crate::board::{Cmd, Effect, State, Tile};
 use crate::render::{Renderer, DEFAULT_BG};
-use crate::session::{Session, State};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
 const STRIP: [u8; 3] = [0x1f, 0x1f, 0x26];
@@ -68,7 +66,7 @@ fn word(state: State) -> &'static str {
 }
 
 /// The few words on the right of a tile's strip: the state, and what hooks added to it.
-fn label(session: &Session, state: State) -> String {
+fn label(session: &dyn Tile, state: State) -> String {
     match (state, session.note()) {
         (State::NeedsYou, Some(why)) => why,
         (State::Working, Some(tool)) => format!("working \u{b7} {tool}"),
@@ -100,6 +98,8 @@ pub struct Ui {
     pub confirm_close: bool,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
+    /// How the key that zooms in and out is called here; a browser needs another one.
+    pub toggle_key: &'static str,
     anim: Option<(f32, u64)>,
 }
 
@@ -112,6 +112,7 @@ impl Ui {
             zoom: 1.0,
             confirm_close: false,
             message: None,
+            toggle_key: "ctrl+tab",
             anim: None,
         }
     }
@@ -224,7 +225,7 @@ impl Ui {
         &self,
         r: &mut Renderer,
         rect: Rect,
-        session: &Session,
+        session: &dyn Tile,
         selected: bool,
         z: f32,
         others: &[State],
@@ -327,7 +328,7 @@ impl Ui {
         let slack_x = (aw - tm.cw * cols as f32).max(0.0) * 0.5 * (1.0 - z);
         let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
         let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
-        session.with_screen(|screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
+        session.screen(&mut |screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
         // What has ended steps back, but stays readable.
         if state == State::Ended && z < 1.0 {
             let (y, h) = (rect.y + strip_h, rect.h - strip_h);
@@ -336,7 +337,7 @@ impl Ui {
     }
 
     /// Paints the whole window. The caller has started the frame.
-    pub fn draw(&mut self, r: &mut Renderer, sessions: &[Arc<Session>], now: u64) {
+    pub fn draw<T: Tile>(&mut self, r: &mut Renderer, sessions: &[T], now: u64) {
         let (w, h) = r.size();
         let s = self.scale;
         let z = self.z(now);
@@ -399,8 +400,10 @@ impl Ui {
             } else if let Some(message) = &self.message {
                 message.clone()
             } else {
-                "enter  open    arrows  move    tab  next waiting    n  shell    a  agent    x  close    ctrl+tab  back here"
-                    .to_string()
+                format!(
+                    "enter  open    arrows  move    tab  next waiting    n  shell    a  agent    x  close    {}  back here",
+                    self.toggle_key
+                )
             };
             let loud = self.confirm_close || self.message.is_some();
             let color = if loud { TEXT } else { DIM };
@@ -418,5 +421,92 @@ impl Ui {
                 self.cursor,
             );
         }
+    }
+}
+
+impl Ui {
+    /// Changes the mode. With no session there is nothing to focus.
+    pub fn go(&mut self, mode: Mode, sessions: usize, now: u64) {
+        let mode = if sessions == 0 { Mode::Overview } else { mode };
+        self.set_mode(mode, now);
+    }
+
+    /// Zooms into the next session after the selected one that waits for the user, or,
+    /// when none waits, the next with unseen work. Returns false when there is neither.
+    fn next_waiting(&mut self, states: &[State], now: u64) -> bool {
+        let n = states.len();
+        let after = |want: State| {
+            (1..n)
+                .map(|step| (self.cursor + step) % n)
+                .find(|i| states[*i] == want)
+        };
+        let Some(i) = after(State::NeedsYou).or_else(|| after(State::Unseen)) else {
+            return false;
+        };
+        self.cursor = i;
+        self.go(Mode::Focus, n, now);
+        true
+    }
+
+    /// Carries out one command in a view of `w` x `h` pixels showing sessions in these
+    /// states. In focus only `Toggle` and `Next` do something: every other key belongs to
+    /// the terminal. What the command asks of the sessions' owner comes back as an effect.
+    pub fn apply(&mut self, cmd: Cmd, states: &[State], w: f32, h: f32, now: u64) -> Effect {
+        let n = states.len();
+        self.message = None;
+        if cmd == Cmd::Next {
+            if !self.next_waiting(states, now) && self.mode == Mode::Overview {
+                self.message = Some("nothing is waiting for you".into());
+            }
+            return Effect::None;
+        }
+        if cmd == Cmd::Toggle {
+            let mode = match self.mode {
+                Mode::Focus => Mode::Overview,
+                Mode::Overview => Mode::Focus,
+            };
+            self.go(mode, n, now);
+            return Effect::None;
+        }
+        if self.mode == Mode::Focus {
+            return Effect::None;
+        }
+        if self.confirm_close {
+            self.confirm_close = false;
+            return match cmd {
+                Cmd::Yes if self.cursor < n => Effect::Close(self.cursor),
+                _ => Effect::None,
+            };
+        }
+        match cmd {
+            Cmd::New => return Effect::Start(false),
+            Cmd::Agent => return Effect::Start(true),
+            _ if n == 0 => return Effect::None,
+            _ => {}
+        }
+        let cols = self.columns(n, w, h);
+        let cursor = self.cursor.min(n - 1);
+        match cmd {
+            Cmd::Left if cursor > 0 => self.cursor = cursor - 1,
+            Cmd::Right if cursor + 1 < n => self.cursor = cursor + 1,
+            Cmd::Up if cursor >= cols => self.cursor = cursor - cols,
+            Cmd::Down if cursor + cols < n => self.cursor = cursor + cols,
+            Cmd::Open => self.go(Mode::Focus, n, now),
+            // Nothing runs in an ended session any more, so there is nothing to ask.
+            Cmd::Close if states[cursor] == State::Ended => return Effect::Close(cursor),
+            Cmd::Close => self.confirm_close = true,
+            Cmd::Jump(i) if (1..=n).contains(&i) => {
+                self.cursor = i - 1;
+                self.go(Mode::Focus, n, now);
+            }
+            Cmd::Click(x, y) => {
+                if let Some(i) = self.tile_at(n, w, h, x, y) {
+                    self.cursor = i;
+                    self.go(Mode::Focus, n, now);
+                }
+            }
+            _ => {}
+        }
+        Effect::None
     }
 }

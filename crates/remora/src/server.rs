@@ -1,22 +1,26 @@
-//! The localhost web view: serves the browser build of the renderer and streams one terminal
-//! session to it over a WebSocket.
+//! The local listener: serves the browser build of the renderer, streams all sessions to it
+//! over a WebSocket, and takes commands from `remora ctl`.
 //!
-//! The socket can type into a terminal, so it is fenced: the listener binds 127.0.0.1 only,
-//! the Host and Origin headers must name it, and the WebSocket must carry the key. The key
-//! travels in the link's fragment and the WebSocket subprotocol, never in a URL the server
-//! or a log would see.
+//! Both can act on terminals, so the listener is fenced: it binds 127.0.0.1 only, the Host
+//! header must name it, and every request must carry the key. A browser gets the key in the
+//! link's fragment and sends it as the WebSocket subprotocol, with an Origin that names the
+//! listener. The command line reads the key from a file only this user can read and sends it
+//! in a header; a request with any Origin is refused there, so no web page can use it.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::mpsc::TryRecvError;
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
-use crate::hub::Hub;
+use serde_json::{json, Value};
+
+use crate::hub::{Hub, Request as Ask};
 use crate::session::{Msg, Session};
 
 /// Where `cargo xtask web` puts the browser build.
@@ -46,32 +50,39 @@ pub struct Web {
 }
 
 impl Web {
-    /// The link that shows one session in a browser.
+    /// The link that opens the browser view on one session.
     pub fn link(&self, session_id: u32) -> String {
-        format!(
-            "http://127.0.0.1:{}/#k={}&s={session_id}",
-            self.port, self.key
-        )
+        format!("{}&s={session_id}", self.overview_link())
+    }
+
+    /// The link that opens the browser view on the overview.
+    pub fn overview_link(&self) -> String {
+        format!("http://127.0.0.1:{}/#k={}", self.port, self.key)
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
     }
 }
 
 /// Starts the listener for all sessions of the hub.
-pub fn start(hub: Arc<Hub>, port: u16) -> Result<Web, String> {
+pub fn start(hub: Arc<Hub>, port: u16) -> Result<Arc<Web>, String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
         .map_err(|e| format!("cannot listen on 127.0.0.1: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let key = new_key()?;
-    let web = Web {
+    let web = Arc::new(Web {
         port,
         key: key.clone(),
-    };
+    });
+    let shared = web.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let hub = hub.clone();
-            let key = key.clone();
+            let web = shared.clone();
             std::thread::spawn(move || {
-                let _ = handle(stream, port, &key, &hub);
+                let _ = handle(stream, &web, &hub);
             });
         }
     });
@@ -92,8 +103,10 @@ pub fn open_in_browser(link: &str) {
 }
 
 struct Request {
+    method: String,
     path: String,
     headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl Request {
@@ -118,15 +131,31 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let text = String::from_utf8(head).ok()?;
     let mut lines = text.split("\r\n");
     let mut first = lines.next()?.split(' ');
-    if first.next()? != "GET" {
-        return None;
-    }
+    let method = first.next()?.to_string();
     let path = first.next()?.split('?').next()?.to_string();
     let headers = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
-    Some(Request { path, headers })
+    let mut req = Request {
+        method,
+        path,
+        headers,
+        body: Vec::new(),
+    };
+    match req.method.as_str() {
+        "GET" => {}
+        "POST" => {
+            let len: usize = req.header("content-length")?.parse().ok()?;
+            if len > 65536 {
+                return None;
+            }
+            req.body = vec![0; len];
+            stream.read_exact(&mut req.body).ok()?;
+        }
+        _ => return None,
+    }
+    Some(req)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
@@ -147,10 +176,11 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn handle(mut stream: TcpStream, port: u16, key: &str, hub: &Hub) -> std::io::Result<()> {
+fn handle(mut stream: TcpStream, web: &Web, hub: &Hub) -> std::io::Result<()> {
     let Some(req) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request");
     };
+    let port = web.port;
     let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
     let host_ok = req
         .header("host")
@@ -159,36 +189,56 @@ fn handle(mut stream: TcpStream, port: u16, key: &str, hub: &Hub) -> std::io::Re
         return respond(&mut stream, "403 Forbidden", "text/plain", b"wrong host");
     }
 
-    if let Some(id) = req.path.strip_prefix("/ws/") {
+    if req.path == "/ctl" {
+        // The command line sends no Origin; a web page always does on a POST.
+        let key_ok = req
+            .header("x-remora-key")
+            .is_some_and(|k| same(k, &web.key));
+        if req.method != "POST" || !key_ok || req.header("origin").is_some() {
+            return respond(&mut stream, "403 Forbidden", "text/plain", b"refused");
+        }
+        let answer = serde_json::from_slice::<Value>(&req.body)
+            .map_err(|_| "the request is not JSON".to_string())
+            .and_then(|body| ctl(hub, web, &body));
+        let (status, body) = match answer {
+            Ok(value) => ("200 OK", value),
+            Err(e) => ("400 Bad Request", json!({ "error": e })),
+        };
+        return respond(
+            &mut stream,
+            status,
+            "application/json",
+            body.to_string().as_bytes(),
+        );
+    }
+    if req.method != "GET" {
+        return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request");
+    }
+
+    if req.path == "/ws" {
         let origin_ok = req
             .header("origin")
             .is_some_and(|o| hosts.iter().any(|h| o == format!("http://{h}")));
         let key_ok = req
             .header("sec-websocket-protocol")
-            .is_some_and(|p| same(p.trim(), key));
+            .is_some_and(|p| same(p.trim(), &web.key));
         let ws_key = req.header("sec-websocket-key");
         let (true, true, Some(ws_key)) = (origin_ok, key_ok, ws_key) else {
             return respond(&mut stream, "403 Forbidden", "text/plain", b"refused");
-        };
-        // Looked up only after the checks, so an outsider learns nothing about sessions.
-        let Some(session) = id.parse().ok().and_then(|id| hub.get(id)) else {
-            return respond(
-                &mut stream,
-                "404 Not Found",
-                "text/plain",
-                b"no such session",
-            );
         };
         let accept = tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
         write!(
             stream,
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {key}\r\n\r\n"
+             Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
+            web.key
         )?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_millis(10)))?;
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
-        stream_session(ws, &session);
+        let viewer = hub.new_viewer();
+        stream_board(ws, hub, viewer);
+        hub.drop_viewer(viewer);
         return Ok(());
     }
 
@@ -209,40 +259,124 @@ fn handle(mut stream: TcpStream, port: u16, key: &str, hub: &Hub) -> std::io::Re
     }
 }
 
-/// Sends the session to one browser tab and takes its key presses, until either side ends.
-fn stream_session(mut ws: WebSocket<TcpStream>, session: &Session) {
-    let (cols, rows, state, rx) = session.subscribe();
-    if ws
-        .send(Message::text(format!("size {cols} {rows}")))
-        .is_err()
-        || ws.send(Message::binary(state)).is_err()
-    {
-        return;
-    }
+/// One session as the browser view and the command line get it.
+fn describe(session: &Session) -> Value {
+    json!({
+        "id": session.id,
+        "title": session.title(),
+        "state": session.state().name(),
+        "note": session.note(),
+        "place": session.place(),
+        "cwd": session.cwd(),
+        "fixed": session.fixed_size(),
+    })
+}
+
+/// A message for the browser view about one session: kind, id, payload.
+fn frame(kind: u8, id: u32, payload: &[u8]) -> Message {
+    let mut bytes = Vec::with_capacity(5 + payload.len());
+    bytes.push(kind);
+    bytes.extend_from_slice(&id.to_be_bytes());
+    bytes.extend_from_slice(payload);
+    Message::binary(bytes)
+}
+
+fn size_bytes(cols: u16, rows: u16) -> [u8; 4] {
+    let (c, r) = (cols.to_be_bytes(), rows.to_be_bytes());
+    [c[0], c[1], r[0], r[1]]
+}
+
+pub const FRAME_OUTPUT: u8 = 0;
+pub const FRAME_SIZE: u8 = 1;
+pub const FRAME_SCREEN: u8 = 2;
+
+/// Sends all sessions to one browser view and takes its key presses and commands, until
+/// either side ends.
+///
+/// To the browser: a text message with the list of sessions whenever it changed, and binary
+/// frames per session (its screen once, then output and size changes). From the browser:
+/// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
+/// `agent`, `close ID` and `watch ID` (0 for none).
+fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
+    let mut subs: HashMap<u32, Receiver<Msg>> = HashMap::new();
+    let mut last_list = String::new();
     loop {
+        let sessions = hub.list();
         let mut sent = false;
-        loop {
-            let msg = match rx.try_recv() {
-                Ok(Msg::Output(bytes)) => Message::binary(bytes),
-                Ok(Msg::Size(c, r)) => Message::text(format!("size {c} {r}")),
-                Ok(Msg::Exited) | Err(TryRecvError::Disconnected) => {
-                    let _ = ws.send(Message::text("exited"));
-                    let _ = ws.close(None);
-                    let _ = ws.flush();
-                    return;
-                }
-                Err(TryRecvError::Empty) => break,
-            };
-            if ws.write(msg).is_err() {
+        // The list first, so the view knows a session before its output arrives.
+        let list = json!({ "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>() })
+            .to_string();
+        if list != last_list {
+            if ws.write(Message::text(list.clone())).is_err() {
                 return;
             }
+            last_list = list;
             sent = true;
+        }
+        subs.retain(|id, _| sessions.iter().any(|s| s.id == *id));
+        for session in &sessions {
+            let rx = match subs.get(&session.id) {
+                Some(rx) => rx,
+                None => {
+                    let (cols, rows, state, rx) = session.subscribe();
+                    let mut payload = size_bytes(cols, rows).to_vec();
+                    payload.extend_from_slice(&state);
+                    if ws.write(frame(FRAME_SCREEN, session.id, &payload)).is_err() {
+                        return;
+                    }
+                    sent = true;
+                    subs.entry(session.id).or_insert(rx)
+                }
+            };
+            loop {
+                let msg = match rx.try_recv() {
+                    Ok(Msg::Output(bytes)) => frame(FRAME_OUTPUT, session.id, &bytes),
+                    Ok(Msg::Size(c, r)) => frame(FRAME_SIZE, session.id, &size_bytes(c, r)),
+                    // The list says that it ended.
+                    Ok(Msg::Exited) | Err(_) => break,
+                };
+                if ws.write(msg).is_err() {
+                    return;
+                }
+                sent = true;
+            }
         }
         if sent && ws.flush().is_err() {
             return;
         }
         match ws.read() {
-            Ok(Message::Binary(bytes)) => session.write(&bytes),
+            Ok(Message::Binary(bytes)) if bytes.len() > 4 => {
+                let id = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                if let Some(session) = hub.get(id) {
+                    session.write(&bytes[4..]);
+                }
+            }
+            Ok(Message::Text(text)) => {
+                let mut words = text.split(' ');
+                let word = words.next().unwrap_or("");
+                let id = words.next().and_then(|v| v.parse::<u32>().ok());
+                let failed = match (word, id) {
+                    ("new", _) => hub.spawn(&[], None).err(),
+                    ("agent", _) => hub.spawn_agent(None).err(),
+                    ("close", Some(id)) => {
+                        if let Some(session) = hub.get(id) {
+                            session.kill();
+                        }
+                        None
+                    }
+                    ("watch", Some(id)) => {
+                        for s in &sessions {
+                            s.set_watched(viewer, s.id == id);
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(e) = failed {
+                    let _ = ws.write(Message::text(json!({ "message": e }).to_string()));
+                }
+                hub.wake();
+            }
             Ok(Message::Close(_)) => return,
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
@@ -252,5 +386,174 @@ fn stream_session(mut ws: WebSocket<TcpStream>, session: &Session) {
                 ) => {}
             Err(_) => return,
         }
+    }
+}
+
+/// Carries out one request of `remora ctl`. Nothing here types into a terminal.
+fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
+    let id = || {
+        body.get("id")
+            .and_then(Value::as_u64)
+            .map(|id| id as u32)
+            .ok_or("this command needs a session id".to_string())
+    };
+    let session = |id: u32| hub.get(id).ok_or(format!("no session {id}"));
+    let ask = |ask: Ask| {
+        if hub.request(ask) {
+            Ok(json!({}))
+        } else {
+            Err("this remora has no window".to_string())
+        }
+    };
+    match body.get("cmd").and_then(Value::as_str).unwrap_or("") {
+        "list" => {
+            let sessions: Vec<Value> = hub
+                .list()
+                .iter()
+                .map(|s| {
+                    let mut v = describe(s);
+                    v["link"] = json!(web.link(s.id));
+                    v
+                })
+                .collect();
+            Ok(json!({ "sessions": sessions }))
+        }
+        "new" => {
+            let cwd = body.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+            let command: Vec<String> = body
+                .get("command")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let agent = body.get("agent").and_then(Value::as_bool).unwrap_or(false);
+            let session = match (agent, command.is_empty()) {
+                (true, true) => hub.spawn_agent(cwd.as_deref())?,
+                (true, false) => return Err("give --agent or a command, not both".into()),
+                (false, _) => hub.spawn(&command, cwd.as_deref())?,
+            };
+            hub.wake();
+            Ok(json!({ "id": session.id, "link": web.link(session.id) }))
+        }
+        "close" => {
+            session(id()?)?.kill();
+            hub.wake();
+            Ok(json!({}))
+        }
+        "focus" => {
+            let id = id()?;
+            session(id)?;
+            ask(Ask::Focus(id))
+        }
+        "overview" => ask(Ask::Overview),
+        "next" => ask(Ask::Next),
+        "link" => Ok(match body.get("id") {
+            Some(_) => {
+                let id = id()?;
+                session(id)?;
+                json!({ "link": web.link(id) })
+            }
+            None => json!({ "link": web.overview_link() }),
+        }),
+        other => Err(format!("unknown command {other:?}")),
+    }
+}
+
+/// Where remora notes which listener is running, for `remora ctl`.
+fn instance_file() -> Result<PathBuf, String> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let dir = if let Some(dir) = var("REMORA_STATE_DIR") {
+        dir
+    } else if cfg!(windows) {
+        var("LOCALAPPDATA")
+            .ok_or("LOCALAPPDATA is not set")?
+            .join("remora")
+    } else if cfg!(target_os = "macos") {
+        var("HOME")
+            .ok_or("HOME is not set")?
+            .join("Library/Application Support/remora")
+    } else {
+        var("XDG_STATE_HOME")
+            .or_else(|| var("HOME").map(|h| h.join(".local/state")))
+            .ok_or("HOME is not set")?
+            .join("remora")
+    };
+    Ok(dir.join("instance.json"))
+}
+
+impl Web {
+    /// Notes this listener as the one `remora ctl` talks to. The file holds the key, so
+    /// only this user may read it.
+    pub fn register(&self) -> Result<(), String> {
+        let file = instance_file()?;
+        let show = file.display().to_string();
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{show}: {e}"))?;
+        }
+        let text = json!({ "port": self.port, "key": self.key, "pid": std::process::id() });
+        let _ = std::fs::remove_file(&file);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&file).map_err(|e| format!("{show}: {e}"))?;
+        f.write_all(text.to_string().as_bytes())
+            .map_err(|e| format!("{show}: {e}"))
+    }
+
+    /// Takes the note away again, unless another remora has replaced it since.
+    pub fn unregister(&self) {
+        if let Ok((port, key)) = registered() {
+            if port == self.port && key == self.key {
+                if let Ok(file) = instance_file() {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+        }
+    }
+}
+
+/// Port and key of the remora that registered last.
+pub fn registered() -> Result<(u16, String), String> {
+    let none = "no running remora found (start one, or it was started with --no-web)";
+    let text = std::fs::read_to_string(instance_file()?).map_err(|_| none)?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| none)?;
+    let port = v["port"].as_u64().ok_or(none)? as u16;
+    let key = v["key"].as_str().ok_or(none)?.to_string();
+    Ok((port, key))
+}
+
+/// Sends one request to a running remora, as `remora ctl` does.
+pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> {
+    fn gone<E>(_: E) -> String {
+        "no running remora: the one started last is gone".to_string()
+    }
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(gone)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(gone)?;
+    let body = body.to_string();
+    write!(
+        stream,
+        "POST /ctl HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Remora-Key: {key}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(gone)?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).map_err(gone)?;
+    let (head, text) = answer.split_once("\r\n\r\n").ok_or_else(|| gone(()))?;
+    let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    if head.starts_with("HTTP/1.1 200") {
+        Ok(value)
+    } else {
+        Err(value["error"].as_str().unwrap_or("refused").to_string())
     }
 }

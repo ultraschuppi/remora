@@ -1,73 +1,18 @@
-//! What the user can do, apart from typing into a terminal: move around the overview, zoom
-//! in and out, open and close sessions. It knows nothing about windows, so the same commands
-//! can come from keys and the mouse, from a test, or from a script that renders images.
+//! The window's side of the commands: `Ui::apply` decides what a command means for the
+//! view, and this carries out what it asks of the sessions. It knows nothing about windows,
+//! so the same commands can come from keys and the mouse, from a test, or from a script
+//! that renders images.
 
 use std::sync::Arc;
 
+pub use crate::board::Cmd;
+use crate::board::Effect;
 use crate::hub::Hub;
-use crate::session::{Session, State};
+use crate::session::Session;
 use crate::ui::{Mode, Ui};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cmd {
-    Left,
-    Right,
-    Up,
-    Down,
-    /// Zoom into the selected session.
-    Open,
-    /// Overview <-> focus.
-    Toggle,
-    /// Ask to close the selected session.
-    Close,
-    /// The answer to that question.
-    Yes,
-    /// Any key that means nothing here. It still cancels a pending question.
-    Other,
-    /// Go to the next session that waits for the user; failing that, the next unseen one.
-    Next,
-    /// Start the user's shell in a new session.
-    New,
-    /// Start Claude Code in a new session, reporting to remora.
-    Agent,
-    /// Select session number N (from 1) and zoom into it.
-    Jump(usize),
-    /// A click at a point of the window.
-    Click(f32, f32),
-}
-
-impl Cmd {
-    /// One word of a command script, as `remora shot --do` takes them.
-    pub fn parse(word: &str) -> Result<Cmd, String> {
-        Ok(match word {
-            "left" => Cmd::Left,
-            "right" => Cmd::Right,
-            "up" => Cmd::Up,
-            "down" => Cmd::Down,
-            "open" => Cmd::Open,
-            "toggle" => Cmd::Toggle,
-            "close" => Cmd::Close,
-            "yes" => Cmd::Yes,
-            "other" => Cmd::Other,
-            "next" => Cmd::Next,
-            "new" => Cmd::New,
-            "agent" => Cmd::Agent,
-            _ => {
-                if let Some(n) = word.strip_prefix("jump:") {
-                    Cmd::Jump(n.parse().map_err(|_| format!("bad command {word}"))?)
-                } else if let Some(at) = word.strip_prefix("click:") {
-                    let (x, y) = at
-                        .split_once(',')
-                        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
-                        .ok_or(format!("bad command {word}, expected click:X,Y"))?;
-                    Cmd::Click(x, y)
-                } else {
-                    return Err(format!("unknown command {word}"));
-                }
-            }
-        })
-    }
-}
+/// The window counts as one viewer of a session; browser views get other numbers.
+pub const WINDOW: u32 = 0;
 
 pub struct Control {
     pub hub: Arc<Hub>,
@@ -92,27 +37,35 @@ impl Control {
         let list = self.hub.list();
         self.ui.cursor = self.ui.cursor.min(list.len().saturating_sub(1));
         for (i, s) in list.iter().enumerate() {
-            s.set_watched(self.ui.mode == Mode::Focus && i == self.ui.cursor);
+            s.set_watched(WINDOW, self.ui.mode == Mode::Focus && i == self.ui.cursor);
         }
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
-        let mode = if self.hub.list().is_empty() {
-            Mode::Overview
-        } else {
-            mode
-        };
-        self.ui.set_mode(mode, self.hub.clock.now());
+        self.ui
+            .go(mode, self.hub.list().len(), self.hub.clock.now());
         self.sync();
+    }
+
+    /// Zooms into the session with this id, if it is there.
+    pub fn focus(&mut self, id: u32) -> bool {
+        match self.hub.list().iter().position(|s| s.id == id) {
+            Some(i) => {
+                self.ui.cursor = i;
+                self.set_mode(Mode::Focus);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Starts a new session and zooms into it: Claude Code when `agent`, else the user's
     /// shell. What went wrong is shown in the overview.
     pub fn new_session(&mut self, agent: bool) {
         let started = if agent {
-            self.hub.spawn_agent()
+            self.hub.spawn_agent(None)
         } else {
-            self.hub.spawn(&[])
+            self.hub.spawn(&[], None)
         };
         match started {
             Ok(_) => {
@@ -121,26 +74,6 @@ impl Control {
             }
             Err(e) => self.ui.message = Some(e),
         }
-    }
-
-    /// Zooms into the next session after the selected one that waits for the user, or,
-    /// when none waits, the next with unseen work. Returns false when there is neither.
-    pub fn next_waiting(&mut self) -> bool {
-        let list = self.hub.list();
-        let n = list.len();
-        let after = |want: State| {
-            (1..n)
-                .map(|step| (self.ui.cursor + step) % n)
-                .find(|i| list[*i].state() == want)
-        };
-        let Some(i) = after(State::NeedsYou).or_else(|| after(State::Unseen)) else {
-            return false;
-        };
-        self.ui.cursor = i;
-        self.set_mode(Mode::Focus);
-        // Also when it was in focus already: looking at it again counts.
-        self.sync();
-        true
     }
 
     /// Drops ended sessions. When the one in focus ended, the view goes back to the
@@ -161,74 +94,19 @@ impl Control {
         self.hub.list().is_empty()
     }
 
-    /// Carries out one command in a window of `w` x `h` pixels. In focus only `Toggle` and `Next`
-    /// do something: every other key belongs to the terminal.
+    /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
-        self.ui.message = None;
-        if cmd == Cmd::Next {
-            if !self.next_waiting() && self.ui.mode == Mode::Overview {
-                self.ui.message = Some("nothing is waiting for you".into());
+        let list = self.hub.list();
+        let states: Vec<_> = list.iter().map(|s| s.state()).collect();
+        match self.ui.apply(cmd, &states, w, h, self.hub.clock.now()) {
+            Effect::None => {}
+            Effect::Start(agent) => self.new_session(agent),
+            Effect::Close(i) => {
+                list[i].kill();
+                // A scripted session is gone at once; a program takes a moment and
+                // reports back through the hub.
+                self.reap();
             }
-            return;
-        }
-        if cmd == Cmd::Toggle {
-            let mode = match self.ui.mode {
-                Mode::Focus => Mode::Overview,
-                Mode::Overview => Mode::Focus,
-            };
-            self.set_mode(mode);
-            return;
-        }
-        if self.ui.mode == Mode::Focus {
-            return;
-        }
-        let n = self.hub.list().len();
-        if self.ui.confirm_close {
-            self.ui.confirm_close = false;
-            if cmd == Cmd::Yes {
-                if let Some(session) = self.selected() {
-                    session.kill();
-                    // A scripted session is gone at once; a program takes a moment and
-                    // reports back through the hub.
-                    self.reap();
-                }
-            }
-            return;
-        }
-        if matches!(cmd, Cmd::New | Cmd::Agent) {
-            self.new_session(cmd == Cmd::Agent);
-            return;
-        }
-        if n == 0 {
-            return;
-        }
-        let cols = self.ui.columns(n, w, h);
-        let cursor = self.ui.cursor;
-        match cmd {
-            Cmd::Left if cursor > 0 => self.ui.cursor = cursor - 1,
-            Cmd::Right if cursor + 1 < n => self.ui.cursor = cursor + 1,
-            Cmd::Up if cursor >= cols => self.ui.cursor = cursor - cols,
-            Cmd::Down if cursor + cols < n => self.ui.cursor = cursor + cols,
-            Cmd::Open => self.set_mode(Mode::Focus),
-            Cmd::Close => match self.selected() {
-                // Nothing runs there any more, so there is nothing to ask.
-                Some(session) if session.exited() => {
-                    session.kill();
-                    self.reap();
-                }
-                _ => self.ui.confirm_close = true,
-            },
-            Cmd::Jump(i) if (1..=n).contains(&i) => {
-                self.ui.cursor = i - 1;
-                self.set_mode(Mode::Focus);
-            }
-            Cmd::Click(x, y) => {
-                if let Some(i) = self.ui.tile_at(n, w, h, x, y) {
-                    self.ui.cursor = i;
-                    self.set_mode(Mode::Focus);
-                }
-            }
-            _ => {}
         }
         self.sync();
     }
@@ -423,7 +301,7 @@ $2000
         assert_eq!(asks.note().as_deref(), Some("permission: Bash"));
         // It keeps waiting however long that takes, and looking at it does not answer it.
         player.advance(&ctl.hub, 7000);
-        asks.set_watched(true);
+        asks.set_watched(WINDOW, true);
         assert_eq!(asks.state(), State::NeedsYou);
         // The tool ran: the user answered.
         player.advance(&ctl.hub, 7500);
@@ -487,5 +365,26 @@ $2000
         assert!(!ctl.reap());
         assert_eq!(ctl.hub.list().len(), 3);
         assert_eq!(ctl.ui.mode, Mode::Overview);
+    }
+
+    #[test]
+    fn focus_by_id_zooms_into_that_session_and_ignores_unknown_ones() {
+        let (mut ctl, _player) = five();
+        let id = ctl.hub.list()[3].id;
+        assert!(ctl.focus(id));
+        assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 3));
+        assert!(!ctl.focus(999));
+        assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 3));
+    }
+
+    #[test]
+    fn a_session_counts_as_watched_while_any_viewer_looks() {
+        let (mut ctl, mut player) = agents();
+        let finishes = ctl.hub.list()[2].clone();
+        // A browser view looks at it; the window does not.
+        finishes.set_watched(7, true);
+        ctl.sync();
+        player.advance(&ctl.hub, 6500);
+        assert_eq!(finishes.state(), State::Idle);
     }
 }

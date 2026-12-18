@@ -30,8 +30,9 @@ visible without a window:
    `remora shot --scenario FILE --at MS --do "STEPS" --out shots/x.png`
    (`shots/*.png` is ignored by git; reference images live in `docs/shots`).
 5. Before a commit: `cargo fmt --all`, `cargo clippy -p remora --all-targets`,
-   `cargo test -p remora`, and `cargo xtask web` when `render.rs`, `gpu.rs` or `web.rs`
-   changed.
+   `cargo test -p remora`, and `cargo xtask web` when `render.rs`, `gpu.rs`, `ui.rs`,
+   `board.rs`, `keys.rs` or `web.rs` changed. Then open the browser view
+   (`remora serve --scenario FILE`) and try it there too.
 
 Say plainly what you could not verify (usually: real key events in the window, and
 anything that needs a real agent).

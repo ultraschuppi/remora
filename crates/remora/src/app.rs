@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState};
 use winit::window::{Window, WindowId};
 
 use crate::control::{Cmd, Control};
 use crate::gpu::WindowGpu;
-use crate::hub::Hub;
+use crate::hub::{Hub, Request};
 use crate::keys;
 use crate::scenario::Scenario;
 use crate::server::{self, Web};
@@ -21,39 +21,12 @@ use crate::ui::{Mode, BACKDROP};
 struct App {
     ctl: Control,
     gpu: Option<WindowGpu>,
-    web: Option<Web>,
+    web: Option<Arc<Web>>,
     mods: ModifiersState,
     mouse: (f32, f32),
     /// What to start once the window exists.
     command: Vec<String>,
     scenario: Option<Scenario>,
-}
-
-/// The command a key means in the overview.
-fn overview_cmd(key: &Key) -> Cmd {
-    match key {
-        Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
-        Key::Named(NamedKey::Tab) => Cmd::Next,
-        Key::Named(NamedKey::ArrowLeft) => Cmd::Left,
-        Key::Named(NamedKey::ArrowRight) => Cmd::Right,
-        Key::Named(NamedKey::ArrowUp) => Cmd::Up,
-        Key::Named(NamedKey::ArrowDown) => Cmd::Down,
-        Key::Character(s) => match s.to_lowercase().as_str() {
-            "h" => Cmd::Left,
-            "l" => Cmd::Right,
-            "k" => Cmd::Up,
-            "j" => Cmd::Down,
-            "x" => Cmd::Close,
-            "n" => Cmd::New,
-            "a" => Cmd::Agent,
-            "y" => Cmd::Yes,
-            d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
-                Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
-            }
-            _ => Cmd::Other,
-        },
-        _ => Cmd::Other,
-    }
 }
 
 impl App {
@@ -95,12 +68,13 @@ impl App {
     }
 
     /// Keys that work in both modes. Returns true when the key was used.
-    fn shortcut(&mut self, key: &Key) -> bool {
+    fn shortcut(&mut self, event: &winit::event::KeyEvent) -> bool {
+        let key = &event.logical_key;
         let ctrl = self.mods.control_key();
         let ctrl_shift = ctrl && self.mods.shift_key();
         let cmd = self.mods.super_key() && cfg!(target_os = "macos");
-        if ctrl && matches!(key, Key::Named(NamedKey::Tab)) {
-            self.apply(Cmd::Toggle);
+        if let Some(cmd) = keys::global_cmd(event, self.mods) {
+            self.apply(cmd);
             return true;
         }
         let Key::Character(s) = key else {
@@ -110,7 +84,6 @@ impl App {
         match s.to_lowercase().as_str() {
             "n" if ctrl_shift => self.start(false),
             "a" if ctrl_shift => self.start(true),
-            "j" if ctrl_shift => self.apply(Cmd::Next),
             "o" if ctrl_shift => {
                 if let (Some(web), Some(session)) = (&self.web, self.ctl.selected()) {
                     server::open_in_browser(&web.link(session.id));
@@ -160,7 +133,7 @@ impl ApplicationHandler<()> for App {
         self.fit();
         if let Some(scenario) = self.scenario.take() {
             scenario.play_live(&self.ctl.hub);
-        } else if let Err(e) = self.ctl.hub.spawn(&self.command) {
+        } else if let Err(e) = self.ctl.hub.spawn(&self.command, None) {
             eprintln!("remora: {e}");
             event_loop.exit();
             return;
@@ -190,6 +163,16 @@ impl ApplicationHandler<()> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _: ()) {
+        // What the command line asked of the window.
+        for request in self.ctl.hub.take_requests() {
+            match request {
+                Request::Focus(id) => {
+                    self.ctl.focus(id);
+                }
+                Request::Overview => self.ctl.set_mode(Mode::Overview),
+                Request::Next => self.apply(Cmd::Next),
+            }
+        }
         // A session changed. When the last one ended, so does the app.
         if self.ctl.reap() && self.gpu.is_some() {
             event_loop.exit();
@@ -230,11 +213,11 @@ impl ApplicationHandler<()> for App {
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self.shortcut(&event.logical_key) {
+                if self.shortcut(&event) {
                     return;
                 }
                 if self.ctl.ui.mode == Mode::Overview {
-                    self.apply(overview_cmd(&event.logical_key));
+                    self.apply(keys::overview_cmd(&event.logical_key));
                     return;
                 }
                 let Some(session) = self.ctl.selected() else {
@@ -280,6 +263,9 @@ pub fn run(
                     "web view on 127.0.0.1:{}   (Ctrl+Shift+O opens the selected terminal)",
                     web.port
                 );
+                if let Err(e) = web.register() {
+                    eprintln!("remora: remora ctl will not find this window: {e}");
+                }
                 Some(web)
             }
             Err(e) => {
@@ -304,9 +290,14 @@ pub fn run(
         scenario,
     };
     let hub = app.ctl.hub.clone();
+    let web = app.web.clone();
+    hub.set_has_window();
     let result = event_loop
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
     hub.cleanup();
+    if let Some(web) = web {
+        web.unregister();
+    }
     result
 }

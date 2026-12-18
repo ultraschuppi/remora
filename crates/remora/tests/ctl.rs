@@ -1,0 +1,156 @@
+//! The local listener as `remora ctl` and outsiders meet it.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+
+use remora_ui::hub::{Hub, Request};
+use remora_ui::scenario::Scenario;
+use remora_ui::server::{self, Web};
+use remora_ui::session::Clock;
+use serde_json::{json, Value};
+
+const SCRIPT: &str = r#"
+session one
+@0 \e]0;first\x07hello
+^0 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","cwd":"/work/shop"}
+session two
+@0 \e]0;second\x07
+"#;
+
+fn board() -> (Arc<Hub>, Arc<Web>) {
+    let hub = Hub::new(Clock::fixed(), || {});
+    Scenario::parse(SCRIPT)
+        .unwrap()
+        .start(&hub)
+        .advance(&hub, 5000);
+    let web = server::start(hub.clone(), 0).unwrap();
+    (hub, web)
+}
+
+fn ask(web: &Web, body: Value) -> Result<Value, String> {
+    server::ctl_request(web.port, web.key(), &body)
+}
+
+/// Sends raw HTTP and returns the status line.
+fn raw(web: &Web, request: String) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    // Only the first line: an accepted WebSocket stays open.
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut answer = Vec::new();
+    let mut byte = [0u8; 1];
+    while !answer.ends_with(b"\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+        answer.push(byte[0]);
+    }
+    String::from_utf8_lossy(&answer).trim().to_string()
+}
+
+fn post(web: &Web, extra_headers: &str, key: &str) -> String {
+    let body = r#"{"cmd":"list"}"#;
+    raw(
+        web,
+        format!(
+            "POST /ctl HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Remora-Key: {key}\r\n{extra_headers}\
+             Content-Length: {}\r\n\r\n{body}",
+            web.port,
+            body.len()
+        ),
+    )
+}
+
+#[test]
+fn list_tells_state_title_and_place_of_every_session() {
+    let (_hub, web) = board();
+    let answer = ask(&web, json!({"cmd": "list"})).unwrap();
+    let sessions = answer["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["title"], "first");
+    assert_eq!(sessions[0]["state"], "needs-you");
+    assert_eq!(sessions[0]["note"], "question");
+    assert_eq!(sessions[0]["place"], "shop");
+    assert_eq!(sessions[1]["state"], "idle");
+    assert!(sessions[1]["link"].as_str().unwrap().ends_with("&s=2"));
+}
+
+#[test]
+fn close_ends_a_session_and_unknown_numbers_are_an_error() {
+    let (hub, web) = board();
+    ask(&web, json!({"cmd": "close", "id": 2})).unwrap();
+    hub.reap();
+    assert_eq!(hub.list().len(), 1);
+    let error = ask(&web, json!({"cmd": "close", "id": 9})).unwrap_err();
+    assert_eq!(error, "no session 9");
+    assert!(ask(&web, json!({"cmd": "close"})).is_err());
+    assert!(ask(&web, json!({"cmd": "type", "id": 1, "text": "rm -rf"})).is_err());
+}
+
+#[test]
+fn window_commands_wait_for_the_window_and_say_so_when_there_is_none() {
+    let (hub, web) = board();
+    let error = ask(&web, json!({"cmd": "focus", "id": 1})).unwrap_err();
+    assert_eq!(error, "this remora has no window");
+    hub.set_has_window();
+    ask(&web, json!({"cmd": "focus", "id": 2})).unwrap();
+    ask(&web, json!({"cmd": "next"})).unwrap();
+    assert!(ask(&web, json!({"cmd": "focus", "id": 7})).is_err());
+    assert_eq!(hub.take_requests(), [Request::Focus(2), Request::Next]);
+}
+
+#[test]
+fn new_starts_a_program_in_the_given_folder() {
+    let (hub, web) = board();
+    let dir = std::env::temp_dir();
+    let command: Vec<&str> = if cfg!(windows) {
+        vec!["cmd.exe", "/c", "ping -n 20 127.0.0.1 > nul"]
+    } else {
+        vec!["sleep", "20"]
+    };
+    let answer = ask(&web, json!({"cmd": "new", "cwd": dir, "command": command})).unwrap();
+    let id = answer["id"].as_u64().unwrap() as u32;
+    assert!(hub.get(id).is_some());
+    let missing = dir.join("remora-no-such-folder");
+    assert!(ask(
+        &web,
+        json!({"cmd": "new", "cwd": missing, "command": command})
+    )
+    .is_err());
+    hub.get(id).unwrap().kill();
+}
+
+#[test]
+fn outsiders_are_refused() {
+    let (_hub, web) = board();
+    let ok = "HTTP/1.1 200 OK";
+    let no = "HTTP/1.1 403 Forbidden";
+    assert_eq!(post(&web, "", web.key()), ok);
+    // A wrong key, or a web page (which always sends an Origin on a POST).
+    assert_eq!(post(&web, "", "0123456789abcdef0123456789abcdef"), no);
+    let origin = format!("Origin: http://127.0.0.1:{}\r\n", web.port);
+    assert_eq!(post(&web, &origin, web.key()), no);
+    assert_eq!(post(&web, "Origin: http://evil.example\r\n", web.key()), no);
+    // Another name for the same address (DNS rebinding).
+    let rebound = format!(
+        "POST /ctl HTTP/1.1\r\nHost: evil.example:{}\r\nX-Remora-Key: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+        web.port,
+        web.key()
+    );
+    assert_eq!(raw(&web, rebound), no);
+    // The browser socket without its key, and with a foreign Origin.
+    let ws = |origin: &str, key: &str| {
+        raw(
+            &web,
+            format!(
+                "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\n\
+                 Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: {key}\r\n\r\n",
+                web.port
+            ),
+        )
+    };
+    let here = format!("http://127.0.0.1:{}", web.port);
+    assert_eq!(ws(&here, "wrong"), no);
+    assert_eq!(ws("http://evil.example", web.key()), no);
+    assert_eq!(ws(&here, web.key()), "HTTP/1.1 101 Switching Protocols");
+}

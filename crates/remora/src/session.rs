@@ -11,6 +11,9 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
+pub use crate::board::State;
+use crate::board::Tile;
+
 /// Output newer than this counts as "working".
 const WORKING_MS: u64 = 1200;
 /// A stretch of output at least this long, seen by nobody, leaves the session "unseen".
@@ -51,18 +54,10 @@ impl Clock {
     }
 }
 
-/// What a session is doing. With agent hooks this is what the agent reports; without, it
-/// is read off the terminal output and can only tell working from quiet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    /// The agent waits for the user: a permission, a question, a plan to approve.
-    NeedsYou,
-    /// A turn is running, or output is arriving.
-    Working,
-    /// It finished a turn (or worked and went quiet), and nobody has looked since.
-    Unseen,
-    Idle,
-    Ended,
+impl Shared {
+    fn watched(&self) -> bool {
+        !self.watchers.is_empty()
+    }
 }
 
 /// What agent hooks told about a session.
@@ -99,7 +94,8 @@ struct Shared {
     last_output: Option<u64>,
     burst_start: u64,
     unseen: bool,
-    watched: bool,
+    /// Who is looking at it right now: the window, browser views.
+    watchers: Vec<u32>,
     /// Set once the session may leave the board: the user closed it, or it ended while
     /// they were looking at it.
     dismissed: bool,
@@ -170,7 +166,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         last_output: None,
         burst_start: 0,
         unseen: false,
-        watched: false,
+        watchers: Vec::new(),
         dismissed: false,
         agent: None,
         cwd: None,
@@ -191,7 +187,7 @@ fn feed(shared: &Mutex<Shared>, now: u64, bytes: &[u8]) -> Vec<u8> {
     }
     s.last_output = Some(now);
     // With an agent, its hooks say when a turn ends; output alone proves nothing.
-    if s.agent.is_none() && !s.watched && now - s.burst_start >= BURST_MS {
+    if s.agent.is_none() && !s.watched() && now - s.burst_start >= BURST_MS {
         s.unseen = true;
     }
     queries(bytes, s.parser.screen())
@@ -199,6 +195,7 @@ fn feed(shared: &Mutex<Shared>, now: u64, bytes: &[u8]) -> Vec<u8> {
 
 impl Session {
     /// Starts `command` on a new pty. `wake` runs (on another thread) after every change.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         id: u32,
         command: &[String],
@@ -207,13 +204,19 @@ impl Session {
         clock: Arc<Clock>,
         wake: Arc<dyn Fn() + Send + Sync>,
         env: &[(String, String)],
+        cwd: Option<&std::path::Path>,
     ) -> Result<Arc<Session>, String> {
         let pair = native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|e| format!("no pty: {e}"))?;
         let mut cmd = CommandBuilder::new(&command[0]);
         cmd.args(&command[1..]);
-        if let Ok(dir) = std::env::current_dir() {
+        let dir = match cwd {
+            Some(dir) if dir.is_dir() => Some(dir.to_path_buf()),
+            Some(dir) => return Err(format!("{} is not a folder", dir.display())),
+            None => std::env::current_dir().ok(),
+        };
+        if let Some(dir) = dir {
             cmd.cwd(dir);
         }
         cmd.env("TERM", "xterm-256color");
@@ -402,10 +405,12 @@ impl Session {
     }
 
     /// Tells the session whether the user has it in front of them. Looking clears "unseen".
-    pub fn set_watched(&self, watched: bool) {
+    /// Says whether one viewer (the window, a browser view) is looking at the session.
+    pub fn set_watched(&self, viewer: u32, watched: bool) {
         let mut s = self.shared.lock().unwrap();
-        s.watched = watched;
+        s.watchers.retain(|v| *v != viewer);
         if watched {
+            s.watchers.push(viewer);
             s.unseen = false;
         }
     }
@@ -476,7 +481,7 @@ impl Session {
             s.agent = None;
             return;
         }
-        let watched = s.watched;
+        let watched = s.watched();
         let mut finished = false;
         let agent = s.agent.get_or_insert(Agent {
             working: false,
@@ -555,7 +560,7 @@ fn finish(shared: &Mutex<Shared>) {
         s.exited = true;
         // Ended in front of the user: nothing left to show. Otherwise it stays, so the
         // user can read how it ended.
-        s.dismissed |= s.watched;
+        s.dismissed |= s.watched();
         for tx in s.subs.drain(..) {
             let _ = tx.send(Msg::Exited);
         }
@@ -575,4 +580,28 @@ fn queries(bytes: &[u8], screen: &vt100::Screen) -> Vec<u8> {
         out.extend_from_slice(b"\x1b[?62;22c");
     }
     out
+}
+
+impl Tile for Arc<Session> {
+    fn title(&self) -> String {
+        Session::title(self)
+    }
+    fn state(&self) -> State {
+        Session::state(self)
+    }
+    fn note(&self) -> Option<String> {
+        Session::note(self)
+    }
+    fn place(&self) -> Option<String> {
+        Session::place(self)
+    }
+    fn grid(&self) -> (u16, u16) {
+        Session::grid(self)
+    }
+    fn fixed_size(&self) -> bool {
+        Session::fixed_size(self)
+    }
+    fn screen(&self, f: &mut dyn FnMut(&vt100::Screen)) {
+        self.with_screen(|s| f(s));
+    }
 }
