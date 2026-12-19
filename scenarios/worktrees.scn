@@ -1,0 +1,59 @@
+# Work sorted by worktree: several terminals in one, a worktree that came from another,
+# and worktrees nobody is in. All names are made up.
+#
+# Image:    remora shot --scenario scenarios/worktrees.scn --at 9000 --out worktrees.png
+
+session shell 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ git status -sb\n## main...origin/main\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session billing-agent 80x20
+branch feat/billing
+@0 \e]0;billing: split invoices table\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing"}
+%0 {"number":31,"state":"open","checks":"failing"}
+@0 \e[1m> split the invoices table as planned\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/billing.md\n\e[32m●\e[0m Write db/migrations/0042_split_invoices.sql\n
+^+3000 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run make migrate\n\n  \e[1;33mAllow this command?\e[0m\n  make migrate \e[2m(changes the database)\e[0m\n
+^+100 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session billing-shell 80x20
+branch feat/billing
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/billing"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/billing\e[0m $ make migrate-dry-run\n\e[32mok\e[0m 1,204,311 rows would move\n\e[32mme@box\e[0m \e[34m~/src/shop-wt/billing\e[0m $ 
+
+session billing-tests 80x20
+branch feat/billing
+@0 \e]0;billing: tests for the split\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing"}
+@0 \e[1m> write tests for the split\e[0m\n\n
+^+1000 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+@+0 \e[33m●\e[0m Edit test/billing/split.spec.ts\n
+@+400x60 \r\e[33m  writing\e[0m test cases
+
+session invoices-agent 80x20
+branch feat/billing-invoices
+@0 \e]0;invoices: PDF layout\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing-invoices"}
+%0 {"number":34,"state":"draft"}
+@0 \e[1m> rework the invoice PDF for the new table\e[0m\n\n
+@+800 \e[32m●\e[0m Read src/invoices/pdf.ts\n\n
+^+4000 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}
+@+0   \e[1;33mQuestion for you\e[0m\n  Keep the old column order, or follow the new table?\n
+
+session docs-agent 80x20
+branch docs/api-v3
+@0 \e]0;docs: API reference\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/docs-update"}
+%0 {"number":24,"state":"open","checks":"passing","review":"approved"}
+@0 \e[1m> bring the API reference in line with v3\e[0m\n\n
+@+500 \e[32m●\e[0m Edit docs/api/orders.md\n\e[32m●\e[0m Run make docs-check\n  \e[32mok\e[0m 348 links, 0 broken\n\n
+^+2000 {"hook_event_name":"Stop"}
+@+0 Both pages now match the v3 routes.\n\n> 
+
+under billing-invoices billing
+worktree spike-search spike/search {"number":19,"state":"merged"}
+worktree checkout-redesign feat/checkout-redesign

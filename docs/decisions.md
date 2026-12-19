@@ -94,3 +94,28 @@ Calls made by agents while building remora, newest last. One short entry each: w
     written while remora closes: when the machine shuts down terminals die just before
     remora does, and that must not empty the list. Starting an agent again is starting a
     program, not typing into a terminal; remora still never sends keys on its own.
+33. **The worktree is the unit of the overview, the terminal the thing inside it.** One
+    person runs several terminals on one piece of work: an agent, a shell, a second agent
+    for tests. So terminals stand under the heading of their worktree, and the heading
+    carries what belongs to the work rather than to a terminal: branch, pull request, the
+    most pressing light. A pull request is shown once per worktree, not on every tile.
+    Worktrees keep the order in which they appeared; they are not re-sorted by urgency,
+    because a thing that moves cannot be found by habit. `Tab` is what follows urgency.
+34. **A worktree is under another only when remora knows it.** Either remora made it off
+    that worktree (kept in `worktrees.json` in the state folder) or its folder lies inside
+    the other. Branch names and history are not consulted: they would guess, and a wrong
+    tree is worse than a flat list.
+35. **remora makes worktrees, and never removes them.** `w` and `remora ctl worktree` run
+    `git worktree add -b NAME` and put the folder at `<repository>-wt/<name>` beside the
+    repository. This is the one place where remora runs git to change something. Removing
+    a worktree can lose work, so that stays with the user.
+36. **A first prompt is an argument, not typed text.** The new agent is started as
+    `claude "<prompt>"`. remora still never sends keys to a terminal on its own.
+37. **Numbers mean worktrees; the same number again walks its terminals.** With one
+    number per terminal nine are used up by two busy worktrees. A number goes to the
+    terminal that presses most in that worktree, which is nearly always the one wanted;
+    pressing it again goes on to the next. Beyond nine worktrees the find line takes over.
+    `Ctrl+Shift` with arrows does the same by steps, from inside a terminal too, so that
+    going from one terminal to its neighbour never needs the overview.
+38. **While the line is open, every key is text.** Find and new worktree use one line
+    drawn by the renderer; nothing typed there reaches a terminal or a shortcut.

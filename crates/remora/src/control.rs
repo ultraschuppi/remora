@@ -21,6 +21,9 @@ pub struct Control {
     pub copied: Option<String>,
     /// How many terminals waited for the user when `attention` last looked.
     waiting: usize,
+    /// The terminal the cursor is on, and the one it was on before.
+    current: Option<u32>,
+    before: Option<u32>,
 }
 
 impl Control {
@@ -30,6 +33,8 @@ impl Control {
             ui: Ui::new(mode, 1.0),
             copied: None,
             waiting: 0,
+            current: None,
+            before: None,
         }
     }
 
@@ -39,9 +44,29 @@ impl Control {
 
     /// Call after the mode, the cursor or the session list changed: keeps the cursor on a
     /// session and tells each session whether the user is looking at it.
+    /// Puts the cursor back on the terminal it was on, after the list was sorted anew.
+    fn follow(&mut self) {
+        let list = self.hub.list();
+        if let Some(i) = self
+            .current
+            .and_then(|id| list.iter().position(|s| s.id == id))
+        {
+            self.ui.cursor = i;
+        }
+    }
+
     pub fn sync(&mut self) {
         let list = self.hub.list();
         self.ui.cursor = self.ui.cursor.min(list.len().saturating_sub(1));
+        // Remember where the cursor is, and where it was before.
+        let now = list.get(self.ui.cursor).map(|s| s.id);
+        if now != self.current {
+            let was = self
+                .current
+                .filter(|id| list.iter().any(|s| s.id == *id && !s.dormant));
+            self.before = was.or(self.before);
+            self.current = now;
+        }
         for (i, s) in list.iter().enumerate() {
             s.set_watched(WINDOW, self.ui.mode == Mode::Focus && i == self.ui.cursor);
         }
@@ -78,15 +103,16 @@ impl Control {
     /// Starts a new session and zooms into it: Claude Code when `agent`, else the user's
     /// shell. What went wrong is shown in the overview.
     pub fn new_session(&mut self, agent: bool) {
+        // Beside the selected terminal: in its worktree.
+        let dir = self.selected().and_then(|s| s.group_dir());
         let started = if agent {
-            self.hub.spawn_agent(None)
+            self.hub.spawn_agent(dir.as_deref())
         } else {
-            self.hub.spawn(&[], None)
+            self.hub.spawn(&[], dir.as_deref())
         };
         match started {
-            Ok(_) => {
-                self.ui.cursor = self.hub.list().len() - 1;
-                self.set_mode(Mode::Focus);
+            Ok(session) => {
+                self.focus(session.id);
             }
             Err(e) => self.ui.message = Some(e),
         }
@@ -95,6 +121,7 @@ impl Control {
     /// Drops ended sessions. When the one in focus ended, the view goes back to the
     /// overview. Returns true when no session is left.
     pub fn reap(&mut self) -> bool {
+        self.follow();
         let focused = (self.ui.mode == Mode::Focus)
             .then(|| self.selected().map(|s| s.id))
             .flatten();
@@ -112,9 +139,27 @@ impl Control {
 
     /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
+        self.follow();
         let list = self.hub.list();
-        let states: Vec<_> = list.iter().map(|s| s.state()).collect();
-        match self.ui.apply(cmd, &states, w, h, self.hub.clock.now()) {
+        let tiles = crate::board::items(&list);
+        match self.ui.apply(cmd, &tiles, w, h, self.hub.clock.now()) {
+            Effect::Back => {
+                if let Some(id) = self.before {
+                    self.focus(id);
+                }
+            }
+            Effect::NewWork(i) => {
+                let text = self.ui.submitted.take().unwrap_or_default();
+                let (name, prompt) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
+                let from = list.get(i).and_then(|s| s.group_dir());
+                let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
+                match self.hub.new_worktree(from.as_deref(), name, prompt) {
+                    Ok(session) => {
+                        self.focus(session.id);
+                    }
+                    Err(e) => self.ui.message = Some(e),
+                }
+            }
             Effect::None => {}
             Effect::Start(agent) => self.new_session(agent),
             Effect::Copy(i, span) => {
@@ -129,9 +174,8 @@ impl Control {
                 list[i].scroll(pages * (rows as i32 - 1).max(1));
             }
             Effect::StartAt(i, agent) => match self.hub.wake_dormant(list[i].id, agent) {
-                Ok(_) => {
-                    self.ui.cursor = i;
-                    self.set_mode(Mode::Focus);
+                Ok(session) => {
+                    self.focus(session.id);
                 }
                 Err(e) => self.ui.message = Some(e),
             },
@@ -168,14 +212,15 @@ mod tests {
 
     fn run(ctl: &mut Control, words: &str) {
         for word in words.split_whitespace() {
-            ctl.apply(Cmd::parse(word).unwrap(), W, H);
+            for cmd in Cmd::parse_steps(word).unwrap() {
+                ctl.apply(cmd, W, H);
+            }
         }
     }
 
     #[test]
     fn arrows_move_inside_the_grid_and_stop_at_its_edges() {
         let (mut ctl, _) = five();
-        assert_eq!(ctl.ui.columns(5, W, H), 3);
         run(&mut ctl, "left up");
         assert_eq!(ctl.ui.cursor, 0);
         run(&mut ctl, "right right right");
@@ -183,7 +228,10 @@ mod tests {
         run(&mut ctl, "up");
         assert_eq!(ctl.ui.cursor, 0);
         run(&mut ctl, "right right down");
-        assert_eq!(ctl.ui.cursor, 2, "no tile below the third one");
+        assert_eq!(
+            ctl.ui.cursor, 4,
+            "down goes to the row below, to the nearest tile"
+        );
         run(&mut ctl, "left down right right");
         assert_eq!(ctl.ui.cursor, 4);
     }
@@ -198,8 +246,8 @@ mod tests {
         assert!(!ctl.ui.confirm_close);
         run(&mut ctl, "toggle");
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Overview, 1));
-        run(&mut ctl, "jump:4");
-        assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 3));
+        run(&mut ctl, "jump:1");
+        assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 0));
         run(&mut ctl, "toggle jump:9");
         assert_eq!(ctl.ui.mode, Mode::Overview, "there is no ninth session");
     }
@@ -285,7 +333,7 @@ mod tests {
     #[test]
     fn work_that_was_watched_never_turns_unseen() {
         let (mut ctl, mut player) = five();
-        run(&mut ctl, "jump:2");
+        run(&mut ctl, "right open");
         player.advance(&ctl.hub, 6000);
         assert_eq!(ctl.hub.list()[1].state(), State::Idle);
     }
@@ -298,7 +346,7 @@ session plain
 @0 a
 session asks
 @0 b
-^1000 {"hook_event_name":"UserPromptSubmit","cwd":"/work/shop"}
+^1000 {"hook_event_name":"UserPromptSubmit"}
 ^+1000 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
 ^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
 ^+5000 {"hook_event_name":"PostToolUse","tool_name":"Bash"}
@@ -329,7 +377,6 @@ $2000
         let asks = ctl.hub.list()[1].clone();
         assert_eq!(asks.state(), State::Working);
         assert_eq!(asks.note().as_deref(), Some("Bash"));
-        assert_eq!(asks.cwd().as_deref(), Some("/work/shop"));
         player.advance(&ctl.hub, 2500);
         assert_eq!(asks.state(), State::NeedsYou);
         assert_eq!(asks.note().as_deref(), Some("permission: Bash"));
@@ -351,7 +398,7 @@ $2000
         assert_eq!(states(&ctl)[2], State::Working);
         player.advance(&ctl.hub, 6100);
         assert_eq!(states(&ctl)[2], State::Unseen);
-        run(&mut ctl, "jump:3");
+        run(&mut ctl, "right right open");
         assert_eq!(states(&ctl)[2], State::Idle);
     }
 
@@ -386,7 +433,7 @@ $2000
         player.advance(&ctl.hub, 3000);
         assert!(!ctl.reap());
         assert_eq!(states(&ctl)[3], State::Ended);
-        run(&mut ctl, "jump:4 toggle close");
+        run(&mut ctl, "right right right close");
         assert!(!ctl.ui.confirm_close);
         assert_eq!(ctl.hub.list().len(), 3);
     }
@@ -394,7 +441,7 @@ $2000
     #[test]
     fn a_program_that_ended_in_front_of_the_user_leaves_at_once() {
         let (mut ctl, mut player) = agents();
-        run(&mut ctl, "jump:4");
+        run(&mut ctl, "right right right open");
         player.advance(&ctl.hub, 3000);
         assert!(!ctl.reap());
         assert_eq!(ctl.hub.list().len(), 3);
@@ -547,6 +594,163 @@ $2000
         assert_eq!(
             ctl.attention(),
             ("1 needs you \u{b7} remora".to_string(), false)
+        );
+    }
+
+    /// Three worktrees: `shop` with a shell, `billing` with three terminals of which one
+    /// waits, `invoices` (which came from billing) with one, and `spare` with none.
+    fn work() -> Control {
+        let text = r#"
+session shell
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop"}
+session invoices-agent
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/invoices"}
+session billing-shell
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/billing"}
+session billing-agent
+branch feat/billing
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing"}
+^1000 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}
+session billing-tests
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing"}
+under invoices billing
+worktree spare spike/search
+"#;
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 5000);
+        ctl.sync();
+        ctl
+    }
+
+    fn names(ctl: &Control) -> Vec<String> {
+        ctl.hub.list().iter().map(|s| s.name.clone()).collect()
+    }
+
+    fn at(ctl: &Control) -> String {
+        ctl.selected().map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn terminals_stand_together_by_worktree_and_a_child_follows_its_parent() {
+        let ctl = work();
+        assert_eq!(
+            names(&ctl),
+            [
+                "shell",
+                "billing-shell",
+                "billing-agent",
+                "billing-tests",
+                "invoices-agent",
+                "spare"
+            ]
+        );
+        let groups: Vec<(String, u8)> = ctl
+            .hub
+            .list()
+            .iter()
+            .map(|s| (s.group().name, s.group().depth))
+            .collect();
+        assert_eq!(groups[0], ("shop".to_string(), 0));
+        assert_eq!(groups[1], ("billing".to_string(), 0));
+        assert_eq!(groups[4], ("invoices".to_string(), 1));
+        assert_eq!(groups[5], ("spare".to_string(), 0));
+        assert_eq!(
+            ctl.hub.list()[2].group().branch.as_deref(),
+            Some("feat/billing")
+        );
+    }
+
+    #[test]
+    fn a_number_goes_to_a_worktree_and_to_what_presses_most_there() {
+        let mut ctl = work();
+        run(&mut ctl, "jump:2");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "billing-agent")
+        );
+        // From inside a terminal too, and on to a worktree without one: that shows in
+        // the overview, where a shell can be started in it.
+        run(&mut ctl, "jump:3");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "invoices-agent")
+        );
+        run(&mut ctl, "jump:4");
+        assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Overview, "spare"));
+        run(&mut ctl, "jump:9");
+        assert_eq!(at(&ctl), "spare");
+    }
+
+    #[test]
+    fn inside_a_terminal_one_can_step_to_its_neighbours_and_to_other_worktrees() {
+        let mut ctl = work();
+        run(&mut ctl, "jump:2 sibling:1");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "billing-tests")
+        );
+        run(&mut ctl, "sibling:1");
+        assert_eq!(
+            at(&ctl),
+            "billing-shell",
+            "round and round inside the worktree"
+        );
+        run(&mut ctl, "sibling:-1 work:1");
+        assert_eq!(at(&ctl), "invoices-agent");
+        run(&mut ctl, "work:-1");
+        assert_eq!(
+            at(&ctl),
+            "billing-agent",
+            "into a worktree: to what presses most"
+        );
+        run(&mut ctl, "work:-1 work:-1");
+        assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Overview, "spare"));
+        // And back to where one was before.
+        run(&mut ctl, "jump:1 jump:3 back");
+        assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Focus, "shell"));
+        run(&mut ctl, "back");
+        assert_eq!(at(&ctl), "invoices-agent");
+    }
+
+    #[test]
+    fn a_few_letters_find_a_terminal_by_worktree_branch_or_title() {
+        let mut ctl = work();
+        run(&mut ctl, "find type:bill");
+        let tiles = crate::board::items(&ctl.hub.list());
+        assert_eq!(crate::ui::find(&tiles, "bill").len(), 3);
+        assert_eq!(crate::ui::find(&tiles, "feat/").len(), 1);
+        assert_eq!(crate::ui::find(&tiles, "bill tests").len(), 1);
+        // While the line is open every key is text, and the terminals stay as they are.
+        run(&mut ctl, "type:x");
+        assert_eq!(ctl.ui.input.as_ref().unwrap().text, "billx");
+        run(&mut ctl, "erase down open");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "billing-agent")
+        );
+        assert!(ctl.ui.input.is_none());
+        run(&mut ctl, "find type:nothing+like+it open");
+        assert_eq!(at(&ctl), "billing-agent");
+        run(&mut ctl, "find type:spare cancel");
+        assert_eq!(at(&ctl), "billing-agent");
+    }
+
+    #[test]
+    fn the_same_number_again_walks_the_terminals_of_that_worktree() {
+        let mut ctl = work();
+        run(&mut ctl, "jump:2");
+        assert_eq!(at(&ctl), "billing-agent", "first to what presses most");
+        run(&mut ctl, "jump:2");
+        assert_eq!(at(&ctl), "billing-tests");
+        run(&mut ctl, "jump:2");
+        assert_eq!(at(&ctl), "billing-shell");
+        // From the overview a number always opens what presses most.
+        run(&mut ctl, "toggle jump:2");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "billing-agent")
         );
     }
 }

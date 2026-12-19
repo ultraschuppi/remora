@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
-use crate::board::Badge;
 pub use crate::board::State;
 use crate::board::Tile;
+use crate::board::{Badge, Group};
 use crate::git::{self, Pr};
 
 /// Output newer than this counts as "working".
@@ -131,6 +131,10 @@ struct Shared {
     cwd: Option<String>,
     /// The git branch checked out there, read when a hook reports in.
     branch: Option<String>,
+    /// A branch a scenario states for a scripted session.
+    stated_branch: Option<String>,
+    /// The work this belongs to, as the hub last sorted it.
+    group: Group,
     /// The pull request of that branch, as last looked up.
     pr: Option<Pr>,
     /// When the agent last reported anything.
@@ -213,6 +217,8 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         agent: None,
         cwd: None,
         branch: None,
+        stated_branch: None,
+        group: Group::default(),
         pr: None,
         last_hook: None,
         agent_id: None,
@@ -432,11 +438,13 @@ impl Session {
     /// The title the program set, else the name the session started with.
     pub fn title(&self) -> String {
         let s = self.shared.lock().unwrap();
-        s.parser
-            .callbacks()
-            .title
-            .clone()
-            .unwrap_or_else(|| self.name.clone())
+        let title = s.parser.callbacks().title.clone();
+        // A shell on Windows names itself by the full path of its program; the last
+        // part says as much and leaves room for the rest.
+        match title {
+            Some(title) => program_name(&title).unwrap_or(title),
+            None => self.name.clone(),
+        }
     }
 
     /// Scrolls the view back by `delta` lines (negative: towards the present).
@@ -523,7 +531,12 @@ impl Session {
         let Some(dir) = self.dir() else {
             return;
         };
-        let branch = self.shown_branch.clone().or_else(|| git::branch_of(&dir));
+        let stated = self.shared.lock().unwrap().stated_branch.clone();
+        let branch = self
+            .shown_branch
+            .clone()
+            .or(stated)
+            .or_else(|| git::branch_of(&dir));
         let mut s = self.shared.lock().unwrap();
         let changed = s.branch != branch;
         s.branch = branch;
@@ -544,6 +557,31 @@ impl Session {
         let mut s = self.shared.lock().unwrap();
         s.kind = Kind::Agent;
         s.agent_id = resume.map(str::to_string);
+    }
+
+    /// States the branch of a scripted session.
+    pub fn state_branch(&self, branch: &str) {
+        let mut s = self.shared.lock().unwrap();
+        s.stated_branch = Some(branch.to_string());
+        s.branch = s.stated_branch.clone();
+    }
+
+    pub fn branch(&self) -> Option<String> {
+        self.shared.lock().unwrap().branch.clone()
+    }
+
+    pub fn group(&self) -> Group {
+        self.shared.lock().unwrap().group.clone()
+    }
+
+    pub fn set_group(&self, group: Group) {
+        self.shared.lock().unwrap().group = group;
+    }
+
+    /// The folder of the work this belongs to: where a new terminal beside it starts.
+    pub fn group_dir(&self) -> Option<PathBuf> {
+        let key = self.group().key;
+        Some(PathBuf::from(key)).filter(|dir| dir.is_dir())
     }
 
     pub fn set_kind(&self, kind: Kind) {
@@ -638,7 +676,7 @@ impl Session {
             s.agent_id = Some(id);
         }
         if let Some(cwd) = text("cwd") {
-            s.branch = git::branch_of(Path::new(&cwd));
+            s.branch = git::branch_of(Path::new(&cwd)).or(s.stated_branch.clone());
             s.cwd = Some(cwd);
         }
         if name == "SessionEnd" {
@@ -747,6 +785,16 @@ fn queries(bytes: &[u8], screen: &vt100::Screen) -> Vec<u8> {
     out
 }
 
+/// The name of a program when a title is nothing but the path to it.
+fn program_name(title: &str) -> Option<String> {
+    let path = title.replace('\\', "/");
+    let (_, file) = path.rsplit_once('/')?;
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))?;
+    Some(stem.to_string()).filter(|s| !s.is_empty() && !s.contains(' '))
+}
+
 impl Tile for Arc<Session> {
     fn title(&self) -> String {
         Session::title(self)
@@ -756,6 +804,9 @@ impl Tile for Arc<Session> {
     }
     fn note(&self) -> Option<String> {
         Session::note(self)
+    }
+    fn group(&self) -> Group {
+        Session::group(self)
     }
     fn badge(&self) -> Option<Badge> {
         Session::badge(self)
@@ -771,5 +822,21 @@ impl Tile for Arc<Session> {
     }
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen)) {
         self.with_screen(|s| f(s));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_name;
+
+    #[test]
+    fn a_title_that_is_only_a_program_path_is_cut_to_the_program() {
+        let path = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe";
+        assert_eq!(program_name(path).as_deref(), Some("powershell"));
+        assert_eq!(program_name("/usr/bin/tool.exe").as_deref(), Some("tool"));
+        // Anything a program chose to say stays as it is.
+        assert_eq!(program_name("billing: split invoices"), None);
+        assert_eq!(program_name("~/src/shop"), None);
+        assert_eq!(program_name(r"C:\tools\my notes.exe"), None);
     }
 }

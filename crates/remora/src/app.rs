@@ -84,6 +84,11 @@ impl App {
 
     /// Keys that work in both modes. Returns true when the key was used.
     fn shortcut(&mut self, event: &winit::event::KeyEvent) -> bool {
+        // An open line takes every key.
+        if self.ctl.ui.input.is_some() {
+            self.apply(keys::line_cmd(&event.logical_key));
+            return true;
+        }
         let key = &event.logical_key;
         let ctrl = self.mods.control_key();
         let ctrl_shift = ctrl && self.mods.shift_key();

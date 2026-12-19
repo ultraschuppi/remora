@@ -6,7 +6,7 @@ are kept as inspiration, not as requirements.
 
 ## What it does today
 
-- **Overview:** every terminal is a live tile with a light:
+- **Overview:** every terminal is a live tile with a light, sorted by worktree:
   **red** when an agent waits for you (a question, a permission, a plan to approve),
   yellow while it works, blue when it finished and you have not looked yet, grey when
   idle or ended. `Tab` (anywhere: `Ctrl+Shift+J`) zooms into the next one that waits.
@@ -47,18 +47,46 @@ It does so once per new wait, not again for the same one.
 
 ## Worktrees and pull requests
 
-Started inside a git repository, remora also shows that repository's other worktrees:
-each one without a terminal gets a quiet tile with a hollow light. `Enter` starts a shell
-there, `a` starts Claude Code there, `x` hides the tile until remora is restarted. The
-worktree itself is never touched. Worktrees added or removed while remora runs appear
-and disappear within a few seconds.
+The overview is sorted by the work, not by the terminal. Each git worktree is a block:
+a heading with its name, its branch, its pull request and the most pressing light of its
+terminals, and below it the terminals that run there. Terminals outside any repository
+stand together by folder.
 
-Next to a tile's folder and branch stands the pull request of that branch, when there
-is one: `#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`,
-`#7 merged`. remora asks the `gh` command for it, about every 90 seconds per worktree,
-and at once after a branch switch. Without `gh`, without a sign-in or without network
-the tile simply says nothing. A failing check is orange, not red: red stays reserved
-for "an agent waits for you".
+![overview sorted by worktree](docs/shots/worktrees.png)
+
+- **A worktree that came from another** follows it and is marked with `└`. remora knows
+  this for worktrees it made itself, and for a worktree whose folder lies inside another.
+  It does not guess from branch names or history.
+- **A worktree nobody is in** is its heading alone, with a hollow light. `Enter` starts a
+  shell there, `a` Claude Code, `x` hides it until remora is restarted. Worktrees added
+  or removed while remora runs appear and disappear within a few seconds.
+- **`n` and `a` start beside the selected terminal**, in its worktree.
+- **`w` makes a new worktree.** A line opens; type a branch name and, after a space, what
+  the agent should do first: `feat/search add a search box`. remora runs
+  `git worktree add -b feat/search` off the selected worktree, puts the folder beside
+  the repository (`<repository>-wt/feat-search`) and starts Claude Code there with the
+  text as its first prompt. Without a prompt it starts a shell. Made off the main
+  worktree the new one stands on its own; made off any other it stands under that one.
+  remora never removes a worktree.
+
+Getting around, in the overview or from inside a terminal:
+
+- `1`-`9` (inside a terminal `Ctrl+Shift+1`-`9`) go to a worktree, to whichever terminal
+  presses most there. The same number again goes on to the next terminal of that worktree.
+- `Ctrl+Shift+Left/Right` step through the terminals of the worktree,
+  `Ctrl+Shift+Up/Down` through the worktrees.
+- `/` (inside a terminal `Ctrl+Shift+F`) finds a terminal by a few letters of worktree,
+  branch or title.
+- `Ctrl+Shift+L` goes back to the terminal you were in before.
+- In a terminal's top strip the lights stand together by worktree; brackets mark the one
+  you are in.
+
+The pull request belongs to the worktree and stands once, in its heading:
+`#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`, `#7 merged`.
+remora asks the `gh` command for it, about every 90 seconds per worktree, and at once
+after a branch switch. Without `gh`, without a sign-in or without network the heading
+simply says nothing. A failing check is orange, not red: red stays reserved for "an
+agent waits for you".
 
 ## Agent hooks
 
@@ -82,6 +110,12 @@ you.
 | `Ctrl+Shift+N` | new terminal with your shell |
 | `Ctrl+Shift+A` | new terminal with Claude Code |
 | `Ctrl+Shift+J` | go to the next terminal that waits for you |
+| `Ctrl+Shift+1`-`9` | go to that worktree; again: its next terminal |
+| `Ctrl+Shift+Left` / `Right` | the previous / next terminal of this worktree |
+| `Ctrl+Shift+Up` / `Down` | the previous / next worktree |
+| `Ctrl+Shift+F` | find a terminal by a few letters |
+| `Ctrl+Shift+L` | back to the terminal you were in before |
+| `Ctrl+Shift+W` | new worktree, with a first prompt for its agent |
 | `Ctrl+Shift+O` | open the browser view on the selected terminal |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
@@ -89,8 +123,8 @@ you.
 | `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
-| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `n` shell, `a` agent, `x` close, `1`-`9` jump |
-| on a worktree tile | `Enter` shell there, `a` agent there, `x` hide the tile |
+| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `w` new worktree, `x` close |
+| on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
 
 ## Build and run
 
@@ -110,6 +144,8 @@ The web view needs one more build step:
     remora ctl list                    # number, state, title, folder
     remora ctl new --agent             # Claude Code in the folder you are in
     remora ctl new --cwd ../other -- npm test
+    remora ctl worktree feat/search --prompt "add a search box"
+                                       # a new worktree off the one you are in, with its agent
     remora ctl focus 3                 # zoom the window into terminal 3
     remora ctl next                    # ... into the next one that waits for you
     remora ctl close 3
@@ -163,6 +199,9 @@ looked at, also halfway through the zoom:
 - The browser view cannot resize terminals, its history starts when it connects, and tiny
   tiles are harder to read there than in the window.
 - No mouse reporting. Marking and copying work on what the terminal shows right now.
+- The keys with `Ctrl+Shift` are tested as commands and, in the browser view, as key
+  presses; in the window itself nobody has pressed them yet. A new worktree was made
+  for real, but its first prompt only reached a stand-in, not a real Claude Code.
 - The pull request lookup was tried against one real draft pull request and a branch
   without one; checks and reviews only against recorded `gh` answers.
 - Text typed by an input method does not reach a terminal in the browser view. Pasting

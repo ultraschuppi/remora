@@ -196,6 +196,31 @@ pub fn fetch_pr(dir: &Path) -> Option<Option<Pr>> {
     said.contains("no pull requests found").then_some(None)
 }
 
+/// Makes a worktree at `dir` with a new branch, off what `base` has checked out. The one
+/// place where remora runs git itself: it asks git rather than writing git's files.
+pub fn add_worktree(base: &Path, branch: &str, dir: &Path) -> Result<(), String> {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C")
+        .arg(base)
+        .args(["worktree", "add", "-b", branch])
+        .arg(dir)
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x0800_0000);
+    }
+    let out = git
+        .output()
+        .map_err(|e| format!("git could not be started: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let last = said.lines().last().unwrap_or("git worktree add failed");
+    Err(last.trim_start_matches("fatal: ").to_string())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
