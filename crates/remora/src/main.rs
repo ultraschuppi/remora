@@ -42,6 +42,7 @@ remora shot --out FILE.png [--software] ...
           [--do 'STEPS']
           the window as it looks MS milliseconds into a scenario, after STEPS:
           left right up down open toggle next close yes other jump:N click:X,Y scroll:N
+          sibling:N work:N back find new-work type:TEXT erase cancel
           select:ROW,COL,ROW,COL copy
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
@@ -53,6 +54,9 @@ remora ctl COMMAND
       new [--agent] [--cwd DIR] [-- COMMAND...]
                              a new terminal, in this folder unless --cwd says otherwise:
                              your shell, Claude Code with --agent, or COMMAND
+      worktree NAME [--from DIR] [--prompt TEXT]
+                             a new worktree with a new branch NAME, off the worktree of
+                             this folder; Claude Code with the prompt, else your shell
       close N                end terminal N
       focus N                zoom the window into terminal N
       overview               zoom the window out
@@ -301,11 +305,33 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             }
             json!({"cmd": "new", "agent": agent, "cwd": cwd, "command": command})
         }
+        "worktree" => {
+            // Off the worktree the command is typed in: an agent there makes a child of its own.
+            let mut from = std::env::current_dir().map_err(|e| e.to_string())?;
+            let (mut name, mut prompt) = (None, None);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--from" => from = from.join(it.next().ok_or("--from needs a folder")?),
+                    "--prompt" => prompt = Some(it.next().ok_or("--prompt needs a text")?.clone()),
+                    other if name.is_none() && !other.starts_with('-') => {
+                        name = Some(other.to_string())
+                    }
+                    other => return Err(format!("unknown option {other}")),
+                }
+            }
+            let name = name.ok_or("ctl worktree needs a name for the branch")?;
+            json!({"cmd": "worktree", "name": name, "from": from, "prompt": prompt})
+        }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" => json!({"cmd": word}),
         "link" if rest.is_empty() => json!({"cmd": "link"}),
         "link" => json!({"cmd": "link", "id": id()?}),
-        _ => return Err("ctl needs list, new, close, focus, overview, next or link".into()),
+        _ => {
+            return Err(
+                "ctl needs list, new, worktree, close, focus, overview, next or link".into(),
+            )
+        }
     };
     let (port, key) = server::registered()?;
     let answer = server::ctl_request(port, &key, &body)?;

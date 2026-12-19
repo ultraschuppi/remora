@@ -459,6 +459,16 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
             hub.wake();
             Ok(json!({ "id": session.id, "link": web.link(session.id) }))
         }
+        "worktree" => {
+            let text = |key: &str| body.get(key).and_then(Value::as_str);
+            let from = text("from").map(PathBuf::from);
+            let name = text("name").ok_or("worktree needs a name")?;
+            let prompt = text("prompt").filter(|p| !p.trim().is_empty());
+            let session = hub.new_worktree(from.as_deref(), name, prompt)?;
+            hub.wake();
+            let dir = session.dir().map(|d| d.to_string_lossy().to_string());
+            Ok(json!({ "id": session.id, "dir": dir, "link": web.link(session.id) }))
+        }
         "close" => {
             let target = session(id()?)?;
             hub.close(&target);

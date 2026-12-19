@@ -70,6 +70,10 @@ impl Hub {
     /// Starts giving the worktrees around remora their tiles and looking up their pull
     /// requests. Not for scripted sessions, whose folders are made up.
     pub fn watch_places(self: &Arc<Hub>) {
+        if let Ok(dir) = crate::server::state_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            self.load_parents(dir.join("worktrees.json"));
+        }
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || watch_worktrees(weak));
     }
@@ -147,8 +151,8 @@ impl Hub {
             Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt)),
             None => self.spawn(&[], Some(&dir)),
         };
-        // The worktree is made either way; without its terminal it shows as a bare one.
-        self.sync_worktrees();
+        // The worktree is made either way; should its terminal fail to start, the watcher
+        // shows it as a bare one.
         session
     }
 
@@ -722,10 +726,21 @@ impl Hub {
     }
 }
 
-/// A folder as the key of a group: one spelling for both kinds of slash.
+/// A folder as the key of a group: one spelling whichever way it was written, with
+/// either kind of slash and with `..` taken out.
 pub fn group_key(dir: &Path) -> String {
     let text = dir.to_string_lossy().replace('\\', "/");
-    text.trim_end_matches('/').to_string()
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.trim_end_matches('/').split('/') {
+        match part {
+            "." => {}
+            ".." if parts.len() > 1 => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 #[cfg(test)]
@@ -851,6 +866,85 @@ mod tests {
         assert!(command.ends_with("--resume abc-123"), "{command}");
         assert!(session.saved().unwrap().agent);
         session.kill();
+        hub.cleanup();
+    }
+
+    #[test]
+    fn a_new_worktree_gets_its_branch_its_folder_and_its_first_prompt() {
+        let root = std::env::temp_dir()
+            .join("remora-test")
+            .join("new-worktree");
+        // Shells of an earlier run may still hold the folders for a moment.
+        wait_for("the old folders went away", || {
+            !root.exists() || std::fs::remove_dir_all(&root).is_ok()
+        });
+        let main = root.join("shop");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        // A stand-in for Claude Code, to see how it is called.
+        hub.set_agent_program(Some(vec![default_command()[0].clone()]));
+        let first = hub.spawn(&[], Some(&main)).unwrap();
+
+        // Off the main worktree, with a prompt: an agent in a worktree of its own.
+        let prompt = "fix the token refresh";
+        let auth = hub
+            .new_worktree(Some(&main), "feat/auth", Some(prompt))
+            .unwrap();
+        let auth_dir = root.join("shop-wt").join("feat-auth");
+        assert!(git::same_dir(&auth.dir().unwrap(), &auth_dir));
+        assert_eq!(git::branch_of(&auth_dir).as_deref(), Some("feat/auth"));
+        assert_eq!(auth.command.last().map(String::as_str), Some(prompt));
+        assert_eq!(auth.group().depth, 0);
+
+        // Off that worktree, without a prompt: a shell in a worktree under it.
+        let sub = hub
+            .new_worktree(Some(&auth_dir), "feat/auth-tests", None)
+            .unwrap();
+        assert_eq!(sub.group().name, "feat-auth-tests");
+        assert_eq!(sub.group().depth, 1);
+        assert!(sub.command.iter().all(|arg| arg != prompt));
+        let names: Vec<String> = hub.list().iter().map(|s| s.group().name).collect();
+        assert_eq!(names, ["shop", "feat-auth", "feat-auth-tests"]);
+
+        // However the folder is written, a terminal there stands with the others.
+        let dotted = main.join("..").join("shop-wt").join("feat-auth");
+        let beside = hub.spawn(&[], Some(&dotted)).unwrap();
+        assert_eq!(beside.group().key, auth.group().key);
+        let order: Vec<u32> = hub.list().iter().map(|s| s.id).collect();
+        assert_eq!(order, [first.id, auth.id, beside.id, sub.id]);
+
+        // What cannot be: a name git would misread, a branch that exists, no repository.
+        assert!(hub.new_worktree(Some(&main), "--force", None).is_err());
+        assert!(hub.new_worktree(Some(&main), "two words", None).is_err());
+        let again = hub
+            .new_worktree(Some(&main), "feat/auth", None)
+            .err()
+            .unwrap();
+        assert!(again.contains("already"), "{again}");
+        assert!(hub
+            .new_worktree(Some(&std::env::temp_dir()), "x", None)
+            .is_err());
+
+        for s in [first, auth, sub, beside] {
+            s.kill();
+        }
         hub.cleanup();
     }
 }

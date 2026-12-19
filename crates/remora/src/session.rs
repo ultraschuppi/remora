@@ -438,11 +438,13 @@ impl Session {
     /// The title the program set, else the name the session started with.
     pub fn title(&self) -> String {
         let s = self.shared.lock().unwrap();
-        s.parser
-            .callbacks()
-            .title
-            .clone()
-            .unwrap_or_else(|| self.name.clone())
+        let title = s.parser.callbacks().title.clone();
+        // A shell on Windows names itself by the full path of its program; the last
+        // part says as much and leaves room for the rest.
+        match title {
+            Some(title) => program_name(&title).unwrap_or(title),
+            None => self.name.clone(),
+        }
     }
 
     /// Scrolls the view back by `delta` lines (negative: towards the present).
@@ -783,6 +785,16 @@ fn queries(bytes: &[u8], screen: &vt100::Screen) -> Vec<u8> {
     out
 }
 
+/// The name of a program when a title is nothing but the path to it.
+fn program_name(title: &str) -> Option<String> {
+    let path = title.replace('\\', "/");
+    let (_, file) = path.rsplit_once('/')?;
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))?;
+    Some(stem.to_string()).filter(|s| !s.is_empty() && !s.contains(' '))
+}
+
 impl Tile for Arc<Session> {
     fn title(&self) -> String {
         Session::title(self)
@@ -810,5 +822,21 @@ impl Tile for Arc<Session> {
     }
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen)) {
         self.with_screen(|s| f(s));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_name;
+
+    #[test]
+    fn a_title_that_is_only_a_program_path_is_cut_to_the_program() {
+        let path = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe";
+        assert_eq!(program_name(path).as_deref(), Some("powershell"));
+        assert_eq!(program_name("/usr/bin/tool.exe").as_deref(), Some("tool"));
+        // Anything a program chose to say stays as it is.
+        assert_eq!(program_name("billing: split invoices"), None);
+        assert_eq!(program_name("~/src/shop"), None);
+        assert_eq!(program_name(r"C:\tools\my notes.exe"), None);
     }
 }

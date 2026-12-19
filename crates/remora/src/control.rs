@@ -736,4 +736,21 @@ worktree spare spike/search
         run(&mut ctl, "find type:spare cancel");
         assert_eq!(at(&ctl), "billing-agent");
     }
+
+    #[test]
+    fn the_same_number_again_walks_the_terminals_of_that_worktree() {
+        let mut ctl = work();
+        run(&mut ctl, "jump:2");
+        assert_eq!(at(&ctl), "billing-agent", "first to what presses most");
+        run(&mut ctl, "jump:2");
+        assert_eq!(at(&ctl), "billing-tests");
+        run(&mut ctl, "jump:2");
+        assert_eq!(at(&ctl), "billing-shell");
+        // From the overview a number always opens what presses most.
+        run(&mut ctl, "toggle jump:2");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "billing-agent")
+        );
+    }
 }

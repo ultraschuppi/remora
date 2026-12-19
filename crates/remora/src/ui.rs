@@ -273,13 +273,18 @@ impl Ui {
         let lay = |tw: f32, place: &mut dyn FnMut(usize, Rect, f32)| -> f32 {
             let th = (tw * h / w).floor();
             let per_line = (((aw + gap) / (tw + gap)).floor() as usize).max(1);
-            let bare_w = (280.0 * s).max(tw).min(aw);
             let (mut x, mut y, mut line_h) = (0.0f32, 0.0f32, 0.0f32);
             for (number, run) in runs.iter().enumerate() {
                 let count = tiles_in(run);
                 let across = count.min(per_line).max(1);
                 let (bw, bh) = match count {
-                    0 => (bare_w, head_h),
+                    0 => {
+                        // As wide as its line of text, roughly.
+                        let group = &items[run.0].group;
+                        let chars = group.name.chars().count()
+                            + group.branch.as_ref().map_or(0, |b| b.chars().count() + 2);
+                        (((chars + 22) as f32 * 8.0 * s).min(aw), head_h)
+                    }
                     _ => {
                         let rows = count.div_ceil(per_line) as f32;
                         let bw = across as f32 * (tw + gap) - gap;
@@ -396,21 +401,18 @@ impl Ui {
         let branch = group.branch.clone().filter(|b| *b != group.name);
         let badge = tiles[0].badge();
         let badge_len = badge.as_ref().map_or(0, |b| b.text.chars().count() + 2);
-        let name = clip(&group.name, room.saturating_sub(badge_len).max(room.min(8)));
+        // The name is what one looks for; pull request and branch follow as room allows.
+        let name = clip(&group.name, room);
         let name_color = if bare { DIM } else { TEXT };
         let mut used = name.chars().count() + 2;
+        let _ = selected;
         x += r.text(x, y, px, name_color, &name) + m.cw * 2.0;
         if let Some(branch) = branch.filter(|b| used + b.chars().count() + 2 + badge_len <= room) {
             used += branch.chars().count() + 2;
             x += r.text(x, y, px, DIM, &branch) + m.cw * 2.0;
         }
         if let Some(badge) = badge.filter(|_| used + badge_len <= room + 2) {
-            used += badge_len;
-            x += r.text(x, y, px, tone(badge.tone), &badge.text) + m.cw * 2.0;
-        }
-        let hint = "enter  shell    a  agent    x  hide";
-        if bare && selected && used + hint.len() <= room {
-            r.text(x, y, px, DIM, hint);
+            r.text(x, y, px, tone(badge.tone), &badge.text);
         }
     }
 
@@ -507,7 +509,7 @@ impl Ui {
         session: &dyn Tile,
         selected: bool,
         z: f32,
-        others: &[State],
+        others: &[Item],
         index: usize,
     ) {
         let s = self.scale;
@@ -554,7 +556,7 @@ impl Ui {
         let waiting = others
             .iter()
             .enumerate()
-            .filter(|(i, st)| *i != index && **st == State::NeedsYou)
+            .filter(|(i, it)| *i != index && it.state == State::NeedsYou)
             .count();
         let mut back = 0;
         session.screen(&mut |screen| back = screen.scrollback());
@@ -567,8 +569,32 @@ impl Ui {
             1 => "1 needs you \u{b7} ctrl+shift+j   ".to_string(),
             n => format!("{n} need you \u{b7} ctrl+shift+j   "),
         };
+        // Every terminal as a light, standing together by worktree; this one's in brackets.
+        let mut dots: Vec<(&str, [u8; 3])> = Vec::new();
+        let here = &others[index].group.key;
+        for (i, other) in others.iter().enumerate() {
+            let first = i == 0 || others[i - 1].group.key != other.group.key;
+            let last = others
+                .get(i + 1)
+                .is_none_or(|next| next.group.key != other.group.key);
+            if first && other.group.key == *here {
+                dots.push(("[", DIM));
+            }
+            let dot = if i == index {
+                "\u{25c9}"
+            } else {
+                mark(other.state)
+            };
+            dots.push((dot, light(other.state)));
+            match (last, other.group.key == *here) {
+                (false, _) => dots.push((" ", DIM)),
+                (true, true) => dots.push(("]  ", DIM)),
+                (true, false) => dots.push(("   ", DIM)),
+            }
+        }
+        let dots_len: usize = dots.iter().map(|(text, _)| text.chars().count()).sum();
         let right_chars = if z >= 1.0 {
-            scrolled.chars().count() + notice.chars().count() + others.len() * 2
+            scrolled.chars().count() + notice.chars().count() + dots_len
         } else {
             label.chars().count()
         };
@@ -608,9 +634,8 @@ impl Ui {
         if z >= 1.0 {
             rx += r.text(rx, ty, px, TEXT, &scrolled);
             rx += r.text(rx, ty, px, NEED, &notice);
-            for (i, other) in others.iter().enumerate() {
-                let mark = if i == index { "\u{25c9}" } else { mark(*other) };
-                rx += r.text(rx, ty, px, light(*other), mark) + m.cw;
+            for (text, color) in &dots {
+                rx += r.text(rx, ty, px, *color, text);
             }
         } else if room > 0 {
             let color = if state == State::NeedsYou { NEED } else { DIM };
@@ -723,7 +748,7 @@ impl Ui {
                 let hidden = states[i] == State::Dormant || (i == self.cursor && z != 0.0);
                 if !hidden {
                     let selected = i == self.cursor;
-                    self.card(r, plan.rects[i], session, selected, 0.0, &states, i);
+                    self.card(r, plan.rects[i], session, selected, 0.0, &list, i);
                 }
             }
             // Footer: the keys, or the question in progress.
@@ -734,9 +759,12 @@ impl Ui {
                 )
             } else if let Some(message) = &self.message {
                 message.clone()
+            } else if states[self.cursor] == State::Dormant {
+                // A worktree nobody is in: what can be started there.
+                "enter shell here   a agent here   w new worktree off it   x hide   / find   tab next waiting".to_string()
             } else {
                 format!(
-                    "enter  open    /  find    1-9  worktree    tab  next waiting    n  shell    a  agent    w  new worktree    x  close    {}  back here",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
                     self.toggle_key
                 )
             };
@@ -753,15 +781,7 @@ impl Ui {
         }
         if z > 0.0 && states[self.cursor] != State::Dormant {
             let rect = plan.rects[self.cursor].lerp(full, z);
-            self.card(
-                r,
-                rect,
-                &sessions[self.cursor],
-                true,
-                z,
-                &states,
-                self.cursor,
-            );
+            self.card(r, rect, &sessions[self.cursor], true, z, &list, self.cursor);
         }
         if let Some(input) = &self.input {
             self.line(r, input, sessions, &list);
@@ -903,10 +923,7 @@ impl Ui {
             Cmd::Back => return Effect::Back,
             Cmd::Sibling(step) if n > 0 => {
                 // Round and round inside the worktree.
-                let run: Vec<usize> = (0..n).filter(|i| same(*i, self.cursor)).collect();
-                let at = run.iter().position(|i| *i == self.cursor).unwrap_or(0);
-                let to = (at as i32 + step).rem_euclid(run.len() as i32) as usize;
-                self.cursor = run[to];
+                self.cursor = self.beside(step, items);
                 return Effect::None;
             }
             Cmd::Work(step) if n > 0 => {
@@ -924,7 +941,12 @@ impl Ui {
             Cmd::Jump(number) if n > 0 => {
                 let firsts: Vec<usize> = (0..n).filter(|i| *i == 0 || !same(*i, i - 1)).collect();
                 if let Some(first) = number.checked_sub(1).and_then(|g| firsts.get(g)) {
-                    let i = self.pressing(*first, items);
+                    // Again while there: on to the next terminal of that worktree.
+                    let there = same(self.cursor, *first) && self.mode == Mode::Focus;
+                    let i = match there {
+                        true => self.beside(1, items),
+                        false => self.pressing(*first, items),
+                    };
                     self.land(i, items, now);
                 }
                 return Effect::None;
@@ -1008,6 +1030,16 @@ impl Ui {
     }
 
     /// The tile of a worktree to go to: the most pressing one, counted from its first.
+    /// The terminal so many steps on inside the cursor's worktree, round and round.
+    fn beside(&self, step: i32, items: &[Item]) -> usize {
+        let key = &items[self.cursor].group.key;
+        let run: Vec<usize> = (0..items.len())
+            .filter(|i| items[*i].group.key == *key)
+            .collect();
+        let at = run.iter().position(|i| *i == self.cursor).unwrap_or(0);
+        run[(at as i32 + step).rem_euclid(run.len() as i32) as usize]
+    }
+
     fn pressing(&self, first: usize, items: &[Item]) -> usize {
         let run =
             (first..items.len()).take_while(|i| items[*i].group.key == items[first].group.key);

@@ -351,14 +351,14 @@ impl App {
                 self.follow_new = self.send(&format!("start {} {kind}", ids[i]));
             }
             Effect::Close(i) => {
-                let now = ids.get(self.ui.cursor).copied();
-                if now != self.selected && self.selected.is_some() {
-                    self.before = self.selected;
-                }
-                self.selected = now;
+                self.send(&format!("close {}", ids[i]));
             }
         }
-        self.selected = ids.get(self.ui.cursor).copied();
+        let now = ids.get(self.ui.cursor).copied();
+        if now != self.selected && self.selected.is_some() {
+            self.before = self.selected;
+        }
+        self.selected = now;
         self.reconcile();
         self.redraw();
     }
