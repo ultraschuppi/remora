@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
-use crate::board::Badge;
 pub use crate::board::State;
 use crate::board::Tile;
+use crate::board::{Badge, Group};
 use crate::git::{self, Pr};
 
 /// Output newer than this counts as "working".
@@ -131,6 +131,10 @@ struct Shared {
     cwd: Option<String>,
     /// The git branch checked out there, read when a hook reports in.
     branch: Option<String>,
+    /// A branch a scenario states for a scripted session.
+    stated_branch: Option<String>,
+    /// The work this belongs to, as the hub last sorted it.
+    group: Group,
     /// The pull request of that branch, as last looked up.
     pr: Option<Pr>,
     /// When the agent last reported anything.
@@ -213,6 +217,8 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         agent: None,
         cwd: None,
         branch: None,
+        stated_branch: None,
+        group: Group::default(),
         pr: None,
         last_hook: None,
         agent_id: None,
@@ -523,7 +529,12 @@ impl Session {
         let Some(dir) = self.dir() else {
             return;
         };
-        let branch = self.shown_branch.clone().or_else(|| git::branch_of(&dir));
+        let stated = self.shared.lock().unwrap().stated_branch.clone();
+        let branch = self
+            .shown_branch
+            .clone()
+            .or(stated)
+            .or_else(|| git::branch_of(&dir));
         let mut s = self.shared.lock().unwrap();
         let changed = s.branch != branch;
         s.branch = branch;
@@ -544,6 +555,31 @@ impl Session {
         let mut s = self.shared.lock().unwrap();
         s.kind = Kind::Agent;
         s.agent_id = resume.map(str::to_string);
+    }
+
+    /// States the branch of a scripted session.
+    pub fn state_branch(&self, branch: &str) {
+        let mut s = self.shared.lock().unwrap();
+        s.stated_branch = Some(branch.to_string());
+        s.branch = s.stated_branch.clone();
+    }
+
+    pub fn branch(&self) -> Option<String> {
+        self.shared.lock().unwrap().branch.clone()
+    }
+
+    pub fn group(&self) -> Group {
+        self.shared.lock().unwrap().group.clone()
+    }
+
+    pub fn set_group(&self, group: Group) {
+        self.shared.lock().unwrap().group = group;
+    }
+
+    /// The folder of the work this belongs to: where a new terminal beside it starts.
+    pub fn group_dir(&self) -> Option<PathBuf> {
+        let key = self.group().key;
+        Some(PathBuf::from(key)).filter(|dir| dir.is_dir())
     }
 
     pub fn set_kind(&self, kind: Kind) {
@@ -638,7 +674,7 @@ impl Session {
             s.agent_id = Some(id);
         }
         if let Some(cwd) = text("cwd") {
-            s.branch = git::branch_of(Path::new(&cwd));
+            s.branch = git::branch_of(Path::new(&cwd)).or(s.stated_branch.clone());
             s.cwd = Some(cwd);
         }
         if name == "SessionEnd" {
@@ -756,6 +792,9 @@ impl Tile for Arc<Session> {
     }
     fn note(&self) -> Option<String> {
         Session::note(self)
+    }
+    fn group(&self) -> Group {
+        Session::group(self)
     }
     fn badge(&self) -> Option<Badge> {
         Session::badge(self)

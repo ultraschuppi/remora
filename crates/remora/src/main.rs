@@ -177,7 +177,9 @@ fn shot(a: Args) -> Result<(), String> {
                 now += ms.parse::<u64>().map_err(|_| format!("bad step {word}"))?;
                 player.advance(&ctl.hub, now);
             } else {
-                ctl.apply(Cmd::parse(word)?, w, h);
+                for cmd in Cmd::parse_steps(word)? {
+                    ctl.apply(cmd, w, h);
+                }
             }
         }
         let list = ctl.hub.list();

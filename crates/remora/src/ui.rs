@@ -1,7 +1,7 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{Cmd, Effect, Span, State, Tile, Tone};
+use crate::board::{items, Cmd, Effect, Item, Span, State, Tile, Tone};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -71,6 +71,35 @@ fn word(state: State) -> &'static str {
     }
 }
 
+/// The states from most to least pressing: a worktree shows the first one any of its
+/// terminals is in.
+const URGENCY: [State; 6] = [
+    State::NeedsYou,
+    State::Unseen,
+    State::Working,
+    State::Idle,
+    State::Ended,
+    State::Dormant,
+];
+
+/// The layout of the overview.
+struct Plan {
+    /// One per tile: its miniature, or for a worktree without a terminal its heading.
+    rects: Vec<Rect>,
+    /// One per worktree: its first tile, how many it has, and where its heading goes.
+    heads: Vec<(usize, usize, Rect)>,
+}
+
+/// The line the user types into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Input {
+    /// True to find a terminal, false to make a new worktree.
+    pub find: bool,
+    pub text: String,
+    /// Which of the matches Enter goes to.
+    pub pick: usize,
+}
+
 /// The light itself: hollow where nothing runs.
 fn mark(state: State) -> &'static str {
     match state {
@@ -128,6 +157,10 @@ pub struct Ui {
     pub selection: Option<Span>,
     /// Where the terminal in focus was last drawn: corner, cell size, rows and columns.
     term: std::cell::Cell<Option<Drawn>>,
+    /// The line being typed into, while it is open.
+    pub input: Option<Input>,
+    /// What the user entered for a new worktree, until its owner takes it.
+    pub submitted: Option<String>,
     anim: Option<(f32, u64)>,
 }
 
@@ -143,6 +176,8 @@ impl Ui {
             toggle_key: "ctrl+tab",
             selection: None,
             term: std::cell::Cell::new(None),
+            input: None,
+            submitted: None,
             anim: None,
         }
     }
@@ -209,46 +244,259 @@ impl Ui {
     }
 
     /// Columns of tiles and the tile rectangles for `n` sessions.
-    fn tiles(&self, n: usize, w: f32, h: f32) -> (usize, Vec<Rect>) {
+    /// Where everything in the overview goes. Each worktree is a block: a heading with its
+    /// terminals below. Blocks follow each other like words on a page, as large as fits;
+    /// a worktree without a terminal is its heading alone.
+    fn plan(&self, items: &[Item], w: f32, h: f32) -> Plan {
         let s = self.scale;
-        let (margin, gap, top, bottom) = (18.0 * s, 14.0 * s, 44.0 * s, 36.0 * s);
+        let (margin, gap, top, bottom) = (18.0 * s, 12.0 * s, 44.0 * s, 36.0 * s);
+        let (head_h, apart, below) = ((26.0 * s).round(), 28.0 * s, 10.0 * s);
         let (aw, ah) = ((w - 2.0 * margin).max(1.0), (h - top - bottom).max(1.0));
-        let mut best = (1, 0.0f32);
-        for cols in 1..=n.max(1) {
-            let rows = n.div_ceil(cols).max(1);
-            let tw = (aw - gap * (cols as f32 - 1.0)) / cols as f32;
-            let th = (ah - gap * (rows as f32 - 1.0)) / rows as f32;
-            let fit = (tw / w).min(th / h);
-            if fit > best.1 {
-                best = (cols, fit);
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            match runs.last_mut() {
+                Some((first, len)) if items[*first].group.key == item.group.key => *len += 1,
+                _ => runs.push((i, 1)),
             }
         }
-        let (cols, fit) = (best.0, best.1.min(0.62));
-        let rows = n.div_ceil(cols).max(1);
-        let (tw, th) = ((w * fit).floor(), (h * fit).floor());
-        // The block of tiles sits centred in the area.
-        let block_w = tw * cols as f32 + gap * (cols as f32 - 1.0);
-        let block_h = th * rows as f32 + gap * (rows as f32 - 1.0);
-        let (ox, oy) = (margin + (aw - block_w) / 2.0, top + (ah - block_h) / 2.0);
-        let rects = (0..n)
-            .map(|i| Rect {
-                x: (ox + (i % cols) as f32 * (tw + gap)).round(),
-                y: (oy + (i / cols) as f32 * (th + gap)).round(),
-                w: tw,
-                h: th,
-            })
-            .collect();
-        (cols, rects)
-    }
-
-    /// How many tiles sit in one row, for moving up and down.
-    pub fn columns(&self, n: usize, w: f32, h: f32) -> usize {
-        self.tiles(n, w, h).0
+        let tiles_in = |&(first, len): &(usize, usize)| {
+            let bare = items[first..first + len]
+                .iter()
+                .all(|i| i.state == State::Dormant);
+            if bare {
+                0
+            } else {
+                len
+            }
+        };
+        // Lays the blocks out for tiles of one width; returns the height it takes.
+        let lay = |tw: f32, place: &mut dyn FnMut(usize, Rect, f32)| -> f32 {
+            let th = (tw * h / w).floor();
+            let per_line = (((aw + gap) / (tw + gap)).floor() as usize).max(1);
+            let bare_w = (280.0 * s).max(tw).min(aw);
+            let (mut x, mut y, mut line_h) = (0.0f32, 0.0f32, 0.0f32);
+            for (number, run) in runs.iter().enumerate() {
+                let count = tiles_in(run);
+                let across = count.min(per_line).max(1);
+                let (bw, bh) = match count {
+                    0 => (bare_w, head_h),
+                    _ => {
+                        let rows = count.div_ceil(per_line) as f32;
+                        let bw = across as f32 * (tw + gap) - gap;
+                        (bw, head_h + rows * (th + gap) - gap)
+                    }
+                };
+                if x > 0.0 && x + bw > aw + 0.5 {
+                    x = 0.0;
+                    y += line_h + below;
+                    line_h = 0.0;
+                }
+                let block = Rect {
+                    x: (margin + x).round(),
+                    y: (top + y).round(),
+                    w: bw,
+                    h: bh,
+                };
+                place(number, block, th);
+                x += bw + apart;
+                line_h = line_h.max(bh);
+            }
+            y + line_h
+        };
+        // The widest tiles with which everything is in sight.
+        let total: usize = runs.iter().map(tiles_in).sum();
+        let mut tw = (w * 0.5).min(aw);
+        for across in 1..=total.max(1) {
+            tw = ((aw + gap) / across as f32 - gap).min(w * 0.5);
+            if lay(tw, &mut |_, _, _| {}) <= ah {
+                break;
+            }
+        }
+        let tw = tw.floor().max(40.0 * s);
+        let nowhere = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
+        let mut rects = vec![nowhere; items.len()];
+        let mut heads = Vec::new();
+        let per_line = (((aw + gap) / (tw + gap)).floor() as usize).max(1);
+        lay(tw, &mut |number, block, th| {
+            let (first, len) = runs[number];
+            let head = Rect { h: head_h, ..block };
+            heads.push((first, len, head));
+            if tiles_in(&runs[number]) == 0 {
+                for rect in &mut rects[first..first + len] {
+                    *rect = head;
+                }
+                return;
+            }
+            for k in 0..len {
+                rects[first + k] = Rect {
+                    x: (block.x + (k % per_line) as f32 * (tw + gap)).round(),
+                    y: (block.y + head_h + (k / per_line) as f32 * (th + gap)).round(),
+                    w: tw,
+                    h: th,
+                };
+            }
+        });
+        Plan { rects, heads }
     }
 
     /// The tile under a point of the overview.
-    pub fn tile_at(&self, n: usize, w: f32, h: f32, x: f32, y: f32) -> Option<usize> {
-        self.tiles(n, w, h).1.iter().position(|t| t.contains(x, y))
+    pub fn tile_at(&self, items: &[Item], w: f32, h: f32, x: f32, y: f32) -> Option<usize> {
+        let rects = self.plan(items, w, h).rects;
+        rects.iter().position(|t| t.contains(x, y))
+    }
+
+    /// The heading of one worktree: the most pressing light of its terminals, its name,
+    /// branch and pull request, and the number that jumps to it.
+    fn heading<T: Tile>(
+        &self,
+        r: &mut Renderer,
+        number: usize,
+        head: Rect,
+        tiles: &[T],
+        selected: bool,
+    ) {
+        let s = self.scale;
+        let px = (13.0 * s).round();
+        let m = r.metrics(px);
+        let group = tiles[0].group();
+        let state = URGENCY
+            .into_iter()
+            .find(|want| tiles.iter().any(|t| t.state() == *want))
+            .unwrap_or(State::Idle);
+        let bare = state == State::Dormant;
+        if bare && selected {
+            let b = (2.0 * s).round();
+            r.rect(
+                head.x - b,
+                head.y - b,
+                head.w + 2.0 * b,
+                head.h + 2.0 * b,
+                SELECTED,
+                1.0,
+            );
+            r.rect(head.x, head.y, head.w, head.h, STRIP, 1.0);
+        }
+        let y = head.y + ((head.h - m.ch) / 2.0).round();
+        let pad = (8.0 * s).round();
+        let mut x = head.x + pad;
+        if number <= 9 {
+            x += r.text(x, y, px, DIM, &number.to_string()) + m.cw;
+        }
+        if group.depth > 0 {
+            x += r.text(x, y, px, DIM, "\u{2514}") + m.cw;
+        }
+        x += r.text(x, y, px, light(state), mark(state)) + m.cw;
+        // What fits of name, branch and pull request; the branch gives way first.
+        let room = ((head.x + head.w - pad - x) / m.cw).max(0.0) as usize;
+        let branch = group.branch.clone().filter(|b| *b != group.name);
+        let badge = tiles[0].badge();
+        let badge_len = badge.as_ref().map_or(0, |b| b.text.chars().count() + 2);
+        let name = clip(&group.name, room.saturating_sub(badge_len).max(room.min(8)));
+        let name_color = if bare { DIM } else { TEXT };
+        let mut used = name.chars().count() + 2;
+        x += r.text(x, y, px, name_color, &name) + m.cw * 2.0;
+        if let Some(branch) = branch.filter(|b| used + b.chars().count() + 2 + badge_len <= room) {
+            used += branch.chars().count() + 2;
+            x += r.text(x, y, px, DIM, &branch) + m.cw * 2.0;
+        }
+        if let Some(badge) = badge.filter(|_| used + badge_len <= room + 2) {
+            used += badge_len;
+            x += r.text(x, y, px, tone(badge.tone), &badge.text) + m.cw * 2.0;
+        }
+        let hint = "enter  shell    a  agent    x  hide";
+        if bare && selected && used + hint.len() <= room {
+            r.text(x, y, px, DIM, hint);
+        }
+    }
+
+    /// The line the user types into, over whatever is shown: to find a terminal, or to
+    /// name a new worktree and say what its agent should do first.
+    fn line<T: Tile>(&self, r: &mut Renderer, input: &Input, sessions: &[T], list: &[Item]) {
+        let (w, h) = r.size();
+        let s = self.scale;
+        let px = (14.0 * s).round();
+        let m = r.metrics(px);
+        let pad = (12.0 * s).round();
+        let found = if input.find {
+            find(list, &input.text)
+        } else {
+            Vec::new()
+        };
+        let rows = found.len().min(8);
+        let bw = (m.cw * 72.0 + 2.0 * pad).min(w - 4.0 * pad);
+        let extra = if input.find { rows } else { 1 };
+        let bh = m.ch * (1 + extra) as f32 + (extra as f32 + 2.0) * pad * 0.5 + pad;
+        let (bx, by) = (((w - bw) / 2.0).round(), (h * 0.18).round());
+        let b = (2.0 * s).round();
+        r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
+        r.rect(bx, by, bw, bh, STRIP, 1.0);
+        let mut y = by + pad;
+        let label = if input.find {
+            "find  "
+        } else {
+            "new worktree  "
+        };
+        let mut x = bx + pad;
+        x += r.text(x, y, px, DIM, label);
+        if input.text.is_empty() {
+            let hint = if input.find {
+                "a few letters of a name, branch or title"
+            } else {
+                "its name, then what the agent should do first"
+            };
+            r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
+            r.text(x + m.cw, y, px, DIM, hint);
+        } else {
+            let room = ((bx + bw - pad - x) / m.cw) as usize;
+            let shown: String = {
+                // The end of a long line is what is being typed.
+                let chars: Vec<char> = input.text.chars().collect();
+                let from = chars.len().saturating_sub(room.saturating_sub(1));
+                chars[from..].iter().collect()
+            };
+            x += r.text(x, y, px, TEXT, &shown);
+            r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
+        }
+        y += m.ch + pad * 0.5;
+        if !input.find {
+            let from = list.get(self.cursor).map(|i| i.group.name.clone());
+            let text = format!(
+                "branches off {}    enter  make it    esc  cancel    no prompt: a shell",
+                from.unwrap_or_else(|| "here".into())
+            );
+            r.text(
+                bx + pad,
+                y,
+                px,
+                DIM,
+                &clip(&text, ((bw - 2.0 * pad) / m.cw) as usize),
+            );
+            return;
+        }
+        let pick = input.pick.min(rows.saturating_sub(1));
+        for (row, i) in found.iter().take(8).enumerate() {
+            if row == pick {
+                r.rect(bx, y - pad * 0.25, bw, m.ch + pad * 0.5, DEFAULT_BG, 1.0);
+            }
+            let state = sessions[*i].state();
+            let mut x = bx + pad;
+            x += r.text(x, y, px, light(state), mark(state)) + m.cw;
+            let group = &list[*i].group;
+            x += r.text(x, y, px, TEXT, &clip(&group.name, 28)) + m.cw * 2.0;
+            let title = if state == State::Dormant {
+                "no terminal".to_string()
+            } else {
+                list[*i].title.clone()
+            };
+            let room = ((bx + bw - pad - x) / m.cw).max(0.0) as usize;
+            r.text(x, y, px, DIM, &clip(&title, room));
+            y += m.ch + pad * 0.5;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -330,7 +578,10 @@ impl Ui {
             .max(0.0);
         // The pull request says more than the end of a long title, so it gets its room first.
         let badge = session.badge();
-        let reserve = badge.as_ref().map_or(0, |b| b.text.chars().count() + 2);
+        let reserve = badge
+            .as_ref()
+            .filter(|_| z >= 1.0)
+            .map_or(0, |b| b.text.chars().count() + 2);
         let room = room as usize;
         let title = clip(
             &session.title(),
@@ -339,13 +590,16 @@ impl Ui {
         x += r.text(x, ty, px, TEXT, &title) + m.cw * 2.0;
         // Where it works and how its pull request stands, as far as there is room.
         let mut used = title.chars().count() + 2;
-        if let Some(place) = session.place().filter(|p| !title.contains(p.as_str())) {
+        if let Some(place) = session
+            .place()
+            .filter(|p| z >= 1.0 && !title.contains(p.as_str()))
+        {
             if room >= used + reserve + place.chars().count() {
                 x += r.text(x, ty, px, DIM, &place) + m.cw * 2.0;
                 used += place.chars().count() + 2;
             }
         }
-        if let Some(badge) = badge {
+        if let Some(badge) = badge.filter(|_| z >= 1.0) {
             if room >= used + badge.text.chars().count() {
                 r.text(x, ty, px, tone(badge.tone), &badge.text);
             }
@@ -423,15 +677,19 @@ impl Ui {
         }
         let px = (13.0 * s).round();
         let m = r.metrics(px);
+        let list = items(sessions);
         if sessions.is_empty() {
-            let text = "no terminals    n  shell    a  agent";
+            let text = "no terminals    n  shell    a  agent    w  new worktree";
             let tw = r.text_width(px, text.chars().count());
             r.text((w - tw) / 2.0, (h - m.ch) / 2.0, px, DIM, text);
+            if let Some(input) = &self.input {
+                self.line(r, input, sessions, &list);
+            }
             return;
         }
         self.cursor = self.cursor.min(sessions.len() - 1);
-        let states: Vec<State> = sessions.iter().map(|s| s.state()).collect();
-        let (_, tiles) = self.tiles(sessions.len(), w, h);
+        let states: Vec<State> = list.iter().map(|i| i.state).collect();
+        let plan = self.plan(&list, w, h);
         let full = Rect {
             x: 0.0,
             y: 0.0,
@@ -445,14 +703,7 @@ impl Ui {
             let y = ((44.0 * s - m.ch) / 2.0).round();
             let mut x = margin;
             x += r.text(x, y, px, DIM, "remora") + m.cw * 3.0;
-            for state in [
-                State::NeedsYou,
-                State::Unseen,
-                State::Working,
-                State::Idle,
-                State::Ended,
-                State::Dormant,
-            ] {
+            for state in URGENCY {
                 let count = states.iter().filter(|st| **st == state).count();
                 if count > 0 {
                     x += r.text(x, y, px, light(state), mark(state)) + m.cw;
@@ -463,10 +714,16 @@ impl Ui {
                     x += r.text(x, y, px, TEXT, &format!("{count} {word}")) + m.cw * 3.0;
                 }
             }
+            for (number, (first, len, head)) in plan.heads.iter().enumerate() {
+                let tiles = &sessions[*first..first + len];
+                let selected = (*first..first + len).contains(&self.cursor);
+                self.heading(r, number + 1, *head, tiles, selected);
+            }
             for (i, session) in sessions.iter().enumerate() {
-                if i != self.cursor || z == 0.0 {
+                let hidden = states[i] == State::Dormant || (i == self.cursor && z != 0.0);
+                if !hidden {
                     let selected = i == self.cursor;
-                    self.card(r, tiles[i], session, selected, 0.0, &states, i);
+                    self.card(r, plan.rects[i], session, selected, 0.0, &states, i);
                 }
             }
             // Footer: the keys, or the question in progress.
@@ -479,16 +736,23 @@ impl Ui {
                 message.clone()
             } else {
                 format!(
-                    "enter  open    arrows  move    tab  next waiting    n  shell    a  agent    x  close    {}  back here",
+                    "enter  open    /  find    1-9  worktree    tab  next waiting    n  shell    a  agent    w  new worktree    x  close    {}  back here",
                     self.toggle_key
                 )
             };
             let loud = self.confirm_close || self.message.is_some();
             let color = if loud { TEXT } else { DIM };
-            r.text(margin, h - (36.0 * s + m.ch) / 2.0, px, color, &hint);
+            let room = ((w - 2.0 * margin) / m.cw) as usize;
+            r.text(
+                margin,
+                h - (36.0 * s + m.ch) / 2.0,
+                px,
+                color,
+                &clip(&hint, room),
+            );
         }
-        if z > 0.0 {
-            let rect = tiles[self.cursor].lerp(full, z);
+        if z > 0.0 && states[self.cursor] != State::Dormant {
+            let rect = plan.rects[self.cursor].lerp(full, z);
             self.card(
                 r,
                 rect,
@@ -498,6 +762,9 @@ impl Ui {
                 &states,
                 self.cursor,
             );
+        }
+        if let Some(input) = &self.input {
+            self.line(r, input, sessions, &list);
         }
     }
 }
@@ -526,29 +793,143 @@ impl Ui {
         true
     }
 
-    /// Carries out one command in a view of `w` x `h` pixels showing sessions in these
-    /// states. In focus only `Toggle` and `Next` do something: every other key belongs to
-    /// the terminal. What the command asks of the sessions' owner comes back as an effect.
-    pub fn apply(&mut self, cmd: Cmd, states: &[State], w: f32, h: f32, now: u64) -> Effect {
+    /// One command while the line is open: it takes every key.
+    fn typed(&mut self, cmd: Cmd, items: &[Item], now: u64) -> Effect {
+        let Some(input) = self.input.as_mut() else {
+            return Effect::None;
+        };
+        match cmd {
+            Cmd::Char(c) => {
+                input.text.push(c);
+                input.pick = 0;
+            }
+            Cmd::Erase => {
+                input.text.pop();
+                input.pick = 0;
+            }
+            Cmd::Up => input.pick = input.pick.saturating_sub(1),
+            Cmd::Down => {
+                let last = find(items, &input.text).len().clamp(1, 8) - 1;
+                input.pick = (input.pick + 1).min(last);
+            }
+            Cmd::Cancel | Cmd::Toggle => self.input = None,
+            Cmd::Open if input.find => {
+                let found = find(items, &input.text);
+                let pick = input.pick.min(found.len().saturating_sub(1));
+                self.input = None;
+                match found.get(pick) {
+                    Some(i) => self.land(*i, items, now),
+                    None => self.message = Some("nothing found".into()),
+                }
+            }
+            Cmd::Open => {
+                let text = input.text.trim().to_string();
+                self.input = None;
+                if !text.is_empty() {
+                    self.submitted = Some(text);
+                    return Effect::NewWork(self.cursor);
+                }
+            }
+            _ => {}
+        }
+        Effect::None
+    }
+
+    /// Puts the cursor on a tile and shows it: zoomed in when it has a terminal.
+    fn land(&mut self, i: usize, items: &[Item], now: u64) {
+        self.cursor = i;
+        let mode = match items[i].state {
+            State::Dormant => Mode::Overview,
+            _ => Mode::Focus,
+        };
+        if mode != self.mode {
+            self.go(mode, items.len(), now);
+        }
+    }
+
+    /// Carries out one command in a view of `w` x `h` pixels showing these tiles. In focus
+    /// the keys belong to the terminal, so only the commands that work from anywhere do
+    /// something there. What the command asks of the sessions' owner comes back as an
+    /// effect.
+    pub fn apply(&mut self, cmd: Cmd, items: &[Item], w: f32, h: f32, now: u64) -> Effect {
+        let states: Vec<State> = items.iter().map(|i| i.state).collect();
         let n = states.len();
         self.message = None;
         // Anything but marking and copying moves on: what was marked may no longer be shown.
         if !matches!(cmd, Cmd::Select(..) | Cmd::Copy) {
             self.selection = None;
         }
-        if cmd == Cmd::Next {
-            if !self.next_waiting(states, now) && self.mode == Mode::Overview {
-                self.message = Some("nothing is waiting for you".into());
-            }
-            return Effect::None;
+        if self.input.is_some() {
+            return self.typed(cmd, items, now);
         }
-        if cmd == Cmd::Toggle {
-            let mode = match self.mode {
-                Mode::Focus => Mode::Overview,
-                Mode::Overview => Mode::Focus,
-            };
-            self.go(mode, n, now);
-            return Effect::None;
+        self.cursor = self.cursor.min(n.saturating_sub(1));
+        // From anywhere: the commands that go somewhere.
+        let same = |a: usize, b: usize| items[a].group.key == items[b].group.key;
+        match cmd {
+            Cmd::Next => {
+                if !self.next_waiting(&states, now) && self.mode == Mode::Overview {
+                    self.message = Some("nothing is waiting for you".into());
+                }
+                return Effect::None;
+            }
+            Cmd::Toggle => {
+                let mode = match self.mode {
+                    Mode::Focus => Mode::Overview,
+                    Mode::Overview => Mode::Focus,
+                };
+                let mode = match states.get(self.cursor) {
+                    Some(State::Dormant) => Mode::Overview,
+                    _ => mode,
+                };
+                self.go(mode, n, now);
+                return Effect::None;
+            }
+            Cmd::Find => {
+                self.input = Some(Input {
+                    find: true,
+                    text: String::new(),
+                    pick: 0,
+                });
+                return Effect::None;
+            }
+            Cmd::NewWork => {
+                self.input = Some(Input {
+                    find: false,
+                    text: String::new(),
+                    pick: 0,
+                });
+                return Effect::None;
+            }
+            Cmd::Back => return Effect::Back,
+            Cmd::Sibling(step) if n > 0 => {
+                // Round and round inside the worktree.
+                let run: Vec<usize> = (0..n).filter(|i| same(*i, self.cursor)).collect();
+                let at = run.iter().position(|i| *i == self.cursor).unwrap_or(0);
+                let to = (at as i32 + step).rem_euclid(run.len() as i32) as usize;
+                self.cursor = run[to];
+                return Effect::None;
+            }
+            Cmd::Work(step) if n > 0 => {
+                let firsts: Vec<usize> = (0..n).filter(|i| *i == 0 || !same(*i, i - 1)).collect();
+                let at = firsts.iter().rposition(|i| *i <= self.cursor).unwrap_or(0);
+                let to = (at as i32 + step).rem_euclid(firsts.len() as i32) as usize;
+                let i = self.pressing(firsts[to], items);
+                if self.mode == Mode::Focus {
+                    self.land(i, items, now);
+                } else {
+                    self.cursor = i;
+                }
+                return Effect::None;
+            }
+            Cmd::Jump(number) if n > 0 => {
+                let firsts: Vec<usize> = (0..n).filter(|i| *i == 0 || !same(*i, i - 1)).collect();
+                if let Some(first) = number.checked_sub(1).and_then(|g| firsts.get(g)) {
+                    let i = self.pressing(*first, items);
+                    self.land(i, items, now);
+                }
+                return Effect::None;
+            }
+            _ => {}
         }
         if self.mode == Mode::Focus && self.cursor < n {
             match cmd {
@@ -559,11 +940,9 @@ impl Ui {
                     return Effect::None;
                 }
                 Cmd::Copy => return Effect::Copy(self.cursor, self.selection.take()),
+                Cmd::Scroll(pages) => return Effect::Scroll(self.cursor, pages),
                 _ => {}
             }
-        }
-        if let (Cmd::Scroll(pages), Mode::Focus, true) = (cmd, self.mode, self.cursor < n) {
-            return Effect::Scroll(self.cursor, pages);
         }
         if self.mode == Mode::Focus {
             return Effect::None;
@@ -575,39 +954,47 @@ impl Ui {
                 _ => Effect::None,
             };
         }
+        let bare = n > 0 && states[self.cursor] == State::Dormant;
         match cmd {
+            Cmd::New if bare => return Effect::StartAt(self.cursor, false),
+            Cmd::Agent if bare => return Effect::StartAt(self.cursor, true),
             Cmd::New => return Effect::Start(false),
-            Cmd::Agent if n > 0 && states[self.cursor.min(n - 1)] == State::Dormant => {
-                return Effect::StartAt(self.cursor.min(n - 1), true)
-            }
             Cmd::Agent => return Effect::Start(true),
             _ if n == 0 => return Effect::None,
             _ => {}
         }
-        let cols = self.columns(n, w, h);
-        let cursor = self.cursor.min(n - 1);
+        let cursor = self.cursor;
+        let rects = self.plan(items, w, h).rects;
+        // Up and down go to the row above or below, to the tile nearest sideways.
+        let row = |down: bool| {
+            let here = rects[cursor];
+            let rows = (0..n).filter(|i| match down {
+                true => rects[*i].y > here.y + 1.0,
+                false => rects[*i].y < here.y - 1.0,
+            });
+            let near = |i: &usize| {
+                let dy = (rects[*i].y - here.y).abs();
+                let dx = (rects[*i].x - here.x).abs();
+                (dy * 4.0 + dx) as i64
+            };
+            rows.min_by_key(near)
+        };
         match cmd {
             Cmd::Left if cursor > 0 => self.cursor = cursor - 1,
             Cmd::Right if cursor + 1 < n => self.cursor = cursor + 1,
-            Cmd::Up if cursor >= cols => self.cursor = cursor - cols,
-            Cmd::Down if cursor + cols < n => self.cursor = cursor + cols,
-            // A dormant tile has nothing to zoom into: opening it starts a shell there.
-            Cmd::Open if states[cursor] == State::Dormant => return Effect::StartAt(cursor, false),
+            Cmd::Up => self.cursor = row(false).unwrap_or(cursor),
+            Cmd::Down => self.cursor = row(true).unwrap_or(cursor),
+            // A worktree without a terminal has nothing to zoom into: opening it starts a
+            // shell there.
+            Cmd::Open if bare => return Effect::StartAt(cursor, false),
             Cmd::Open => self.go(Mode::Focus, n, now),
             // Nothing runs in an ended session any more, so there is nothing to ask.
             Cmd::Close if matches!(states[cursor], State::Ended | State::Dormant) => {
                 return Effect::Close(cursor)
             }
             Cmd::Close => self.confirm_close = true,
-            Cmd::Jump(i) if (1..=n).contains(&i) => {
-                self.cursor = i - 1;
-                if states[i - 1] == State::Dormant {
-                    return Effect::StartAt(i - 1, false);
-                }
-                self.go(Mode::Focus, n, now);
-            }
             Cmd::Click(x, y) => {
-                if let Some(i) = self.tile_at(n, w, h, x, y) {
+                if let Some(i) = rects.iter().position(|t| t.contains(x, y)) {
                     self.cursor = i;
                     if states[i] == State::Dormant {
                         return Effect::StartAt(i, false);
@@ -619,4 +1006,27 @@ impl Ui {
         }
         Effect::None
     }
+
+    /// The tile of a worktree to go to: the most pressing one, counted from its first.
+    fn pressing(&self, first: usize, items: &[Item]) -> usize {
+        let run =
+            (first..items.len()).take_while(|i| items[*i].group.key == items[first].group.key);
+        let run: Vec<usize> = run.collect();
+        URGENCY
+            .into_iter()
+            .find_map(|want| run.iter().copied().find(|i| items[*i].state == want))
+            .unwrap_or(first)
+    }
+}
+
+/// The tiles a few typed words fit: every word must be in the title, the worktree's name
+/// or its branch.
+pub fn find(items: &[Item], text: &str) -> Vec<usize> {
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let fits = |item: &Item| {
+        let branch = item.group.branch.as_deref().unwrap_or("");
+        let hay = format!("{} {} {branch}", item.title, item.group.name).to_lowercase();
+        words.iter().all(|word| hay.contains(word.as_str()))
+    };
+    (0..items.len()).filter(|i| fits(&items[*i])).collect()
 }

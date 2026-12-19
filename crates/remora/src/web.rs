@@ -18,7 +18,9 @@ use winit::keyboard::{Key, ModifiersState};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
 
-use crate::board::{copy_text, paste_bytes, window_title, Badge, Cmd, Effect, State, Tile, Tone};
+use crate::board::{
+    copy_text, items, paste_bytes, window_title, Badge, Cmd, Effect, Group, Item, State, Tile, Tone,
+};
 use crate::gpu::WindowGpu;
 use crate::keys;
 use crate::ui::{Mode, Ui, BACKDROP};
@@ -55,6 +57,7 @@ struct Mirror {
     place: Option<String>,
     fixed: bool,
     badge: Option<Badge>,
+    group: Group,
     parser: vt100::Parser,
 }
 
@@ -70,6 +73,9 @@ impl Tile for Mirror {
     }
     fn place(&self) -> Option<String> {
         self.place.clone()
+    }
+    fn group(&self) -> Group {
+        self.group.clone()
     }
     fn badge(&self) -> Option<Badge> {
         self.badge.clone()
@@ -126,6 +132,12 @@ impl Board {
                 note: text("note"),
                 place: text("place"),
                 fixed: item["fixed"].as_bool().unwrap_or(false),
+                group: Group {
+                    key: item["group"]["key"].as_str().unwrap_or("").to_string(),
+                    name: item["group"]["name"].as_str().unwrap_or("").to_string(),
+                    branch: item["group"]["branch"].as_str().map(str::to_string),
+                    depth: item["group"]["depth"].as_u64().unwrap_or(0) as u8,
+                },
                 badge: item["badge"]["text"].as_str().map(|text| Badge {
                     text: text.to_string(),
                     tone: Tone::parse(item["badge"]["tone"].as_str().unwrap_or("")),
@@ -186,6 +198,8 @@ struct App {
     newest: u32,
     /// The cell where the mouse button went down in the terminal in focus.
     drag_from: Option<(u16, u16)>,
+    /// The terminal the cursor was on before the one it is on now.
+    before: Option<u32>,
     /// What the tab is called right now.
     title: String,
     /// Text the browser handed over on a paste, until it is sent on.
@@ -279,6 +293,10 @@ impl App {
             }
         }
         self.ui.cursor = self.ui.cursor.min(ids.len().saturating_sub(1));
+        let now = ids.get(self.ui.cursor).copied();
+        if now != self.selected && self.selected.is_some() {
+            self.before = self.selected;
+        }
         self.selected = ids.get(self.ui.cursor).copied();
         let watching = match (self.ui.mode, self.selected) {
             (Mode::Focus, Some(id)) => id,
@@ -291,18 +309,33 @@ impl App {
 
     fn apply(&mut self, cmd: Cmd) {
         self.reconcile();
-        let (states, ids): (Vec<State>, Vec<u32>) = {
+        let (tiles, ids): (Vec<Item>, Vec<u32>) = {
             let board = self.board.borrow();
-            board.mirrors.iter().map(|m| (m.state, m.id)).unzip()
+            (
+                items(&board.mirrors),
+                board.mirrors.iter().map(|m| m.id).collect(),
+            )
         };
         let (w, h) = match self.gpu.borrow().as_ref() {
             Some(gpu) => gpu.size(),
             None => return,
         };
-        match self.ui.apply(cmd, &states, w, h, self.now()) {
+        let here = ids.get(self.ui.cursor).copied().unwrap_or(0);
+        match self.ui.apply(cmd, &tiles, w, h, self.now()) {
+            Effect::Back => {
+                if let Some(i) = self.before.and_then(|id| ids.iter().position(|x| *x == id)) {
+                    self.ui.cursor = i;
+                    self.ui.go(Mode::Focus, ids.len(), self.now());
+                }
+            }
+            Effect::NewWork(i) => {
+                let text = self.ui.submitted.take().unwrap_or_default();
+                self.follow_new = self.send(&format!("work {} {text}", ids[i]));
+            }
             Effect::None => {}
             Effect::Start(agent) => {
-                self.follow_new = self.send(if agent { "agent" } else { "new" });
+                let kind = if agent { "agent" } else { "new" };
+                self.follow_new = self.send(&format!("{kind} {here}"));
             }
             // This view keeps its own history, from the moment it connected.
             Effect::Scroll(i, pages) => self.scroll(ids[i], pages, true),
@@ -318,7 +351,11 @@ impl App {
                 self.follow_new = self.send(&format!("start {} {kind}", ids[i]));
             }
             Effect::Close(i) => {
-                self.send(&format!("close {}", ids[i]));
+                let now = ids.get(self.ui.cursor).copied();
+                if now != self.selected && self.selected.is_some() {
+                    self.before = self.selected;
+                }
+                self.selected = now;
             }
         }
         self.selected = ids.get(self.ui.cursor).copied();
@@ -428,6 +465,11 @@ impl ApplicationHandler<()> for App {
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // An open line takes every key.
+                if self.ui.input.is_some() {
+                    self.apply(keys::line_cmd(&event.logical_key));
+                    return;
+                }
                 if let Some(cmd) = keys::global_cmd(&event, self.mods.get()) {
                     self.apply(cmd);
                     return;
@@ -599,6 +641,7 @@ pub fn start() -> Result<(), JsValue> {
         newest: 0,
         watching: 0,
         drag_from: None,
+        before: None,
         title: String::new(),
         pasted,
     });

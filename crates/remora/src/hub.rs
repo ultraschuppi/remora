@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use crate::board::Group;
 use crate::git;
 use crate::hooks;
 use crate::session::{default_command, Clock, Kind, Session};
@@ -41,6 +42,9 @@ pub struct Hub {
     frozen: AtomicBool,
     /// Where `persist` writes.
     save_file: Mutex<Option<PathBuf>>,
+    /// Which worktree came from which, by folder.
+    parents: Mutex<HashMap<String, String>>,
+    parents_file: Mutex<Option<PathBuf>>,
     /// Set in tests: the program to start as Claude Code, or none at all.
     agent_program: Mutex<Option<Option<Vec<String>>>>,
 }
@@ -94,8 +98,164 @@ impl Hub {
             hidden: Mutex::new(Vec::new()),
             frozen: AtomicBool::new(false),
             save_file: Mutex::new(None),
+            parents: Mutex::new(HashMap::new()),
+            parents_file: Mutex::new(None),
             agent_program: Mutex::new(None),
         })
+    }
+
+    /// Makes a new worktree with a new branch of this name, coming from the worktree
+    /// around `from` (or around where remora started), and starts work in it: Claude
+    /// Code with the prompt, or a shell when there is none. The worktree goes beside the
+    /// repository, into `<repository>-wt/<name>`.
+    pub fn new_worktree(
+        &self,
+        from: Option<&Path>,
+        name: &str,
+        prompt: Option<&str>,
+    ) -> Result<Arc<Session>, String> {
+        let fine = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+        if name.is_empty() || name.starts_with(['-', '/', '.']) || !name.chars().all(fine) {
+            return Err(format!(
+                "\"{name}\" cannot name a branch: letters, digits, - _ . / only"
+            ));
+        }
+        let base = from
+            .or(self.home.as_deref())
+            .and_then(git::worktree_of)
+            .ok_or("not inside a git repository")?;
+        let main = git::worktrees(&base)
+            .into_iter()
+            .next()
+            .unwrap_or(base.clone());
+        let repo = main
+            .file_name()
+            .ok_or("the repository has no folder name")?;
+        let home = main.with_file_name(format!("{}-wt", repo.to_string_lossy()));
+        let dir = home.join(name.replace('/', "-"));
+        if dir.exists() {
+            return Err(format!("{} is already there", dir.display()));
+        }
+        std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+        git::add_worktree(&base, name, &dir)?;
+        // From the main worktree it stands on its own; from any other, under that one.
+        if !git::same_dir(&base, &main) {
+            self.set_parent(&dir, &base);
+            self.save_parents();
+        }
+        let session = match prompt {
+            Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt)),
+            None => self.spawn(&[], Some(&dir)),
+        };
+        // The worktree is made either way; without its terminal it shows as a bare one.
+        self.sync_worktrees();
+        session
+    }
+
+    /// Keeps which worktree came from which, for the next run.
+    fn save_parents(&self) {
+        let Some(file) = self.parents_file.lock().unwrap().clone() else {
+            return;
+        };
+        let parents = self.parents.lock().unwrap();
+        let _ = std::fs::write(file, json!(&*parents).to_string());
+    }
+
+    /// Reads which worktree came from which, and keeps the file for later changes.
+    pub fn load_parents(&self, file: PathBuf) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
+            let mut parents = self.parents.lock().unwrap();
+            for (child, parent) in map {
+                if let Some(parent) = parent.as_str() {
+                    parents.insert(child, parent.to_string());
+                }
+            }
+        }
+        *self.parents_file.lock().unwrap() = Some(file);
+    }
+
+    /// Says that one worktree came from another, so it is shown under it.
+    pub fn set_parent(&self, child: &Path, parent: &Path) {
+        let mut parents = self.parents.lock().unwrap();
+        parents.insert(group_key(child), group_key(parent));
+    }
+
+    /// Sorts the terminals by the work they belong to and tells each its group: the
+    /// worktree it is in, or failing that its folder. Worktrees keep the order in which
+    /// they first appeared; one that came from another, or lies inside it, follows it.
+    pub fn regroup(&self) {
+        let mut list = self.sessions.lock().unwrap();
+        let keys: Vec<String> = list
+            .iter()
+            .map(|s| {
+                s.worktree()
+                    .or_else(|| s.dir())
+                    .map_or(String::new(), |d| group_key(&d))
+            })
+            .collect();
+        let mut known: Vec<&String> = Vec::new();
+        for key in &keys {
+            if !known.contains(&key) {
+                known.push(key);
+            }
+        }
+        let parents = self.parents.lock().unwrap();
+        let parent = |key: &String| -> Option<&String> {
+            let said = parents
+                .get(key)
+                .and_then(|p| known.iter().copied().find(|k| *k == p));
+            // Otherwise the nearest known folder around it.
+            let around = known
+                .iter()
+                .copied()
+                .filter(|k| !k.is_empty() && key.starts_with(&format!("{k}/")))
+                .max_by_key(|k| k.len());
+            said.or(around).filter(|p| *p != key)
+        };
+        // Roots in order, each followed by what came from it.
+        let mut order: Vec<(&String, u8)> = Vec::new();
+        let mut todo: Vec<(&String, u8)> = known
+            .iter()
+            .rev()
+            .filter(|k| parent(k).is_none())
+            .map(|k| (*k, 0))
+            .collect();
+        while let Some((key, depth)) = todo.pop() {
+            if order.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            order.push((key, depth));
+            let children = known.iter().rev().filter(|k| parent(k) == Some(key));
+            todo.extend(children.map(|k| (*k, depth.saturating_add(1))));
+        }
+        // Whatever a loop of parents left out still gets its place.
+        for key in &known {
+            if !order.iter().any(|(k, _)| k == key) {
+                order.push((key, 0));
+            }
+        }
+        let place = |key: &String| order.iter().position(|(k, _)| *k == key).unwrap_or(0);
+        for (session, key) in list.iter().zip(&keys) {
+            let name = key.rsplit('/').next().unwrap_or("").to_string();
+            session.set_group(Group {
+                key: key.clone(),
+                name: if key.is_empty() {
+                    "elsewhere".into()
+                } else {
+                    name
+                },
+                branch: session.branch(),
+                depth: order[place(key)].1,
+            });
+        }
+        let mut sorted: Vec<(usize, Arc<Session>)> = list
+            .iter()
+            .zip(&keys)
+            .map(|(s, k)| (place(k), s.clone()))
+            .collect();
+        sorted.sort_by_key(|(at, _)| *at);
+        *list = sorted.into_iter().map(|(_, s)| s).collect();
     }
 
     pub fn list(&self) -> Vec<Arc<Session>> {
@@ -157,13 +317,14 @@ impl Hub {
         s.set_kind(kind);
         s.refresh();
         self.sessions.lock().unwrap().push(s.clone());
+        self.regroup();
         Ok(s)
     }
 
     /// Starts Claude Code in a new session, with remora's hooks switched on for just that
     /// run. Claude Code's own settings file is not touched.
     pub fn spawn_agent(&self, cwd: Option<&Path>) -> Result<Arc<Session>, String> {
-        self.spawn_agent_resuming(cwd, None)
+        self.spawn_agent_with(cwd, None, None)
     }
 
     /// Starts Claude Code, picking up the conversation with this name when one is given.
@@ -171,6 +332,17 @@ impl Hub {
         &self,
         cwd: Option<&Path>,
         resume: Option<&str>,
+    ) -> Result<Arc<Session>, String> {
+        self.spawn_agent_with(cwd, resume, None)
+    }
+
+    /// Starts Claude Code: picking up a conversation, or with a first prompt handed over
+    /// as it starts. The prompt is an argument of the program, not typed into it.
+    pub fn spawn_agent_with(
+        &self,
+        cwd: Option<&Path>,
+        resume: Option<&str>,
+        prompt: Option<&str>,
     ) -> Result<Arc<Session>, String> {
         let named = self.agent_program.lock().unwrap().clone();
         let mut command = named
@@ -187,6 +359,9 @@ impl Hub {
             command.push("--resume".into());
             command.push(id.to_string());
         }
+        if let Some(prompt) = prompt {
+            command.push(prompt.to_string());
+        }
         let session = self.spawn(&command, cwd)?;
         session.set_kind(Kind::Agent);
         Ok(session)
@@ -197,6 +372,7 @@ impl Hub {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let s = Session::dormant(id, dir, shown_branch, self.clock.clone());
         self.sessions.lock().unwrap().push(s.clone());
+        self.regroup();
         s
     }
 
@@ -220,6 +396,8 @@ impl Hub {
             Some(i) => list[i] = session.clone(),
             None => list.push(session.clone()),
         }
+        drop(list);
+        self.regroup();
         Ok(session)
     }
 
@@ -240,6 +418,7 @@ impl Hub {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let s = Session::scripted(id, name, cols, rows, self.clock.clone());
         self.sessions.lock().unwrap().push(s.clone());
+        self.regroup();
         s
     }
 
@@ -437,6 +616,7 @@ fn tail_hooks(hub: Weak<Hub>) {
             };
             for line in text[..end].lines() {
                 session.hook(line);
+                hub.regroup();
                 changed = true;
             }
             *from += end as u64 + 1;
@@ -537,8 +717,15 @@ impl Hub {
                 changed = true;
             }
         }
+        self.regroup();
         changed
     }
+}
+
+/// A folder as the key of a group: one spelling for both kinds of slash.
+pub fn group_key(dir: &Path) -> String {
+    let text = dir.to_string_lossy().replace('\\', "/");
+    text.trim_end_matches('/').to_string()
 }
 
 #[cfg(test)]

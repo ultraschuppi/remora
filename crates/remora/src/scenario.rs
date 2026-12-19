@@ -44,12 +44,16 @@ pub struct Script {
     pub rows: u16,
     /// (milliseconds from the start, what happens)
     pub events: Vec<(u64, Event)>,
+    /// The branch its work is on, when the scenario says.
+    pub branch: Option<String>,
 }
 
 pub struct Scenario {
     pub scripts: Vec<Script>,
     /// Worktrees with no terminal: name, branch, pull request.
     pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
+    /// Worktrees that came from another: child, parent.
+    pub nested: Vec<(String, String)>,
 }
 
 fn unescape(text: &str) -> Result<Vec<u8>, String> {
@@ -97,6 +101,7 @@ impl Scenario {
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut scripts: Vec<Script> = Vec::new();
         let mut worktrees = Vec::new();
+        let mut nested = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let err = |what: String| format!("line {}: {what}", n + 1);
             if line.trim().is_empty() || line.starts_with('#') {
@@ -117,7 +122,26 @@ impl Scenario {
                     cols,
                     rows,
                     events: Vec::new(),
+                    branch: None,
                 });
+                continue;
+            }
+            if let Some(branch) = line.strip_prefix("branch ") {
+                let script = scripts
+                    .last_mut()
+                    .ok_or_else(|| err("branch before any session".into()))?;
+                script.branch = Some(branch.trim().to_string());
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("under ") {
+                // `under CHILD PARENT`: one worktree came from another.
+                let mut names = rest.split_whitespace();
+                match (names.next(), names.next()) {
+                    (Some(child), Some(parent)) => {
+                        nested.push((child.to_string(), parent.to_string()))
+                    }
+                    _ => return Err(err("expected `under CHILD PARENT`".into())),
+                }
                 continue;
             }
             if let Some(rest) = line.strip_prefix("worktree ") {
@@ -169,7 +193,11 @@ impl Scenario {
         if scripts.is_empty() {
             return Err("the scenario has no session".into());
         }
-        Ok(Scenario { scripts, worktrees })
+        Ok(Scenario {
+            scripts,
+            worktrees,
+            nested,
+        })
     }
 
     pub fn load(path: &std::path::Path) -> Result<Scenario, String> {
@@ -182,9 +210,16 @@ impl Scenario {
         let mut all = Vec::new();
         for script in &self.scripts {
             let session = hub.add_scripted(&script.name, script.cols, script.rows);
+            if let Some(branch) = &script.branch {
+                session.state_branch(branch);
+            }
             for (at, event) in &script.events {
                 all.push((*at, session.clone(), event.clone()));
             }
+        }
+        let folder = |name: &str| std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
+        for (child, parent) in &self.nested {
+            hub.set_parent(&folder(child), &folder(parent));
         }
         for (name, branch, pr) in &self.worktrees {
             let dir = std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
@@ -217,6 +252,7 @@ impl Scenario {
                 }
                 if !session.exited() {
                     apply(&session, &event);
+                    hub.regroup();
                 }
                 hub.wake();
             }
@@ -245,5 +281,6 @@ impl Player {
             self.next += 1;
         }
         hub.clock.set(until_ms);
+        hub.regroup();
     }
 }

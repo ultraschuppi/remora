@@ -91,6 +91,20 @@ pub fn encode(ev: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<V
 }
 
 /// The command a key means in the overview.
+/// What a key means while the line is open: text, and the few keys that end or steer it.
+pub fn line_cmd(key: &Key) -> Cmd {
+    match key {
+        Key::Named(NamedKey::Enter) => Cmd::Open,
+        Key::Named(NamedKey::Escape) => Cmd::Cancel,
+        Key::Named(NamedKey::Backspace) => Cmd::Erase,
+        Key::Named(NamedKey::ArrowUp) => Cmd::Up,
+        Key::Named(NamedKey::ArrowDown | NamedKey::Tab) => Cmd::Down,
+        Key::Named(NamedKey::Space) => Cmd::Char(' '),
+        Key::Character(s) => s.chars().next().map_or(Cmd::Other, Cmd::Char),
+        _ => Cmd::Other,
+    }
+}
+
 pub fn overview_cmd(key: &Key) -> Cmd {
     match key {
         Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
@@ -107,6 +121,8 @@ pub fn overview_cmd(key: &Key) -> Cmd {
             "x" => Cmd::Close,
             "n" => Cmd::New,
             "a" => Cmd::Agent,
+            "w" => Cmd::NewWork,
+            "/" => Cmd::Find,
             "y" => Cmd::Yes,
             d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
                 Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
@@ -128,6 +144,35 @@ pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
         Key::Named(NamedKey::PageUp) if mods.shift_key() => Some(Cmd::Scroll(1)),
         Key::Named(NamedKey::PageDown) if mods.shift_key() => Some(Cmd::Scroll(-1)),
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("j") => Some(Cmd::Next),
+        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("f") => Some(Cmd::Find),
+        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("l") => Some(Cmd::Back),
+        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("w") => Some(Cmd::NewWork),
+        Key::Named(NamedKey::ArrowLeft) if ctrl_shift => Some(Cmd::Sibling(-1)),
+        Key::Named(NamedKey::ArrowRight) if ctrl_shift => Some(Cmd::Sibling(1)),
+        Key::Named(NamedKey::ArrowUp) if ctrl_shift => Some(Cmd::Work(-1)),
+        Key::Named(NamedKey::ArrowDown) if ctrl_shift => Some(Cmd::Work(1)),
+        // With Shift held a digit key gives another character, so go by the key itself.
+        _ if ctrl_shift => digit(ev.physical_key).map(Cmd::Jump),
         _ => None,
     }
+}
+
+/// The number on a digit key of the top row, 1 to 9.
+fn digit(key: winit::keyboard::PhysicalKey) -> Option<usize> {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let PhysicalKey::Code(code) = key else {
+        return None;
+    };
+    let keys = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+    keys.iter().position(|k| *k == code).map(|i| i + 1)
 }

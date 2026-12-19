@@ -45,6 +45,34 @@ impl State {
 }
 
 /// One session as the overview draws it.
+/// The work a tile belongs to. Tiles with the same key stand together under one heading.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Group {
+    /// The worktree's folder (or, outside a repository, the folder itself).
+    pub key: String,
+    pub name: String,
+    pub branch: Option<String>,
+    /// How deep it sits under the worktrees it came from; 0 for one of its own.
+    pub depth: u8,
+}
+
+/// What the controls need to know of one tile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub state: State,
+    pub title: String,
+    pub group: Group,
+}
+
+pub fn items<T: Tile>(tiles: &[T]) -> Vec<Item> {
+    let item = |t: &T| Item {
+        state: t.state(),
+        title: t.title(),
+        group: t.group(),
+    };
+    tiles.iter().map(item).collect()
+}
+
 pub trait Tile {
     fn title(&self) -> String;
     fn state(&self) -> State;
@@ -54,6 +82,8 @@ pub trait Tile {
     fn place(&self) -> Option<String>;
     /// The state of what the work there produced: its pull request and checks.
     fn badge(&self) -> Option<Badge>;
+    /// The work it belongs to: its worktree, or failing that its folder.
+    fn group(&self) -> Group;
     /// Columns and rows.
     fn grid(&self) -> (u16, u16);
     /// True when the grid never follows the window (a scripted session).
@@ -130,11 +160,34 @@ pub enum Cmd {
     Select(u16, u16, u16, u16),
     /// Copy the marked text; with nothing marked, all the terminal shows.
     Copy,
+    /// To the terminal before or after this one in the same worktree.
+    Sibling(i32),
+    /// To the worktree before or after this one.
+    Work(i32),
+    /// Back to the terminal that was in focus before this one.
+    Back,
+    /// Open the line that finds a terminal by a few letters.
+    Find,
+    /// Open the line that makes a new worktree.
+    NewWork,
+    /// A character typed into the open line, the last one taken back, the line left.
+    Char(char),
+    Erase,
+    Cancel,
     /// A click at a point of the window.
     Click(f32, f32),
 }
 
 impl Cmd {
+    /// One word of a command script as the commands it stands for: `type:fix+auth` is
+    /// one character each, with `+` for a space.
+    pub fn parse_steps(word: &str) -> Result<Vec<Cmd>, String> {
+        match word.strip_prefix("type:") {
+            Some(text) => Ok(text.replace('+', " ").chars().map(Cmd::Char).collect()),
+            None => Ok(vec![Cmd::parse(word)?]),
+        }
+    }
+
     /// One word of a command script, as `remora shot --do` takes them.
     pub fn parse(word: &str) -> Result<Cmd, String> {
         Ok(match word {
@@ -151,6 +204,11 @@ impl Cmd {
             "new" => Cmd::New,
             "agent" => Cmd::Agent,
             "copy" => Cmd::Copy,
+            "back" => Cmd::Back,
+            "find" => Cmd::Find,
+            "new-work" => Cmd::NewWork,
+            "erase" => Cmd::Erase,
+            "cancel" => Cmd::Cancel,
             _ => {
                 if let Some(n) = word.strip_prefix("jump:") {
                     Cmd::Jump(n.parse().map_err(|_| format!("bad command {word}"))?)
@@ -160,6 +218,10 @@ impl Cmd {
                         [r1, c1, r2, c2] => Cmd::Select(r1, c1, r2, c2),
                         _ => return Err(format!("bad command {word}")),
                     }
+                } else if let Some(n) = word.strip_prefix("sibling:") {
+                    Cmd::Sibling(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(n) = word.strip_prefix("work:") {
+                    Cmd::Work(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("scroll:") {
                     Cmd::Scroll(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(at) = word.strip_prefix("click:") {
@@ -190,6 +252,11 @@ pub enum Effect {
     StartAt(usize, bool),
     /// Copy from the session at this index: the marked cells, or all it shows.
     Copy(usize, Option<Span>),
+    /// Make a new worktree from the line the user filled in (`Ui::submitted`), coming from
+    /// the worktree of the tile at this index.
+    NewWork(usize),
+    /// Go back to the terminal that was in focus before.
+    Back,
     /// Close the session at this index for good.
     Close(usize),
 }

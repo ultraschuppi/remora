@@ -269,6 +269,8 @@ fn describe(session: &Session) -> Value {
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),
+        "group": { "key": session.group().key, "name": session.group().name,
+                   "branch": session.group().branch, "depth": session.group().depth },
         "badge": session.badge().map(|b| json!({ "text": b.text, "tone": b.tone.name() })),
     })
 }
@@ -298,6 +300,11 @@ pub const FRAME_SCREEN: u8 = 2;
 /// frames per session (its screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
 /// `agent`, `start ID shell|agent` (in a dormant tile), `close ID` and `watch ID` (0 for none).
+/// The worktree of a session, for starting something beside it.
+fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
+    hub.get(id?)?.group_dir()
+}
+
 fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
     let mut subs: HashMap<u32, Receiver<Msg>> = HashMap::new();
     let mut last_list = String::new();
@@ -358,8 +365,18 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                 let id = words.next().and_then(|v| v.parse::<u32>().ok());
                 let kind = words.next().unwrap_or("");
                 let failed = match (word, id) {
-                    ("new", _) => hub.spawn(&[], None).err(),
-                    ("agent", _) => hub.spawn_agent(None).err(),
+                    // Beside the terminal named, in its worktree.
+                    ("new", _) => hub.spawn(&[], beside(hub, id).as_deref()).err(),
+                    ("agent", _) => hub.spawn_agent(beside(hub, id).as_deref()).err(),
+                    ("work", Some(id)) => {
+                        // `work ID NAME PROMPT...`: a new worktree with its first prompt.
+                        let rest = text.splitn(3, ' ').nth(2).unwrap_or("").trim();
+                        let (name, prompt) =
+                            rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                        let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
+                        hub.new_worktree(beside(hub, Some(id)).as_deref(), name, prompt)
+                            .err()
+                    }
                     ("start", Some(id)) => hub.wake_dormant(id, kind == "agent").err(),
                     ("close", Some(id)) => {
                         if let Some(session) = hub.get(id) {
