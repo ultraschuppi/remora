@@ -27,6 +27,8 @@ pub mod server;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shot;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod team;
 pub mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod update;

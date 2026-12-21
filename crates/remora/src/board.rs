@@ -56,6 +56,42 @@ pub struct Group {
     pub depth: u8,
 }
 
+/// What team programs have to say (`docs/team-programs.md`): lines for the header, and
+/// words for a worktree's heading by the worktree's path.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TeamView {
+    pub header: Vec<String>,
+    pub words: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl TeamView {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "header": self.header, "words": self.words })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> TeamView {
+        let strings = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        };
+        TeamView {
+            header: strings(&v["header"]),
+            words: v["words"]
+                .as_object()
+                .map(|m| m.iter().map(|(k, w)| (k.clone(), strings(w))).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The words of the worktree whose group key is `key`.
+    pub fn words_of(&self, key: &str) -> &[String] {
+        self.words.get(key).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// What the controls need to know of one tile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {

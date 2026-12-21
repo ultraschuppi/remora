@@ -115,9 +115,12 @@ remora, so that the user sees a device code or a browser prompt.
  ]}
 ```
 
-- `worktrees`: the worktrees on the board that have a terminal (decision 39). `branch` and `pr`
-  only when remora knows them; `pr.state` is `open`, `draft`, `merged` or `closed`, and
-  `merge_sha` and `merged_at` come only with `merged`.
+- `worktrees`: the worktrees on the board that have a terminal (decision 39). `path` is the
+  worktree's folder with `/` between its parts, on every system (`C:/src/shop-wt/new-header`
+  on Windows). `branch` and `pr` only when remora knows them; `pr.state` is `open`, `draft`,
+  `merged` or `closed`, and `merge_sha` and `merged_at` come only with `merged`.
+- remora asks at once when a worktree with a terminal comes or goes, and otherwise every
+  `items_every_s`. With no such worktree it does not ask.
 - The program keeps which items belong to which worktree, keyed by the worktree's path. A user
   or an agent adds them with the program's own command inside the worktree (for example
   `acme remora pin widget.new-header`) and removes them the same way. remora keeps no list of
@@ -166,17 +169,21 @@ The program sends data; remora picks the words, so the rule lives in one place.
   folder. The first time it sees a cell, the seen time is that cell's `changed_at`, so a new pin
   shows nothing new.
 - **Changed.** A cell is changed when its `changed_at` is newer than its seen time.
-- **Looking.** Zooming into a terminal of the item's worktree sets the seen time of every cell of
-  its items to their `changed_at`.
+- **Looking.** Zooming into a terminal of the item's worktree, in the window or in a browser
+  view, sets the seen time of every cell of its items to their `changed_at`.
 - **The word.** At most one word per item on the worktree's heading, the most pressing first:
   1. a change request waits: `widget.new-header: staging request waits`
   2. a changed cell (the furthest stage first): `widget.new-header: staging some`
   3. a cell is `unknown`, or the call failed, while the item had a changed cell or a waiting
      request before: `widget.new-header: ?`
   4. otherwise nothing.
-- Where the heading has too little room, the item words come after the pull request's badge and
-  are cut first.
-- The item's `link` opens the full picture; the grid of stages stays there.
+- The words come after the pull request's badge. The first one keeps up to 32 characters
+  before the branch and the whole badge do: what changed needs the user more than either.
+  Where room is short, the title gives way in the middle and what changed stays whole
+  (`billing…voices: live request waits`); a word whose title would be under 8 characters
+  is left out.
+- The item's `link` is for the full picture; the grid of stages stays there. remora keeps it
+  but has no key to open it yet.
 - None of it turns a tile red or counts as "needs you" (decision 15). Its words are plain text,
   in the colour for news.
 
@@ -193,8 +200,11 @@ remora enforces these, with tests:
   characters; a longer one is cut in the middle (`a.b.canCre…ConfigX`), since ids often
   differ only at the end.
 - Only plain `https://` links with a host open, on a key of the user's, as in decision 50.
-- The example program in `examples/team_program.rs` answers every call with made-up data. It is
-  the contract test. Recorded replies of real programs may join the tests, with made-up names.
+- The example program in `crates/remora/examples/team_program.rs` answers every call with
+  made-up data, and misbehaves on purpose with a first argument (`hang`, `garbled`,
+  `protocol2`, `fail`, `noisy`, `big`). `crates/remora/tests/team.rs` runs it: that is the
+  contract test. Recorded replies of real programs may join the tests, with made-up names.
+- To see it on the board without a program: a scenario's `team` line (`scenarios/team.scn`).
 
 ## Later
 

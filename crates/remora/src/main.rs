@@ -89,6 +89,10 @@ remora costs on | off        show on each agent's tile an estimate of what its
                              conversation cost so far, at list prices (~$1.42; off
                              unless turned on)
 
+remora login ID              a team program's login (docs/team-programs.md): runs it in a
+                             new terminal of the running remora, where a device code or
+                             a browser prompt shows; the header names ID when one ends
+
 remora hooks show | install | uninstall [--settings FILE]
     Agents started with `a` report to remora by themselves. To get the same for
     `claude` typed into any remora terminal, `install` adds remora's hooks to Claude
@@ -413,6 +417,10 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
         }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" | "update" => json!({"cmd": word}),
+        "login" => {
+            let login = rest.first().ok_or("remora login needs a login id")?;
+            json!({"cmd": "login", "login": login})
+        }
         "restart" => {
             let mut body = json!({"cmd": "restart", "when_idle": false, "yes": false});
             for arg in rest {
@@ -522,6 +530,16 @@ fn main() -> ExitCode {
         }
         Some("update") => {
             return match update_command() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        // A team program's login, in a terminal of the running remora.
+        Some("login") => {
+            return match ctl_command(&args) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("remora: {e}");

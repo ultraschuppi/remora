@@ -342,6 +342,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
             "update": hub.restart_note().or(hub.update().note()),
+            "team": hub.team_view().to_json(),
             "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
             "others": crate::control::others(hub)
                 .iter()
@@ -484,6 +485,10 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                     ("watch", Some(id)) => {
                         for s in &sessions {
                             s.set_watched(viewer, s.id == id);
+                            // Looking at a worktree: what changed there is seen.
+                            if s.id == id {
+                                hub.team_look(&s.group().key);
+                            }
                         }
                         None
                     }
@@ -552,7 +557,8 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 })
                 .collect();
             Ok(
-                json!({ "sessions": sessions, "update": hub.restart_note().or(hub.update().note()) }),
+                json!({ "sessions": sessions, "update": hub.restart_note().or(hub.update().note()),
+                        "team": hub.team_view().to_json() }),
             )
         }
         "new" => {
@@ -615,6 +621,19 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
         "update" => {
             hub.start_update()?;
             Ok(json!({ "said": "updating; the header says when it is ready" }))
+        }
+        "login" => {
+            let login = body
+                .get("login")
+                .and_then(Value::as_str)
+                .ok_or("remora login needs a login id")?;
+            let session = hub.team_login(login)?;
+            // Shown in focus, so a device code is seen; without a window, the link.
+            let _ = hub.request(Ask::Focus(session.id));
+            hub.wake();
+            Ok(
+                json!({ "said": format!("started the login for {login}: {}", web.link(session.id)) }),
+            )
         }
         "overview" => ask(Ask::Overview),
         "next" => ask(Ask::Next),

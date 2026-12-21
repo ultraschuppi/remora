@@ -95,6 +95,11 @@ pub struct Pr {
     /// Merged, and how far its deploy stages got (`PrRules::deploys`). None: not asked
     /// for, or not merged.
     pub deployed: Option<crate::deploy::Deployed>,
+    /// `owner/name`, from the pull request's link.
+    pub repo: Option<String>,
+    /// Once merged: the merge commit and when (RFC 3339), for team programs.
+    pub merge_sha: Option<String>,
+    pub merged_at: Option<String>,
 }
 
 /// What a repository says about its pull requests, in `.remora/pr.json` of the worktree:
@@ -149,9 +154,8 @@ impl PrRules {
         if self.done_comment.is_some() {
             fields.push_str(",comments");
         }
-        if !self.deploys.is_empty() {
-            fields.push_str(",url,mergeCommit");
-        }
+        // Small, and wanted by deploys and team programs alike.
+        fields.push_str(",url,mergeCommit,mergedAt");
         fields
     }
 }
@@ -181,6 +185,9 @@ impl Pr {
             auto_merge: v["auto_merge"].as_bool().unwrap_or(false),
             tested: v["tested"].as_bool(),
             deployed: crate::deploy::Deployed::from_short(&v["deployed"]),
+            repo: v["repo"].as_str().map(str::to_string),
+            merge_sha: v["merge_sha"].as_str().map(str::to_string),
+            merged_at: v["merged_at"].as_str().map(str::to_string),
         })
     }
 
@@ -262,6 +269,15 @@ impl Pr {
                 }),
             // Filled in by `fetch_pr`, which asks GitHub Actions.
             deployed: None,
+            repo: v["url"].as_str().and_then(|u| {
+                let mut parts = u.strip_prefix("https://")?.split('/').skip(1);
+                Some(format!("{}/{}", parts.next()?, parts.next()?))
+            }),
+            merge_sha: v["mergeCommit"]["oid"].as_str().map(str::to_string),
+            merged_at: v["mergedAt"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
         })
     }
 
@@ -586,8 +602,14 @@ pub(crate) mod tests {
             {"stage": "test", "workflow": "deploy-test.yaml"},
             {"stage": "live", "workflow": "release-live.yaml"}]}));
         assert_eq!(rules.deploys.len(), 2);
-        assert!(rules.fields().ends_with(",url,mergeCommit"));
-        assert!(!PrRules::default().fields().contains("mergeCommit"));
+        assert!(rules.fields().ends_with(",url,mergeCommit,mergedAt"));
+        let v = json!({"number": 39, "state": "MERGED",
+            "url": "https://github.com/owner/shop/pull/39",
+            "mergeCommit": {"oid": "9b7c"}, "mergedAt": "2026-12-18T10:00:00Z"});
+        let merged = Pr::from_gh(&v).unwrap();
+        assert_eq!(merged.repo.as_deref(), Some("owner/shop"));
+        assert_eq!(merged.merge_sha.as_deref(), Some("9b7c"));
+        assert_eq!(merged.merged_at.as_deref(), Some("2026-12-18T10:00:00Z"));
         let pr = |deployed: Value, tested: Value| {
             Pr::from_short(&json!({"number": 39, "state": "merged",
                                    "deployed": deployed, "tested": tested}))

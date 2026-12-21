@@ -206,6 +206,13 @@ impl Control {
         use crate::hub::Update;
         self.ui.others = others(&self.hub);
         self.ui.launchers = self.hub.launchers();
+        // Zoomed into a terminal: what changed in its worktree is seen.
+        if self.ui.mode == Mode::Focus {
+            if let Some(s) = self.hub.list().get(self.ui.cursor) {
+                self.hub.team_look(&s.group().key);
+            }
+        }
+        self.ui.team = self.hub.team_view();
         let update = self.hub.update();
         // While a restart when idle counts down, the header says so, and how to stop it.
         let warning = self.hub.restart_note();
