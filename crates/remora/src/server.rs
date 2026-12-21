@@ -392,13 +392,16 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                     ("new", _) => hub.spawn(&[], beside(hub, id).as_deref()).err(),
                     ("agent", _) => hub.spawn_agent(beside(hub, id).as_deref()).err(),
                     ("work", Some(id)) => {
-                        // `work ID NAME PROMPT...`: a new worktree with its first prompt.
+                        // `work ID MODEL NAME PROMPT...`: a new worktree with its first
+                        // prompt, for an agent on this model (`default`: Claude's own).
                         let rest = text.splitn(3, ' ').nth(2).unwrap_or("").trim();
+                        let (model, rest) = rest.split_once(' ').unwrap_or((rest, ""));
                         let (name, prompt) =
                             rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                         let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
-                        hub.new_worktree(beside(hub, Some(id)).as_deref(), name, prompt)
-                            .err()
+                        let model = crate::board::MODELS.iter().copied().find(|m| *m == model);
+                        let from = beside(hub, Some(id));
+                        hub.new_worktree(from.as_deref(), name, prompt, model).err()
                     }
                     ("start", Some(id)) => hub.wake_dormant(id, kind == "agent").err(),
                     // `bring KEY`: a worktree off the board onto it (KEY may hold spaces).
@@ -512,7 +515,8 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             let from = text("from").map(PathBuf::from);
             let name = text("name").ok_or("worktree needs a name")?;
             let prompt = text("prompt").filter(|p| !p.trim().is_empty());
-            let session = hub.new_worktree(from.as_deref(), name, prompt)?;
+            let model = text("model").filter(|m| !m.is_empty());
+            let session = hub.new_worktree(from.as_deref(), name, prompt, model)?;
             hub.wake();
             let dir = session.dir().map(|d| d.to_string_lossy().to_string());
             Ok(json!({ "id": session.id, "dir": dir, "link": web.link(session.id) }))

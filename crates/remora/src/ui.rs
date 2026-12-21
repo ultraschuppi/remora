@@ -1,7 +1,7 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{items, Cmd, Effect, Item, Other, Span, State, Tile, Tone};
+use crate::board::{items, Cmd, Effect, Item, Other, Span, State, Tile, Tone, MODELS};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -98,6 +98,18 @@ pub struct Input {
     pub text: String,
     /// Which of the matches Enter goes to.
     pub pick: usize,
+    /// For a new worktree: the model its agent starts with, 0 for Claude Code's own
+    /// default, else 1 + an index into `MODELS`.
+    pub model: usize,
+}
+
+impl Input {
+    /// The model chosen, as `--model` takes it; None for Claude Code's own default.
+    pub fn model_name(&self) -> Option<&'static str> {
+        self.model
+            .checked_sub(1)
+            .and_then(|i| MODELS.get(i).copied())
+    }
 }
 
 /// The light itself: hollow where nothing runs.
@@ -167,6 +179,10 @@ pub struct Ui {
     pub input: Option<Input>,
     /// What the user entered for a new worktree, until its owner takes it.
     pub submitted: Option<String>,
+    /// The model chosen with it; None for Claude Code's own default.
+    pub submitted_model: Option<&'static str>,
+    /// The model chosen last time, offered first next time (0: the default).
+    last_model: usize,
     anim: Option<(f32, u64)>,
 }
 
@@ -187,6 +203,8 @@ impl Ui {
             term: std::cell::Cell::new(None),
             input: None,
             submitted: None,
+            submitted_model: None,
+            last_model: 0,
             anim: None,
         }
     }
@@ -476,8 +494,9 @@ impl Ui {
         y += m.ch + pad * 0.5;
         if !input.find {
             let from = list.get(self.cursor).map(|i| i.group.name.clone());
+            let model = input.model_name().unwrap_or("default");
             let text = format!(
-                "branches off {}    enter  make it    esc  cancel    no prompt: a shell",
+                "off {}    tab  model: {model}    enter  make it    no prompt: a shell",
                 from.unwrap_or_else(|| "here".into())
             );
             r.text(
@@ -876,6 +895,11 @@ impl Ui {
                 input.text.pop();
                 input.pick = 0;
             }
+            // In the line for a new worktree, Tab (and the arrows) pick the model.
+            Cmd::Up if !input.find => {
+                input.model = (input.model + MODELS.len()) % (MODELS.len() + 1)
+            }
+            Cmd::Down if !input.find => input.model = (input.model + 1) % (MODELS.len() + 1),
             Cmd::Up => input.pick = input.pick.saturating_sub(1),
             Cmd::Down => {
                 let last = find_all(items, &self.others, &input.text).len().clamp(1, 8) - 1;
@@ -894,9 +918,12 @@ impl Ui {
             }
             Cmd::Open => {
                 let text = input.text.trim().to_string();
+                let (model, chosen) = (input.model_name(), input.model);
                 self.input = None;
                 if !text.is_empty() {
                     self.submitted = Some(text);
+                    self.submitted_model = model;
+                    self.last_model = chosen;
                     return Effect::NewWork(self.cursor);
                 }
             }
@@ -966,6 +993,7 @@ impl Ui {
                     find: true,
                     text: String::new(),
                     pick: 0,
+                    model: 0,
                 });
                 return Effect::None;
             }
@@ -974,6 +1002,7 @@ impl Ui {
                     find: false,
                     text: String::new(),
                     pick: 0,
+                    model: self.last_model,
                 });
                 return Effect::None;
             }
