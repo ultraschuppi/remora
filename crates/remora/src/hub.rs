@@ -193,6 +193,7 @@ impl Hub {
         from: Option<&Path>,
         name: &str,
         prompt: Option<&str>,
+        model: Option<&str>,
     ) -> Result<Arc<Session>, String> {
         let fine = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
         if name.is_empty() || name.starts_with(['-', '/', '.']) || !name.chars().all(fine) {
@@ -225,7 +226,7 @@ impl Hub {
             self.save_parents();
         }
         let session = match prompt {
-            Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt)),
+            Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt), model),
             None => self.spawn(&[], Some(&dir)),
         };
         // The worktree is made either way; should its terminal fail to start, the watcher
@@ -476,7 +477,7 @@ impl Hub {
     /// Starts Claude Code in a new session, with remora's hooks switched on for just that
     /// run. Claude Code's own settings file is not touched.
     pub fn spawn_agent(&self, cwd: Option<&Path>) -> Result<Arc<Session>, String> {
-        self.spawn_agent_with(cwd, None, None)
+        self.spawn_agent_with(cwd, None, None, None)
     }
 
     /// Starts Claude Code, picking up the conversation with this name when one is given.
@@ -484,8 +485,9 @@ impl Hub {
         &self,
         cwd: Option<&Path>,
         resume: Option<&str>,
+        model: Option<&str>,
     ) -> Result<Arc<Session>, String> {
-        self.spawn_agent_with(cwd, resume, None)
+        self.spawn_agent_with(cwd, resume, None, model)
     }
 
     /// Starts Claude Code: picking up a conversation, or with a first prompt handed over
@@ -495,6 +497,7 @@ impl Hub {
         cwd: Option<&Path>,
         resume: Option<&str>,
         prompt: Option<&str>,
+        model: Option<&str>,
     ) -> Result<Arc<Session>, String> {
         let named = self.agent_program.lock().unwrap().clone();
         let mut command = named
@@ -507,6 +510,10 @@ impl Hub {
         std::fs::write(&settings, text).map_err(|e| format!("{}: {e}", settings.display()))?;
         command.push("--settings".into());
         command.push(settings.to_string_lossy().to_string());
+        if let Some(model) = model {
+            command.push("--model".into());
+            command.push(model.to_string());
+        }
         if let Some(id) = resume {
             command.push("--resume".into());
             command.push(id.to_string());
@@ -619,7 +626,7 @@ impl Hub {
             .filter_map(|s| s.saved())
             .map(|s| {
                 json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume,
-                        "turn_open": s.turn_open })
+                        "turn_open": s.turn_open, "model": s.model })
             })
             .collect();
         json!({ "sessions": list }).to_string()
@@ -644,7 +651,8 @@ impl Hub {
             let agent = item["agent"].as_bool() == Some(true);
             let resumed = agent
                 .then(|| {
-                    self.spawn_agent_resuming(Some(&dir), item["resume"].as_str())
+                    let model = item["model"].as_str();
+                    self.spawn_agent_resuming(Some(&dir), item["resume"].as_str(), model)
                         .ok()
                 })
                 .flatten();
@@ -1488,9 +1496,9 @@ mod tests {
         // One agent is in the middle of a turn, the other finished its turn.
         let hub = Hub::with_hooks(Clock::real(), || {});
         hub.set_agent_program(Some(lasting_agent()));
-        let working = hub.spawn_agent_resuming(Some(&busy), None).unwrap();
+        let working = hub.spawn_agent_resuming(Some(&busy), None, None).unwrap();
         working.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"turn-1"}"#);
-        let idle = hub.spawn_agent_resuming(Some(&done), None).unwrap();
+        let idle = hub.spawn_agent_resuming(Some(&done), None, None).unwrap();
         idle.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"turn-2"}"#);
         idle.hook(r#"{"hook_event_name":"Stop"}"#);
         hub.persist(file.clone());
@@ -1537,11 +1545,24 @@ mod tests {
         let hub = Hub::with_hooks(Clock::real(), || {});
         let echo = default_command();
         hub.set_agent_program(Some(vec![echo[0].clone()]));
-        let session = hub.spawn_agent_resuming(None, Some("abc-123")).unwrap();
+        let session = hub
+            .spawn_agent_resuming(None, Some("abc-123"), Some("haiku"))
+            .unwrap();
         let command = session.command.join(" ");
         assert!(command.contains("--settings"), "{command}");
-        assert!(command.ends_with("--resume abc-123"), "{command}");
-        assert!(session.saved().unwrap().agent);
+        assert!(
+            command.ends_with("--model haiku --resume abc-123"),
+            "{command}"
+        );
+        // Written down with its model, so it comes back with it.
+        let saved = session.saved().unwrap();
+        assert!(saved.agent);
+        assert_eq!(saved.model.as_deref(), Some("haiku"));
+        assert!(
+            hub.saved().contains(r#""model":"haiku""#),
+            "{}",
+            hub.saved()
+        );
         session.kill();
         hub.cleanup();
     }
@@ -1582,17 +1603,19 @@ mod tests {
         // Off the main worktree, with a prompt: an agent in a worktree of its own.
         let prompt = "fix the token refresh";
         let auth = hub
-            .new_worktree(Some(&main), "feat/auth", Some(prompt))
+            .new_worktree(Some(&main), "feat/auth", Some(prompt), Some("sonnet"))
             .unwrap();
         let auth_dir = root.join("shop-wt").join("feat-auth");
         assert!(git::same_dir(&auth.dir().unwrap(), &auth_dir));
         assert_eq!(git::branch_of(&auth_dir).as_deref(), Some("feat/auth"));
         assert_eq!(auth.command.last().map(String::as_str), Some(prompt));
+        let command = auth.command.join(" ");
+        assert!(command.contains("--model sonnet"), "{command}");
         assert_eq!(auth.group().depth, 0);
 
         // Off that worktree, without a prompt: a shell in a worktree under it.
         let sub = hub
-            .new_worktree(Some(&auth_dir), "feat/auth-tests", None)
+            .new_worktree(Some(&auth_dir), "feat/auth-tests", None, None)
             .unwrap();
         assert_eq!(sub.group().name, "feat-auth-tests");
         assert_eq!(sub.group().depth, 1);
@@ -1610,15 +1633,19 @@ mod tests {
         assert_eq!(order, [first.id, auth.id, beside.id, sub.id]);
 
         // What cannot be: a name git would misread, a branch that exists, no repository.
-        assert!(hub.new_worktree(Some(&main), "--force", None).is_err());
-        assert!(hub.new_worktree(Some(&main), "two words", None).is_err());
+        assert!(hub
+            .new_worktree(Some(&main), "--force", None, None)
+            .is_err());
+        assert!(hub
+            .new_worktree(Some(&main), "two words", None, None)
+            .is_err());
         let again = hub
-            .new_worktree(Some(&main), "feat/auth", None)
+            .new_worktree(Some(&main), "feat/auth", None, None)
             .err()
             .unwrap();
         assert!(again.contains("already"), "{again}");
         assert!(hub
-            .new_worktree(Some(&std::env::temp_dir()), "x", None)
+            .new_worktree(Some(&std::env::temp_dir()), "x", None, None)
             .is_err());
 
         for s in [first, auth, sub, beside] {

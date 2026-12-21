@@ -366,7 +366,8 @@ impl App {
             }
             Effect::NewWork(i) => {
                 let text = self.ui.submitted.take().unwrap_or_default();
-                self.follow_new = self.send(&format!("work {} {text}", ids[i]));
+                let model = self.ui.submitted_model.take().unwrap_or("default");
+                self.follow_new = self.send(&format!("work {} {model} {text}", ids[i]));
             }
             // A browser tab never ends remora; the question is only asked in the window.
             // Quitting is for the window or the command line.

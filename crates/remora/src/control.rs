@@ -191,7 +191,8 @@ impl Control {
                 let (name, prompt) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
                 let from = list.get(i).and_then(|s| s.group_dir());
                 let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
-                match self.hub.new_worktree(from.as_deref(), name, prompt) {
+                let model = self.ui.submitted_model.take();
+                match self.hub.new_worktree(from.as_deref(), name, prompt, model) {
                     Ok(session) => {
                         self.focus(session.id);
                     }
@@ -924,6 +925,36 @@ worktree spare spike/search
         assert_eq!(list[ctl.ui.cursor].name, "spike-cache");
         assert_eq!(ctl.ui.mode, Mode::Overview);
         assert_eq!(ctl.ui.others.len(), 1);
+    }
+
+    #[test]
+    fn tab_in_the_new_worktree_line_picks_the_model_and_it_is_kept() {
+        let mut ctl = work();
+        run(&mut ctl, "new-work type:feat/x+do+it");
+        let model = |ctl: &Control| ctl.ui.input.as_ref().unwrap().model_name();
+        assert_eq!(model(&ctl), None, "Claude Code's own default first");
+        run(&mut ctl, "down");
+        assert_eq!(model(&ctl), Some("opus"));
+        run(&mut ctl, "down down");
+        assert_eq!(model(&ctl), Some("haiku"));
+        run(&mut ctl, "down");
+        assert_eq!(model(&ctl), None, "round again");
+        run(&mut ctl, "up");
+        assert_eq!(model(&ctl), Some("haiku"));
+        // Typing goes on as text; the choice stays.
+        run(&mut ctl, "type:+now");
+        assert_eq!(ctl.ui.input.as_ref().unwrap().text, "feat/x do it now");
+        assert_eq!(model(&ctl), Some("haiku"));
+        // Esc forgets it; Enter hands it over and offers it first next time.
+        run(&mut ctl, "cancel new-work");
+        assert_eq!(model(&ctl), None);
+        run(&mut ctl, "down down type:x open");
+        assert_eq!(
+            ctl.ui.submitted_model, None,
+            "taken by the worktree it made"
+        );
+        run(&mut ctl, "new-work");
+        assert_eq!(model(&ctl), Some("sonnet"));
     }
 
     #[test]

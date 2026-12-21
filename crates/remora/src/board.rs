@@ -64,6 +64,10 @@ pub struct Item {
     pub group: Group,
 }
 
+/// The models `w` offers, after Claude Code's own default (no `--model`). Claude Code
+/// takes these names as aliases for the newest of each.
+pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
+
 /// A worktree of the repository that is not on the board: remora did not make it, no
 /// terminal of remora's worked in it, and nobody brought it in. Find (`/`) offers it.
 #[derive(Clone, Debug, PartialEq)]

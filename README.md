@@ -106,7 +106,11 @@ stand together by folder.
   the agent should do first: `feat/search add a search box`. remora runs
   `git worktree add -b feat/search` off the selected worktree, puts the folder beside
   the repository (`<repository>-wt/feat-search`) and starts Claude Code there with the
-  text as its first prompt. Without a prompt it starts a shell. Made off the main
+  text as its first prompt. Without a prompt it starts a shell. `Tab` in that line picks
+  the model the agent starts with (`default`, `opus`, `sonnet`, `haiku`; `default` is
+  Claude Code's own choice); remora offers the last one picked first, and an agent that
+  comes back after a restart keeps its model. `remora ctl worktree NAME --model sonnet`
+  does the same from the command line. Made off the main
   worktree the new one stands on its own; made off any other it stands under that one.
   remora never removes a worktree.
 

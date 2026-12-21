@@ -40,6 +40,8 @@ pub struct Saved {
     /// True while a turn runs that has not finished: if remora stops now, the turn is
     /// cut off, and the agent comes back marked as interrupted.
     pub turn_open: bool,
+    /// The model the agent was started with (`--model`), so it comes back with it.
+    pub model: Option<String>,
 }
 
 /// Why a restored agent waits for the user: its last turn was cut off when remora
@@ -615,6 +617,11 @@ impl Session {
             agent,
             resume: s.agent_id.clone(),
             turn_open,
+            model: self
+                .command
+                .iter()
+                .position(|a| a == "--model")
+                .and_then(|i| self.command.get(i + 1).cloned()),
         })
     }
 
