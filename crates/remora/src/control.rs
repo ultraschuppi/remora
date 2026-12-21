@@ -78,6 +78,7 @@ impl Control {
     /// What the window should be called now, and whether one more terminal waits for the
     /// user than at the last call: the moment to ask for attention.
     pub fn attention(&mut self) -> (String, bool) {
+        self.refresh();
         let states: Vec<State> = self.hub.list().iter().map(|s| s.state()).collect();
         let waiting = states.iter().filter(|s| **s == State::NeedsYou).count();
         let more = waiting > self.waiting;
@@ -150,6 +151,21 @@ impl Control {
         }
         self.set_mode(Mode::Overview);
         self.ui.confirm_quit = Some(quit_question(&busy));
+    }
+
+    /// Takes over what the hub knows about a newer remora: the header shows it for as
+    /// long as it holds, and news (new commits, a build ready or failed) is also said
+    /// once in the footer when it comes, so it is not missed.
+    pub fn refresh(&mut self) {
+        use crate::hub::Update;
+        let update = self.hub.update();
+        let note = update.note();
+        if note != self.ui.update {
+            if let (Some(news), false) = (&note, matches!(update, Update::Running(_))) {
+                self.ui.message = Some(news.clone());
+            }
+            self.ui.update = note;
+        }
     }
 
     /// Carries out one command in a window of `w` x `h` pixels.
@@ -299,6 +315,43 @@ mod tests {
         hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
         run(&mut ctl, "quit");
         assert!(ctl.quit && ctl.ui.confirm_quit.is_none());
+    }
+
+    #[test]
+    fn news_about_remora_shows_in_the_header_and_is_said_once() {
+        use crate::hub::Update;
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.add_scripted("calm", 20, 5);
+        let mut ctl = Control::new(hub.clone(), Mode::Overview);
+        ctl.refresh();
+        assert_eq!(
+            (ctl.ui.update.as_deref(), ctl.ui.message.as_deref()),
+            (None, None)
+        );
+
+        hub.set_update(Update::Behind(3));
+        ctl.refresh();
+        let note = "3 new commits for remora: remora update";
+        assert_eq!(ctl.ui.update.as_deref(), Some(note));
+        assert_eq!(ctl.ui.message.as_deref(), Some(note));
+        // Said once: any key clears the footer, the header keeps it.
+        run(&mut ctl, "other");
+        ctl.refresh();
+        assert_eq!(ctl.ui.message, None);
+        assert_eq!(ctl.ui.update.as_deref(), Some(note));
+
+        // While it builds, only the header follows along.
+        hub.set_update(Update::Running("building".into()));
+        ctl.refresh();
+        assert_eq!(ctl.ui.update.as_deref(), Some("updating remora: building"));
+        assert_eq!(ctl.ui.message, None);
+
+        hub.set_update(Update::Ready("4f2c9e1".into()));
+        ctl.refresh();
+        let ready = "remora 4f2c9e1 is built: remora ctl restart";
+        assert_eq!(ctl.ui.message.as_deref(), Some(ready));
+        // No key updates or restarts remora: nothing changes on its own.
+        assert!(!hub.restart_due());
     }
 
     #[test]

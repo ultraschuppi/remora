@@ -176,7 +176,13 @@ impl ApplicationHandler<()> for App {
         }
         if !self.scripted {
             self.ctl.hub.watch_places();
+            self.ctl.hub.watch_updates();
+            // Once, after a restart into a newer remora: what came in.
+            if let Some(news) = crate::update::news_since_last_run() {
+                self.ctl.ui.message = Some(news);
+            }
         }
+        self.ctl.refresh();
         self.ctl.sync();
     }
 

@@ -1,0 +1,20 @@
+# remora itself has news: a newer build is ready in its source checkout, while one agent
+# is still mid-turn. All names are made up.
+#
+# remora shot --scenario scenarios/update.scn --at 3000 --out update.png
+
+update ready 4f2c9e1
+
+session works 60x12
+@0 \e]0;agent: works\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}
+@0 \e[1m> add a search box to the orders page\e[0m\n\n
+^+1000 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+@+0 \e[33m●\e[0m Edit src/orders.rs\n
+
+session done 60x12
+@0 \e]0;agent: finished\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}
+@0 \e[1m> rename the helper\e[0m\n\n
+@+800 \e[32m●\e[0m Renamed in three places.\n\n\e[1m> \e[0m
+^+100 {"hook_event_name":"Stop"}

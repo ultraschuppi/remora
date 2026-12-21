@@ -333,6 +333,7 @@ impl App {
                 self.follow_new = self.send(&format!("work {} {text}", ids[i]));
             }
             // A browser tab never ends remora; the question is only asked in the window.
+            // Quitting is for the window or the command line.
             Effect::None | Effect::Quit => {}
             Effect::Start(agent) => {
                 let kind = if agent { "agent" } else { "new" };

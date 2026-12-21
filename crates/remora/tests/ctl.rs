@@ -170,3 +170,22 @@ fn restart_names_the_agents_it_would_cut_off_and_waits_when_asked() {
     hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
     assert!(hub.restart_due());
 }
+
+#[test]
+fn list_tells_about_a_newer_remora_and_update_needs_a_checkout() {
+    let (hub, web) = board();
+    assert_eq!(
+        ask(&web, json!({"cmd": "list"})).unwrap()["update"],
+        Value::Null
+    );
+    hub.set_update(remora_ui::hub::Update::Behind(2));
+    let list = ask(&web, json!({"cmd": "list"})).unwrap();
+    assert_eq!(list["update"], "2 new commits for remora: remora update");
+    // A scenario has no checkout to pull: refused, nothing started.
+    let refused = ask(&web, json!({"cmd": "update"})).unwrap_err();
+    assert!(
+        refused.contains("not built from a git checkout"),
+        "{refused}"
+    );
+    assert_eq!(hub.update(), remora_ui::hub::Update::Behind(2));
+}

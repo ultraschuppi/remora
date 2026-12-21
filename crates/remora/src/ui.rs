@@ -151,6 +151,8 @@ pub struct Ui {
     pub confirm_close: bool,
     /// The question while the overview asks whether to quit with agents in a turn.
     pub confirm_quit: Option<String>,
+    /// What the header says about a newer remora: "update: 3 new commits".
+    pub update: Option<String>,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
@@ -175,6 +177,7 @@ impl Ui {
             zoom: 1.0,
             confirm_close: false,
             confirm_quit: None,
+            update: None,
             message: None,
             toggle_key: "ctrl+tab",
             selection: None,
@@ -741,6 +744,12 @@ impl Ui {
                     };
                     x += r.text(x, y, px, TEXT, &format!("{count} {word}")) + m.cw * 3.0;
                 }
+            }
+            // News about remora itself, at the right end: never a light, never loud.
+            if let Some(note) = &self.update {
+                let note = clip(note, 60);
+                let x = w - margin - note.chars().count() as f32 * m.cw;
+                r.text(x, y, px, DIM, &note);
             }
             for (number, (first, len, head)) in plan.heads.iter().enumerate() {
                 let tiles = &sessions[*first..first + len];
