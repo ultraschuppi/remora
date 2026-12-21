@@ -34,6 +34,8 @@ pub struct Hub {
     open_viewers: AtomicU32,
     /// True once a window shows this hub.
     has_window: AtomicBool,
+    /// A terminal was started in this run, even one that is gone again.
+    ran: AtomicBool,
     /// What the command line asked of the window; the window picks it up when woken.
     requests: Mutex<Vec<Request>>,
     /// The folder remora was started in: its repository's worktrees get tiles.
@@ -201,6 +203,7 @@ impl Hub {
             next_viewer: AtomicU32::new(1),
             open_viewers: AtomicU32::new(0),
             has_window: AtomicBool::new(false),
+            ran: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
@@ -301,7 +304,7 @@ impl Hub {
 
     /// Reads which worktrees are remora's own, and keeps the file for later changes. The
     /// worktrees remora made before it kept this list count too: those it noted as
-    /// coming from another.
+    /// coming from another. A folder that is gone is forgotten, as for parents.
     pub fn load_own(&self, file: PathBuf) {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let mut own: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
@@ -310,8 +313,10 @@ impl Hub {
                 own.push(child.clone());
             }
         }
+        own.retain(|dir| Path::new(dir).is_dir());
         *self.own.lock().unwrap() = own;
         *self.own_file.lock().unwrap() = Some(file);
+        self.save_own();
     }
 
     fn save_own(&self) {
@@ -638,8 +643,15 @@ impl Hub {
         s.set_kind(kind);
         s.refresh();
         self.sessions.lock().unwrap().push(s.clone());
+        self.ran.store(true, Ordering::Relaxed);
         self.regroup();
         Ok(s)
+    }
+
+    /// Whether a terminal was started in this run. It stays true when that terminal is
+    /// closed before anyone looked: `serve` ends then, not waits for ever.
+    pub fn ran(&self) -> bool {
+        self.ran.load(Ordering::Relaxed)
     }
 
     /// Starts Claude Code in a new session, with remora's hooks switched on for just that
@@ -1566,7 +1578,11 @@ mod tests {
         };
         assert!(hub.sync_worktrees_from(Some(&main.join("src"))));
         assert_eq!(dormant(&hub), ["shop", "shop-fix"]);
-        assert_eq!(hub.list()[1].place().as_deref(), Some("feat/fix-auth"));
+        // As a live tile says it; the board leaves out the folder its title names.
+        assert_eq!(
+            hub.list()[1].place().as_deref(),
+            Some("shop-fix @ feat/fix-auth")
+        );
         // Nothing changed on disk: nothing changes here.
         assert!(!hub.sync_worktrees_from(Some(&main)));
 
@@ -1733,6 +1749,46 @@ mod tests {
         let hub = Hub::new(Clock::fixed(), || {});
         hub.load_parents(file);
         assert!(hub.parents.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_terminal_closed_before_anyone_looked_still_ran() {
+        let hub = Hub::new(Clock::real(), || {});
+        assert!(!hub.ran(), "nothing started yet");
+        let shell = hub.spawn(&[], None).unwrap();
+        hub.close(&shell);
+        wait_for("the shell ended", || shell.exited());
+        hub.reap();
+        // `serve` sees an empty list now, and must still know a terminal ran.
+        assert!(hub.list().iter().all(|s| s.dormant));
+        assert!(hub.ran());
+    }
+
+    #[test]
+    fn own_worktrees_forget_folders_that_are_gone() {
+        let root = std::env::temp_dir()
+            .join("remora-test")
+            .join("hub-own-gone");
+        let _ = std::fs::remove_dir_all(&root);
+        let (kept, gone) = (root.join("shop-auth"), root.join("old"));
+        for dir in [&kept, &gone] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = root.join("own-worktrees.json");
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_own(file.clone());
+        hub.mark_own(&kept);
+        hub.mark_own(&gone);
+        assert_eq!(hub.own.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // A new remora on the same state folder forgets it, in the file too.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_own(file.clone());
+        assert_eq!(*hub.own.lock().unwrap(), [group_key(&kept)]);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(&group_key(&gone)), "{saved}");
+        assert!(saved.contains(&group_key(&kept)), "{saved}");
     }
 
     #[test]

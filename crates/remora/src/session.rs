@@ -40,7 +40,9 @@ pub struct Saved {
     /// True while a turn runs that has not finished: if remora stops now, the turn is
     /// cut off, and the agent comes back marked as interrupted.
     pub turn_open: bool,
-    /// The model the agent was started with (`--model`), so it comes back with it.
+    /// The model the agent was started with (`--model`), so it comes back with it. None:
+    /// started without one, on Claude Code's own choice, and it comes back the same way. A
+    /// model switched inside Claude Code (`/model`) is not seen.
     pub model: Option<String>,
 }
 
@@ -748,6 +750,7 @@ impl Session {
     }
 
     /// Where the agent works, in a few characters: the folder's name and its git branch.
+    /// The same for a tile without a terminal; the board leaves out what its title says.
     pub fn place(&self) -> Option<String> {
         let dir = self.dir()?.to_string_lossy().to_string();
         let s = self.shared.lock().unwrap();
@@ -755,10 +758,6 @@ impl Session {
             .trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()?;
-        // A dormant tile is named after its folder already.
-        if self.dormant {
-            return s.branch.clone();
-        }
         Some(match &s.branch {
             Some(branch) if branch != folder => format!("{folder} @ {branch}"),
             _ => folder.to_string(),
