@@ -406,7 +406,7 @@ impl Cmd {
 
 /// What `t` says on a tile whose pull request links to no review thread.
 pub const NO_THREAD: &str =
-    "no review thread: its pull request has no line that .remora/pr.json's thread_line names";
+    "no review thread: no pull request here, or no line in it that .remora/pr.json's thread_line names";
 
 /// What a command asks of whoever owns the sessions. Everything else a command does
 /// happens inside the view.

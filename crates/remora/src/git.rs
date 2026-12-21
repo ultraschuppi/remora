@@ -139,7 +139,7 @@ impl PrRules {
         if self.ready_label.is_some() {
             fields.push_str(",labels");
         }
-        // ponytail: all comments on every lookup; only when a repo asks for it.
+        // Every comment on every lookup: so only when a repository asks for it.
         if self.done_comment.is_some() {
             fields.push_str(",comments");
         }
