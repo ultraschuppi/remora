@@ -188,8 +188,10 @@ remora enforces these, with tests:
 - A hanging or crashing program does not slow the board down.
 - A program cannot reach a terminal, keys or a GitHub write through remora: the protocol has no
   call for it.
-- The program's text is shown on one line, with control characters removed, cut to 40
-  characters (titles, stage words, labels and names).
+- The program's text is shown on one line, with control characters removed. Stage words,
+  labels and names are cut to 40 characters at the end. Item titles may be up to 60
+  characters; a longer one is cut in the middle (`a.b.canCre…ConfigX`), since ids often
+  differ only at the end.
 - Only plain `https://` links with a host open, on a key of the user's, as in decision 50.
 - The example program in `examples/team_program.rs` answers every call with made-up data. It is
   the contract test. Recorded replies of real programs may join the tests, with made-up names.
