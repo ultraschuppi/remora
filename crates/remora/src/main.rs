@@ -60,7 +60,7 @@ remora shot --out FILE.png [--software] ...
 remora ctl COMMAND
     Ask the running remora (the one started last) to do something:
       list [--json]          the terminals: number, state, title, folder
-      new [--agent] [--cwd DIR] [-- COMMAND...]
+      new [--agent [--model MODEL] [--prompt TEXT]] [--cwd DIR] [-- COMMAND...]
                              a new terminal, in this folder unless --cwd says otherwise:
                              your shell, Claude Code with --agent, or COMMAND
       worktree NAME [--from DIR] [--prompt TEXT] [--model MODEL]
@@ -356,10 +356,13 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             let mut agent = false;
             let mut cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let mut command: Vec<String> = Vec::new();
+            let (mut prompt, mut model) = (None, None);
             let mut it = rest.iter();
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--agent" => agent = true,
+                    "--prompt" => prompt = Some(it.next().ok_or("--prompt needs a text")?.clone()),
+                    "--model" => model = Some(it.next().ok_or("--model needs a model")?.clone()),
                     // Relative to where the command was typed, not to where remora runs.
                     "--cwd" => cwd = cwd.join(it.next().ok_or("--cwd needs a folder")?),
                     "--" => {
@@ -369,7 +372,8 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                     other => return Err(format!("unknown option {other}")),
                 }
             }
-            json!({"cmd": "new", "agent": agent, "cwd": cwd, "command": command})
+            json!({"cmd": "new", "agent": agent, "cwd": cwd, "command": command,
+                   "prompt": prompt, "model": model})
         }
         "worktree" => {
             // Off the worktree the command is typed in: an agent there makes a child of its own.

@@ -110,7 +110,10 @@ impl Control {
         // Beside the selected terminal: in its worktree.
         let dir = self.selected().and_then(|s| s.group_dir());
         let started = if agent {
-            self.hub.spawn_agent(dir.as_deref())
+            let prompt = self.ui.submitted.take();
+            let model = self.ui.submitted_model.take();
+            self.hub
+                .spawn_agent_with(dir.as_deref(), None, prompt.as_deref(), model)
         } else {
             self.hub.spawn(&[], dir.as_deref())
         };
@@ -213,7 +216,12 @@ impl Control {
                 // One line stays in sight, to keep one's place.
                 list[i].scroll(pages * (rows as i32 - 1).max(1));
             }
-            Effect::StartAt(i, agent) => match self.hub.wake_dormant(list[i].id, agent) {
+            Effect::StartAt(i, agent) => match self.hub.wake_dormant_with(
+                list[i].id,
+                agent,
+                self.ui.submitted.take().as_deref(),
+                self.ui.submitted_model.take(),
+            ) {
                 Ok(session) => {
                     self.focus(session.id);
                 }
@@ -963,6 +971,75 @@ worktree spare spike/search
         );
         run(&mut ctl, "new-work");
         assert_eq!(model(&ctl), Some("sonnet"));
+    }
+
+    #[test]
+    fn a_asks_for_the_model_and_a_first_prompt_beside_a_terminal_and_on_a_bare_tile() {
+        let root = std::env::temp_dir()
+            .join("remora-test")
+            .join("ctl-agent-model");
+        let _ = std::fs::remove_dir_all(&root);
+        let (here, bare) = (root.join("shop"), root.join("spare"));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        // A stand-in for Claude Code that only shows how it was called.
+        let echo = crate::session::default_command();
+        hub.set_agent_program(Some(vec![echo[0].clone()]));
+        hub.spawn(&[], Some(&here)).unwrap();
+        hub.add_dormant(&bare, None);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        let started = |ctl: &Control| ctl.hub.list().iter().map(|s| s.id).max().unwrap();
+        let before = started(&ctl);
+        let command = |ctl: &Control| {
+            let id = started(ctl);
+            let list = ctl.hub.list();
+            list.iter().find(|s| s.id == id).unwrap().command.join(" ")
+        };
+
+        // Beside a terminal: the line first, nothing started yet.
+        run(&mut ctl, "agent");
+        let input = ctl.ui.input.as_ref().unwrap();
+        assert!(input.agent && input.at.is_none());
+        assert_eq!(started(&ctl), before);
+        run(&mut ctl, "down down type:fix+the+test open");
+        assert!(
+            started(&ctl) > before,
+            "Enter starts it: {:?}",
+            ctl.ui.message
+        );
+        let made = command(&ctl);
+        assert!(made.contains("--model sonnet"), "{made}");
+        assert!(made.ends_with("fix the test"), "{made}");
+
+        // On a worktree without a terminal: the last model is offered first; no prompt
+        // is fine.
+        assert_eq!(ctl.ui.mode, Mode::Focus, "it shows the new agent");
+        ctl.ui.mode = Mode::Overview;
+        ctl.ui.cursor = ctl.hub.list().iter().position(|s| s.dormant).unwrap();
+        ctl.sync();
+        run(&mut ctl, "agent");
+        let input = ctl.ui.input.as_ref().unwrap();
+        assert_eq!(input.model_name(), Some("sonnet"));
+        assert!(input.at.is_some());
+        run(&mut ctl, "open");
+        let made = command(&ctl);
+        assert!(made.ends_with("--model sonnet"), "{made}");
+        assert!(
+            ctl.hub.list().iter().all(|s| !s.dormant),
+            "the tile has its agent"
+        );
+
+        // Esc starts nothing.
+        let now = started(&ctl);
+        ctl.ui.mode = Mode::Overview;
+        run(&mut ctl, "agent cancel");
+        assert_eq!(started(&ctl), now);
+        for s in ctl.hub.list() {
+            s.kill();
+        }
+        ctl.hub.cleanup();
     }
 
     #[test]

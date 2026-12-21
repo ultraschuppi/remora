@@ -372,9 +372,11 @@ impl App {
             // A browser tab never ends remora; the question is only asked in the window.
             // Quitting is for the window or the command line.
             Effect::None | Effect::Quit => {}
-            Effect::Start(agent) => {
-                let kind = if agent { "agent" } else { "new" };
-                self.follow_new = self.send(&format!("{kind} {here}"));
+            Effect::Start(false) => self.follow_new = self.send(&format!("new {here}")),
+            Effect::Start(true) => {
+                let text = self.ui.submitted.take().unwrap_or_default();
+                let model = self.ui.submitted_model.take().unwrap_or("default");
+                self.follow_new = self.send(&format!("agent {here} {model} {text}"));
             }
             // This view keeps its own history, from the moment it connected.
             Effect::Scroll(i, pages) => self.scroll(ids[i], pages, true),
@@ -385,9 +387,13 @@ impl App {
                     write_clipboard(&text);
                 }
             }
-            Effect::StartAt(i, agent) => {
-                let kind = if agent { "agent" } else { "shell" };
-                self.follow_new = self.send(&format!("start {} {kind}", ids[i]));
+            Effect::StartAt(i, false) => {
+                self.follow_new = self.send(&format!("start {} shell", ids[i]));
+            }
+            Effect::StartAt(i, true) => {
+                let text = self.ui.submitted.take().unwrap_or_default();
+                let model = self.ui.submitted_model.take().unwrap_or("default");
+                self.follow_new = self.send(&format!("start {} agent {model} {text}", ids[i]));
             }
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
