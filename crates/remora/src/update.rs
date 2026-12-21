@@ -121,18 +121,49 @@ pub fn auto_blocker(source: &Path, built_branch: &str) -> Option<String> {
 /// Whether remora updates by itself, from `settings.json` in its state folder. Off when
 /// the file or the entry is missing.
 pub fn auto_update_on() -> bool {
+    setting_on("auto_update")
+}
+
+/// Whether the agents' costs show, from `settings.json` in its state folder. Off when the
+/// file or the entry is missing.
+pub fn costs_on() -> bool {
+    setting_on("costs")
+}
+
+fn setting_on(key: &str) -> bool {
     let Ok(dir) = crate::server::state_dir() else {
         return false;
     };
     let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
     serde_json::from_str::<serde_json::Value>(&text)
         .ok()
-        .and_then(|v| v.get("auto_update").and_then(|a| a.as_bool()))
+        .and_then(|v| v.get(key).and_then(|a| a.as_bool()))
         .unwrap_or(false)
 }
 
 /// Turns updating by itself on or off; a running remora sees it at its next look.
 pub fn set_auto_update(on: bool) -> Result<String, String> {
+    set_setting("auto_update", on)?;
+    Ok(match on {
+        true => "auto update on: new commits are pulled, built and run once no agent is \
+                 in a turn"
+            .into(),
+        false => "auto update off".into(),
+    })
+}
+
+/// Turns the agents' costs on or off; a running remora sees it within seconds.
+pub fn set_costs(on: bool) -> Result<String, String> {
+    set_setting("costs", on)?;
+    Ok(match on {
+        true => "costs on: each agent's tile shows an estimate of what its conversation \
+                 cost so far, at list prices (~$1.42)"
+            .into(),
+        false => "costs off".into(),
+    })
+}
+
+fn set_setting(key: &str, on: bool) -> Result<(), String> {
     let dir = crate::server::state_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("settings.json");
@@ -141,15 +172,9 @@ pub fn set_auto_update(on: bool) -> Result<String, String> {
         Ok(serde_json::Value::Object(map)) => map,
         _ => serde_json::Map::new(),
     };
-    settings.insert("auto_update".into(), serde_json::Value::Bool(on));
+    settings.insert(key.into(), serde_json::Value::Bool(on));
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    std::fs::write(&file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(match on {
-        true => "auto update on: new commits are pulled, built and run once no agent is \
-                 in a turn"
-            .into(),
-        false => "auto update off".into(),
-    })
+    std::fs::write(&file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The titles of the commits from `from` to `to`, newest first: what an update brings.

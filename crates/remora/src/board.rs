@@ -213,10 +213,11 @@ pub fn items<T: Tile>(tiles: &[T]) -> Vec<Item> {
     tiles.iter().map(item).collect()
 }
 
-/// "$1.42" for micro-dollars, "$123" from 100 dollars on.
+/// "~$1.42" for micro-dollars, "~$123" from 100 dollars on. Always with "~": it is an
+/// estimate at list prices, not the bill.
 pub fn usd(micro: u64) -> String {
     let usd = (micro as f64 / 10_000.0).round() / 100.0;
-    format!("${:.*}", if usd >= 100.0 { 0 } else { 2 }, usd)
+    format!("~${:.*}", if usd >= 100.0 { 0 } else { 2 }, usd)
 }
 
 pub trait Tile {

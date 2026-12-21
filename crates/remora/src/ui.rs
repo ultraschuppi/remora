@@ -226,11 +226,12 @@ fn label(session: &dyn Tile, state: State) -> String {
     }
 }
 
-/// The sum of the agents' costs: "$12.50", "$12.50+" when one could not be read (the
-/// sum is then a floor). None without an agent.
+/// The sum of the agents' costs: "~$12.50", "~$12.50+" when one could not be read (the
+/// sum is then a floor). None without an agent, and none when no cost could be read:
+/// "~$0.00+" would look like a sum.
 fn group_cost(costs: impl Iterator<Item = Option<Option<u64>>>) -> Option<String> {
     let costs: Vec<Option<u64>> = costs.flatten().collect();
-    if costs.is_empty() {
+    if costs.iter().all(Option::is_none) {
         return None;
     }
     let sum = usd(costs.iter().flatten().sum());
@@ -1827,9 +1828,10 @@ mod tests {
         let shell = None;
         assert_eq!(group_cost([shell].into_iter()), None);
         let known = [Some(Some(1_500_000)), Some(Some(250_000)), shell];
-        assert_eq!(group_cost(known.into_iter()).as_deref(), Some("$1.75"));
+        assert_eq!(group_cost(known.into_iter()).as_deref(), Some("~$1.75"));
         let unknown = [Some(Some(1_500_000)), Some(None)];
-        assert_eq!(group_cost(unknown.into_iter()).as_deref(), Some("$1.50+"));
+        assert_eq!(group_cost(unknown.into_iter()).as_deref(), Some("~$1.50+"));
+        assert_eq!(group_cost([Some(None)].into_iter()), None, "nothing known");
     }
 
     /// Tiles in board order: (worktree name, depth, terminals; 0 for none).

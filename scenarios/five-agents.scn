@@ -8,7 +8,6 @@
 session auth-fix
 @0 \e]0;auth-fix: token refresh race\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/auth-fix"}
-!0 cost 3.18
 %0 {"number":27,"state":"draft","checks":"pending"}
 @0 \e[2m~/src/shop-wt/auth-fix\e[0m\n\n\e[1m> fix the race in the token refresh\e[0m\n\n
 @+400 \e[32m●\e[0m Read src/auth/refresh.rs\n
@@ -30,7 +29,6 @@ session auth-fix
 session docs-update
 @0 \e]0;docs-update: API reference\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/docs-update"}
-!0 cost 0.42
 %0 {"number":24,"state":"open","checks":"passing","review":"approved"}
 @0 \e[2m~/src/shop-wt/docs-update\e[0m\n\n\e[1m> bring the API reference in line with v3\e[0m\n\n
 @+500 \e[32m●\e[0m Read docs/api/orders.md\n
@@ -47,7 +45,6 @@ session docs-update
 session flaky-test
 @0 \e]0;flaky-test: checkout spec\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/flaky-test"}
-!0 cost 12.75
 @0 \e[2m~/src/shop-wt/flaky-test\e[0m\n\n\e[1m> find out why the checkout spec fails one run in ten\e[0m\n\n
 @+500 \e[32m●\e[0m Run npm test -- checkout --repeat 20\n
 @+400x12 \r\e[33m  running\e[0m checkout.spec.ts
@@ -61,7 +58,6 @@ session flaky-test
 session billing-migration
 @0 \e]0;billing-migration: invoices table\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing-migration"}
-!0 cost 1.06
 @0 \e[2m~/src/shop-wt/billing-migration\e[0m\n\n\e[1m> split the invoices table as planned in docs/billing.md\e[0m\n\n
 @3000 \e[32m●\e[0m Read docs/billing.md\n
 @+500 \e[32m●\e[0m Read db/schema.sql\n

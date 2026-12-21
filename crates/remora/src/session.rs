@@ -663,7 +663,13 @@ impl Session {
         self.shared.lock().unwrap().cost = Some(cost);
     }
 
-    /// "$1.42" while an agent runs here and its cost is known.
+    /// No cost to show: costs are turned off.
+    pub fn clear_cost(&self) {
+        self.shared.lock().unwrap().cost = None;
+    }
+
+    /// While an agent runs here and costs are on: what it cost so far, `Some(None)` when
+    /// that could not be read.
     pub fn cost(&self) -> Option<Option<u64>> {
         let s = self.shared.lock().unwrap();
         s.agent.as_ref().filter(|_| !s.exited)?;

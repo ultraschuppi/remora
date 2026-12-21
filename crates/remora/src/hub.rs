@@ -1123,8 +1123,15 @@ impl Hub {
         }
     }
 
-    /// Reads what each agent's conversation cost so far from its transcript.
+    /// Reads what each agent's conversation cost so far from its transcript, when the
+    /// user turned costs on (`remora costs on`); off, no transcript is read and none shows.
     pub fn read_costs(&self) {
+        if !crate::update::costs_on() {
+            for s in self.list() {
+                s.clear_cost();
+            }
+            return;
+        }
         let Some(projects) = hooks::claude_dir().map(|d| d.join("projects")) else {
             return;
         };
