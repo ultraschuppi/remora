@@ -325,8 +325,102 @@ pub fn find_claude() -> Option<Vec<String>> {
     None
 }
 
+/// Claude Code's own folder: `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
+pub fn claude_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(PathBuf::from(home).join(".claude"))
+}
+
+/// Every running process as (process, parent).
+pub fn processes() -> Vec<(u32, u32)> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system
+        .processes()
+        .iter()
+        .filter_map(|(pid, p)| Some((pid.as_u32(), p.parent()?.as_u32())))
+        .collect()
+}
+
+/// The conversation of a Claude Code running as `top` or below it, from the file Claude
+/// Code keeps for each running session, `sessions/PID.json` in its folder. Only that
+/// file of a process below `top` is read, and only when it names the same process: no
+/// guess from folders or times. None when there is no such Claude Code.
+pub fn conversation_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Option<String> {
+    let mut level = vec![top];
+    // A few levels down: a shell, a shim, then Claude Code.
+    for _ in 0..6 {
+        for pid in &level {
+            let text = std::fs::read_to_string(sessions.join(format!("{pid}.json")));
+            let Ok(Value::Object(file)) = serde_json::from_str::<Value>(&text.unwrap_or_default())
+            else {
+                continue;
+            };
+            if file.get("pid").and_then(Value::as_u64) == Some(u64::from(*pid)) {
+                if let Some(id) = file.get("sessionId").and_then(Value::as_str) {
+                    return Some(id.to_string());
+                }
+            }
+        }
+        level = procs
+            .iter()
+            .filter(|(_, parent)| level.contains(parent))
+            .map(|(pid, _)| *pid)
+            .filter(|pid| *pid != top)
+            .collect();
+        if level.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_conversation_below_a_terminal_is_read_only_from_its_own_process() {
+        let dir = std::env::temp_dir()
+            .join("remora-test")
+            .join("claude-sessions");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |pid: u32, id: &str| {
+            let text = json!({"pid": pid, "sessionId": id, "cwd": "/x"}).to_string();
+            std::fs::write(dir.join(format!("{pid}.json")), text).unwrap();
+        };
+        // shell 100 -> shim 101 -> claude 102; another terminal 200 -> claude 201.
+        let procs = [(101, 100), (102, 101), (201, 200), (100, 1), (200, 1)];
+        file(102, "mine");
+        file(201, "theirs");
+        assert_eq!(
+            conversation_below(100, &procs, &dir).as_deref(),
+            Some("mine")
+        );
+        assert_eq!(
+            conversation_below(200, &procs, &dir).as_deref(),
+            Some("theirs")
+        );
+        // Quit: its file is gone, the shell is a shell again.
+        std::fs::remove_file(dir.join("102.json")).unwrap();
+        assert_eq!(conversation_below(100, &procs, &dir), None);
+        // A file that names another process (a reused number) is not taken.
+        std::fs::write(
+            dir.join("102.json"),
+            json!({"pid": 999, "sessionId": "stale"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(conversation_below(100, &procs, &dir), None);
+        // Nothing below, nothing found; no folder, nothing found.
+        assert_eq!(conversation_below(300, &procs, &dir), None);
+        assert_eq!(conversation_below(100, &procs, &dir.join("none")), None);
+    }
+
     use super::*;
 
     fn temp_file(name: &str, content: Option<&str>) -> PathBuf {

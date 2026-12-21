@@ -24,6 +24,7 @@ pollster = "1"
 png = "0.18"
 getrandom = "0.4"
 arboard = { version = "3", default-features = false }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31", features = ["webgl"] }

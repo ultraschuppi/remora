@@ -759,6 +759,7 @@ impl Hub {
         std::thread::spawn(move || {
             let mut written = std::fs::read_to_string(&file).unwrap_or_default();
             let mut seen = (String::new(), 0u32);
+            let mut tick = 0u32;
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 let Some(hub) = hub.upgrade() else {
@@ -766,6 +767,10 @@ impl Hub {
                 };
                 if hub.frozen.load(Ordering::Relaxed) {
                     return;
+                }
+                tick += 1;
+                if tick.is_multiple_of(5) {
+                    hub.find_agents();
                 }
                 let now = hub.saved();
                 seen = if now == seen.0 {
@@ -882,9 +887,31 @@ impl Hub {
         *self.restart.lock().unwrap() == Some(true)
     }
 
+    /// Looks below each terminal for a Claude Code started by hand, so a restart brings
+    /// its conversation back even where no hooks report (`hooks::conversation_below`).
+    pub fn find_agents(&self) {
+        if let Some(dir) = hooks::claude_dir() {
+            self.find_agents_in(&dir.join("sessions"));
+        }
+    }
+
+    fn find_agents_in(&self, sessions: &Path) {
+        let list = self.list();
+        if !sessions.is_dir() || list.iter().all(|s| s.pid().is_none()) {
+            return;
+        }
+        let procs = hooks::processes();
+        for s in list {
+            if let Some(pid) = s.pid() {
+                s.set_found_agent(hooks::conversation_below(pid, &procs, sessions));
+            }
+        }
+    }
+
     /// Stops writing the saved list as terminals end, and writes it down as it is now:
     /// for a restart, which must find every terminal that runs at this moment.
     pub fn freeze_and_save(&self) {
+        self.find_agents();
         self.freeze();
         if let Some(file) = self.save_file.lock().unwrap().clone() {
             let temp = file.with_extension("json.new");
@@ -1518,6 +1545,39 @@ mod tests {
         let order: Vec<String> = hub.list().iter().map(|s| s.group().key).collect();
         assert_eq!(order, [key(0), key(1), key(2)]);
         assert!(hub.choose_parent("/nowhere", Parent::None).is_err());
+    }
+
+    #[test]
+    fn a_claude_without_hooks_is_found_below_its_terminal_and_lost_when_quit() {
+        let sessions = std::env::temp_dir()
+            .join("remora-test")
+            .join("hub-found-agents");
+        let _ = std::fs::remove_dir_all(&sessions);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        let shell = hub.spawn(&[], Some(&std::env::temp_dir())).unwrap();
+        let pid = shell.pid().expect("a terminal has a process");
+        hub.find_agents_in(&sessions);
+        assert!(!shell.saved().unwrap().agent);
+        // Claude Code keeps a file for its running session: here, as if it ran as the
+        // terminal's own process.
+        let file = sessions.join(format!("{pid}.json"));
+        std::fs::write(
+            &file,
+            json!({"pid": pid, "sessionId": "by-hand"}).to_string(),
+        )
+        .unwrap();
+        hub.find_agents_in(&sessions);
+        let saved = shell.saved().unwrap();
+        assert!(saved.agent, "{saved:?}");
+        assert_eq!(saved.resume.as_deref(), Some("by-hand"));
+        // Quit: Claude Code removes the file.
+        std::fs::remove_file(&file).unwrap();
+        hub.find_agents_in(&sessions);
+        let saved = shell.saved().unwrap();
+        assert!(!saved.agent && saved.resume.is_none(), "{saved:?}");
+        shell.kill();
+        hub.cleanup();
     }
 
     #[test]
