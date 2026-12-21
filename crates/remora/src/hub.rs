@@ -614,13 +614,24 @@ impl Hub {
     /// Starts a terminal in the worktree of a dormant tile (Claude Code when `agent`)
     /// and puts it in the tile's place.
     pub fn wake_dormant(&self, id: u32, agent: bool) -> Result<Arc<Session>, String> {
+        self.wake_dormant_with(id, agent, None, None)
+    }
+
+    /// The same, for an agent with a first prompt and a model (None: Claude Code's own).
+    pub fn wake_dormant_with(
+        &self,
+        id: u32,
+        agent: bool,
+        prompt: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Arc<Session>, String> {
         let tile = self
             .get(id)
             .filter(|s| s.dormant)
             .ok_or("not a dormant tile")?;
         let dir = tile.start_dir.clone();
         let session = if agent {
-            self.spawn_agent(dir.as_deref())?
+            self.spawn_agent_with(dir.as_deref(), None, prompt, model)?
         } else {
             self.spawn(&[], dir.as_deref())?
         };

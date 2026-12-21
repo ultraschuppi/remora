@@ -390,7 +390,14 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                 let failed = match (word, id) {
                     // Beside the terminal named, in its worktree.
                     ("new", _) => hub.spawn(&[], beside(hub, id).as_deref()).err(),
-                    ("agent", _) => hub.spawn_agent(beside(hub, id).as_deref()).err(),
+                    // `agent ID [MODEL [PROMPT...]]`, MODEL `default` for Claude's own.
+                    ("agent", _) => {
+                        let rest = text.splitn(3, ' ').nth(2).unwrap_or("");
+                        let (model, prompt) = model_and_prompt(rest);
+                        let dir = beside(hub, id);
+                        hub.spawn_agent_with(dir.as_deref(), None, prompt, model)
+                            .err()
+                    }
                     ("work", Some(id)) => {
                         // `work ID MODEL NAME PROMPT...`: a new worktree with its first
                         // prompt, for an agent on this model (`default`: Claude's own).
@@ -403,7 +410,13 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                         let from = beside(hub, Some(id));
                         hub.new_worktree(from.as_deref(), name, prompt, model).err()
                     }
-                    ("start", Some(id)) => hub.wake_dormant(id, kind == "agent").err(),
+                    // `start ID shell` or `start ID agent [MODEL [PROMPT...]]`.
+                    ("start", Some(id)) => {
+                        let rest = text.splitn(4, ' ').nth(3).unwrap_or("");
+                        let (model, prompt) = model_and_prompt(rest);
+                        hub.wake_dormant_with(id, kind == "agent", prompt, model)
+                            .err()
+                    }
                     // `parent ID automatic|none|group KEY`: what that worktree stands under.
                     ("parent", Some(id)) => {
                         let rest = text.splitn(3, ' ').nth(2).unwrap_or("");
@@ -518,8 +531,14 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 })
                 .unwrap_or_default();
             let agent = body.get("agent").and_then(Value::as_bool).unwrap_or(false);
+            let text = |key: &str| body.get(key).and_then(Value::as_str);
+            let prompt = text("prompt").filter(|p| !p.trim().is_empty());
+            let model = text("model").filter(|m| !m.is_empty());
+            if !agent && (prompt.is_some() || model.is_some()) {
+                return Err("--prompt and --model are for --agent".into());
+            }
             let session = match (agent, command.is_empty()) {
-                (true, true) => hub.spawn_agent(cwd.as_deref())?,
+                (true, true) => hub.spawn_agent_with(cwd.as_deref(), None, prompt, model)?,
                 (true, false) => return Err("give --agent or a command, not both".into()),
                 (false, _) => hub.spawn(&command, cwd.as_deref())?,
             };
@@ -763,8 +782,29 @@ pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> 
     }
 }
 
+/// `MODEL PROMPT...` from the browser: a model remora offers (`default` or anything else:
+/// Claude Code's own) and the first prompt, if any.
+fn model_and_prompt(rest: &str) -> (Option<&'static str>, Option<&str>) {
+    let (model, prompt) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+    let model = crate::board::MODELS.iter().copied().find(|m| *m == model);
+    (model, Some(prompt.trim()).filter(|p| !p.is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_browser_names_a_model_remora_offers_and_a_first_prompt() {
+        use super::model_and_prompt;
+        assert_eq!(
+            model_and_prompt("haiku fix it"),
+            (Some("haiku"), Some("fix it"))
+        );
+        assert_eq!(model_and_prompt("default"), (None, None));
+        assert_eq!(model_and_prompt("default  "), (None, None));
+        assert_eq!(model_and_prompt(""), (None, None));
+        assert_eq!(model_and_prompt("gpt hi"), (None, Some("hi")));
+    }
+
     use super::*;
 
     #[test]

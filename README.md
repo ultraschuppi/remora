@@ -115,8 +115,11 @@ stand together by folder.
   text as its first prompt. Without a prompt it starts a shell. `Tab` in that line picks
   the model the agent starts with (`default`, `opus`, `sonnet`, `haiku`; `default` is
   Claude Code's own choice); remora offers the last one picked first, and an agent that
-  comes back after a restart keeps its model. `remora ctl worktree NAME --model sonnet`
-  does the same from the command line. It stands under the
+  comes back after a restart keeps its model. `a` (an agent beside the selected
+  terminal, or in a worktree without one) opens the same line: `Tab` picks the model,
+  anything typed is its first prompt, `Enter` starts it. `remora ctl worktree NAME
+  --model sonnet` and `remora ctl new --agent --model sonnet --prompt TEXT` do the same
+  from the command line. It stands under the
   worktree it was made off. `p` on a worktree picks what it stands under by hand:
   **Automatic** (remora's own rules), **No parent**, or another worktree, never one
   that stands under it. The choice beats every rule and is kept across restarts.

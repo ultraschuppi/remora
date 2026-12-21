@@ -97,10 +97,14 @@ pub struct Input {
     pub find: bool,
     /// True to pick what the selected worktree stands under (then `find` is false).
     pub parent: bool,
+    /// True to start an agent: the text is its first prompt, if any. `at` names the
+    /// tile without a terminal it starts in; None for beside the selected terminal.
+    pub agent: bool,
+    pub at: Option<usize>,
     pub text: String,
     /// Which of the matches Enter goes to.
     pub pick: usize,
-    /// For a new worktree: the model its agent starts with, 0 for Claude Code's own
+    /// For a new worktree or agent: the model it starts with, 0 for Claude Code's own
     /// default, else 1 + an index into `MODELS`.
     pub model: usize,
 }
@@ -485,6 +489,7 @@ impl Ui {
                 let name = list.get(self.cursor).map_or("", |i| i.group.name.as_str());
                 format!("{} stands under  ", clip(name, 24))
             }
+            _ if input.agent => "agent  ".to_string(),
             _ => "new worktree  ".to_string(),
         };
         let mut x = bx + pad;
@@ -493,6 +498,7 @@ impl Ui {
             let hint = match (input.find, input.parent) {
                 (true, _) => "a few letters of a name, branch or title",
                 (_, true) => "a few letters to narrow, arrows, enter",
+                _ if input.agent => "what it should do first, or nothing",
                 _ => "its name, then what the agent should do first",
             };
             r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
@@ -541,10 +547,13 @@ impl Ui {
         if !input.find {
             let from = list.get(self.cursor).map(|i| i.group.name.clone());
             let model = input.model_name().unwrap_or("default");
-            let text = format!(
-                "off {}    tab  model: {model}    enter  make it    no prompt: a shell",
-                from.unwrap_or_else(|| "here".into())
-            );
+            let place = from.unwrap_or_else(|| "here".into());
+            let text = match input.agent {
+                true => format!("in {place}    tab  model: {model}    enter  start it"),
+                false => format!(
+                    "off {place}    tab  model: {model}    enter  make it    no prompt: a shell"
+                ),
+            };
             r.text(
                 bx + pad,
                 y,
@@ -986,6 +995,18 @@ impl Ui {
                     None => self.message = Some("nothing found".into()),
                 }
             }
+            Cmd::Open if input.agent => {
+                let text = input.text.trim().to_string();
+                let (model, chosen, at) = (input.model_name(), input.model, input.at);
+                self.input = None;
+                self.submitted = Some(text).filter(|t| !t.is_empty());
+                self.submitted_model = model;
+                self.last_model = chosen;
+                return match at {
+                    Some(i) => Effect::StartAt(i, true),
+                    None => Effect::Start(true),
+                };
+            }
             Cmd::Open => {
                 let text = input.text.trim().to_string();
                 let (model, chosen) = (input.model_name(), input.model);
@@ -1062,6 +1083,8 @@ impl Ui {
                 self.input = Some(Input {
                     find: true,
                     parent: false,
+                    agent: false,
+                    at: None,
                     text: String::new(),
                     pick: 0,
                     model: 0,
@@ -1074,6 +1097,8 @@ impl Ui {
                         self.input = Some(Input {
                             find: false,
                             parent: true,
+                            agent: false,
+                            at: None,
                             text: String::new(),
                             pick: 0,
                             model: 0,
@@ -1087,6 +1112,8 @@ impl Ui {
                 self.input = Some(Input {
                     find: false,
                     parent: false,
+                    agent: false,
+                    at: None,
                     text: String::new(),
                     pick: 0,
                     model: self.last_model,
@@ -1152,9 +1179,20 @@ impl Ui {
         let bare = n > 0 && states[self.cursor] == State::Dormant;
         match cmd {
             Cmd::New if bare => return Effect::StartAt(self.cursor, false),
-            Cmd::Agent if bare => return Effect::StartAt(self.cursor, true),
+            // An agent: first its model (and, if wanted, its first prompt).
+            Cmd::Agent => {
+                self.input = Some(Input {
+                    find: false,
+                    parent: false,
+                    agent: true,
+                    at: bare.then_some(self.cursor),
+                    text: String::new(),
+                    pick: 0,
+                    model: self.last_model,
+                });
+                return Effect::None;
+            }
             Cmd::New => return Effect::Start(false),
-            Cmd::Agent => return Effect::Start(true),
             _ if n == 0 => return Effect::None,
             _ => {}
         }
