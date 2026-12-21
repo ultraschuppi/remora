@@ -51,6 +51,44 @@ pub struct Hub {
     agent_program: Mutex<Option<Option<Vec<String>>>>,
     /// A restart the user asked for: `Some(true)` waits until no agent is in a turn.
     restart: Mutex<Option<bool>>,
+    /// What is known about a newer remora in its source checkout.
+    update: Mutex<Update>,
+    /// The checkout an update pulls and builds. Only a real run sets it (`watch_updates`):
+    /// a scenario or a test must never touch the checkout it was built from.
+    update_source: Mutex<Option<PathBuf>>,
+}
+
+/// Where updating this remora from its source checkout stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Update {
+    /// Nothing known: up to date, not looked yet, or not built from a checkout.
+    #[default]
+    None,
+    /// The branch upstream has this many commits this remora was not built from.
+    Behind(usize),
+    /// An update runs; what it does now.
+    Running(String),
+    /// Pulled and built: a restart runs this commit (short id).
+    Ready(String),
+    /// The update stopped; why.
+    Failed(String),
+}
+
+impl Update {
+    /// The few words the overview's header shows, if any.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Update::None | Update::Behind(0) => None,
+            Update::Behind(1) => Some("update: 1 new commit".into()),
+            Update::Behind(n) => Some(format!("update: {n} new commits")),
+            Update::Running(doing) => Some(format!("updating: {doing}")),
+            Update::Ready(commit) => Some(format!("restart to use {commit}")),
+            Update::Failed(why) => Some(format!(
+                "update failed: {}",
+                why.lines().next().unwrap_or("")
+            )),
+        }
+    }
 }
 
 impl Hub {
@@ -127,6 +165,8 @@ impl Hub {
             parents_file: Mutex::new(None),
             agent_program: Mutex::new(None),
             restart: Mutex::new(None),
+            update: Mutex::new(Update::None),
+            update_source: Mutex::new(None),
         })
     }
 
@@ -572,6 +612,76 @@ impl Hub {
     /// The agents in the middle of a turn: what quitting now would cut off.
     pub fn in_turn(&self) -> Vec<Arc<Session>> {
         self.list().into_iter().filter(|s| s.in_turn()).collect()
+    }
+
+    pub fn update(&self) -> Update {
+        self.update.lock().unwrap().clone()
+    }
+
+    pub fn set_update(&self, update: Update) {
+        *self.update.lock().unwrap() = update;
+        self.wake();
+    }
+
+    /// Looks for new commits upstream of the checkout this remora was built from: now,
+    /// and then once an hour. Each look is one `git fetch`.
+    pub fn watch_updates(self: &Arc<Hub>) {
+        let build = crate::update::Build::this();
+        let Some(source) = build.source.clone() else {
+            return;
+        };
+        self.set_update_source(&source);
+        let hub = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            let found = crate::update::behind(&source, &build.commit);
+            let Some(hub) = hub.upgrade() else {
+                return;
+            };
+            // An update that runs, is ready or failed says more than a count.
+            if matches!(hub.update(), Update::None | Update::Behind(_)) {
+                hub.set_update(found.map(Update::Behind).unwrap_or(Update::None));
+            }
+            drop(hub);
+            std::thread::sleep(Duration::from_secs(3600));
+        });
+    }
+
+    /// Names the checkout an update pulls and builds.
+    pub fn set_update_source(&self, source: &Path) {
+        *self.update_source.lock().unwrap() = Some(source.to_path_buf());
+    }
+
+    /// Pulls and builds this remora's checkout in the background; the header follows
+    /// along. Returns at once. Refuses while one runs, or without a checkout.
+    pub fn start_update(self: &Arc<Hub>) -> Result<(), String> {
+        let Some(source) = self.update_source.lock().unwrap().clone() else {
+            return Err("this remora was not built from a git checkout".into());
+        };
+        {
+            let mut update = self.update.lock().unwrap();
+            if matches!(*update, Update::Running(_)) {
+                return Err("an update is running already".into());
+            }
+            *update = Update::Running("starting".into());
+        }
+        self.wake();
+        let hub = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let say = |doing: &str| {
+                if let Some(hub) = hub.upgrade() {
+                    hub.set_update(Update::Running(doing.to_string()));
+                }
+            };
+            let mut say = say;
+            let result = crate::update::update(&source, &crate::update::cargo_build, &mut say);
+            if let Some(hub) = hub.upgrade() {
+                hub.set_update(match result {
+                    Ok(commit) => Update::Ready(commit[..commit.len().min(7)].to_string()),
+                    Err(why) => Update::Failed(why),
+                });
+            }
+        });
+        Ok(())
     }
 
     /// Asks remora to restart: at once, or once no agent is in a turn.
@@ -1084,6 +1194,55 @@ mod tests {
         busy.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
         hub.request_restart(false);
         assert!(hub.restart_due());
+    }
+
+    #[test]
+    fn an_update_runs_in_the_background_and_says_how_it_ended() {
+        // A checkout with changes not committed: the update stops before pulling.
+        let (main, _) = git::tests::repo("hub-update");
+        let source = main.parent().unwrap().join("checkout");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&source)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        std::fs::create_dir_all(&source).unwrap();
+        git(&["init", "--quiet"]);
+        std::fs::write(source.join("a.txt"), "one").unwrap();
+        git(&["add", "a.txt"]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "one",
+        ]);
+        std::fs::write(source.join("a.txt"), "changed").unwrap();
+
+        let hub = Hub::new(Clock::real(), || {});
+        assert!(hub.start_update().is_err());
+        hub.set_update_source(&source);
+        hub.start_update().unwrap();
+        wait_for("the update ended", || {
+            matches!(hub.update(), Update::Failed(_))
+        });
+        let note = hub.update().note().unwrap();
+        assert!(note.starts_with("update failed: "), "{note}");
+        assert!(note.contains("not committed"), "{note}");
+        assert_eq!(
+            std::fs::read_to_string(source.join("a.txt")).unwrap(),
+            "changed"
+        );
     }
 
     #[test]

@@ -151,6 +151,10 @@ pub struct Ui {
     pub confirm_close: bool,
     /// The question while the overview asks whether to quit with agents in a turn.
     pub confirm_quit: Option<String>,
+    /// True when that question is about restarting rather than quitting.
+    pub confirm_restart: bool,
+    /// What the header says about a newer remora: "update: 3 new commits".
+    pub update: Option<String>,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
@@ -175,6 +179,8 @@ impl Ui {
             zoom: 1.0,
             confirm_close: false,
             confirm_quit: None,
+            confirm_restart: false,
+            update: None,
             message: None,
             toggle_key: "ctrl+tab",
             selection: None,
@@ -742,6 +748,12 @@ impl Ui {
                     x += r.text(x, y, px, TEXT, &format!("{count} {word}")) + m.cw * 3.0;
                 }
             }
+            // News about remora itself, at the right end: never a light, never loud.
+            if let Some(note) = &self.update {
+                let note = clip(note, 60);
+                let x = w - margin - note.chars().count() as f32 * m.cw;
+                r.text(x, y, px, DIM, &note);
+            }
             for (number, (first, len, head)) in plan.heads.iter().enumerate() {
                 let tiles = &sessions[*first..first + len];
                 let selected = (*first..first + len).contains(&self.cursor);
@@ -756,7 +768,12 @@ impl Ui {
             }
             // Footer: the keys, or the question in progress.
             let hint = if let Some(question) = &self.confirm_quit {
-                format!("{question}    y  quit    any other key  no")
+                let yes = if self.confirm_restart {
+                    "restart"
+                } else {
+                    "quit"
+                };
+                format!("{question}    y  {yes}    any other key  no")
             } else if self.confirm_close {
                 format!(
                     "close \"{}\"?    y  yes    any other key  no",
@@ -768,8 +785,14 @@ impl Ui {
                 // A worktree nobody is in: what can be started there.
                 "enter shell here   a agent here   w new worktree off it   x hide   / find   tab next waiting".to_string()
             } else {
+                // While there is news about remora itself, its key comes first.
+                let update = match &self.update {
+                    Some(note) if note.starts_with("restart") => "u restart   ",
+                    Some(note) if note.starts_with("update") => "u update   ",
+                    _ => "",
+                };
                 format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
+                    "{update}enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
                     self.toggle_key
                 )
             };
@@ -886,7 +909,9 @@ impl Ui {
         }
         // The question whether to quit takes the next key, whatever it is.
         if self.confirm_quit.take().is_some() {
+            let restart = std::mem::take(&mut self.confirm_restart);
             return match cmd {
+                Cmd::Yes if restart => Effect::Restart,
                 Cmd::Yes => Effect::Quit,
                 _ => Effect::None,
             };

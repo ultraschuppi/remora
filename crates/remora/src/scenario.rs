@@ -18,6 +18,8 @@
 //! !+0 interrupted           the session was restored with its last turn cut off
 //! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
 //!                           request as above)
+//! update behind 3           what remora knows about a newer remora of itself: `behind N`
+//!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`
 //! ```
 //!
 //! Times work the same for all three kinds of line. Escapes in output text: `\e` (ESC),
@@ -57,6 +59,8 @@ pub struct Scenario {
     pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
     /// Worktrees that came from another: child, parent.
     pub nested: Vec<(String, String)>,
+    /// Where updating remora itself stands, when the scenario says.
+    pub update: Option<crate::hub::Update>,
 }
 
 fn unescape(text: &str) -> Result<Vec<u8>, String> {
@@ -106,6 +110,7 @@ impl Scenario {
         let mut scripts: Vec<Script> = Vec::new();
         let mut worktrees = Vec::new();
         let mut nested = Vec::new();
+        let mut update = None;
         for (n, line) in text.lines().enumerate() {
             let err = |what: String| format!("line {}: {what}", n + 1);
             if line.trim().is_empty() || line.starts_with('#') {
@@ -146,6 +151,22 @@ impl Scenario {
                     }
                     _ => return Err(err("expected `under CHILD PARENT`".into())),
                 }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("update ") {
+                use crate::hub::Update;
+                let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                update = Some(match kind {
+                    "behind" => Update::Behind(
+                        text.trim()
+                            .parse()
+                            .map_err(|_| err("expected `update behind N`".into()))?,
+                    ),
+                    "running" => Update::Running(text.into()),
+                    "ready" => Update::Ready(text.into()),
+                    "failed" => Update::Failed(text.into()),
+                    _ => return Err(err("expected `update behind|running|ready|failed`".into())),
+                });
                 continue;
             }
             if let Some(rest) = line.strip_prefix("worktree ") {
@@ -203,6 +224,7 @@ impl Scenario {
             scripts,
             worktrees,
             nested,
+            update,
         })
     }
 
@@ -230,6 +252,9 @@ impl Scenario {
         for (name, branch, pr) in &self.worktrees {
             let dir = std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
             hub.add_dormant(&dir, branch.as_deref()).set_pr(pr.clone());
+        }
+        if let Some(update) = &self.update {
+            hub.set_update(update.clone());
         }
         all.sort_by_key(|e| e.0);
         all

@@ -189,7 +189,7 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn handle(mut stream: TcpStream, web: &Web, hub: &Hub) -> std::io::Result<()> {
+fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<()> {
     let Some(req) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request");
     };
@@ -441,7 +441,7 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
 }
 
 /// Carries out one request of `remora ctl`. Nothing here types into a terminal.
-fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
+fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
     let id = || {
         body.get("id")
             .and_then(Value::as_u64)
@@ -467,7 +467,7 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
                     v
                 })
                 .collect();
-            Ok(json!({ "sessions": sessions }))
+            Ok(json!({ "sessions": sessions, "update": hub.update().note() }))
         }
         "new" => {
             let cwd = body.get("cwd").and_then(Value::as_str).map(PathBuf::from);
@@ -514,6 +514,10 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
         "restart" => {
             let flag = |key: &str| body.get(key).and_then(Value::as_bool).unwrap_or(false);
             restart(hub, flag("when_idle"), flag("yes"))
+        }
+        "update" => {
+            hub.start_update()?;
+            Ok(json!({ "said": "updating; the header says when it is ready" }))
         }
         "overview" => ask(Ask::Overview),
         "next" => ask(Ask::Next),

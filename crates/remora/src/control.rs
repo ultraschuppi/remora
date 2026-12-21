@@ -78,6 +78,7 @@ impl Control {
     /// What the window should be called now, and whether one more terminal waits for the
     /// user than at the last call: the moment to ask for attention.
     pub fn attention(&mut self) -> (String, bool) {
+        self.refresh();
         let states: Vec<State> = self.hub.list().iter().map(|s| s.state()).collect();
         let waiting = states.iter().filter(|s| **s == State::NeedsYou).count();
         let more = waiting > self.waiting;
@@ -152,11 +153,46 @@ impl Control {
         self.ui.confirm_quit = Some(quit_question(&busy));
     }
 
+    /// `u` in the overview: start the update when there is one, restart into it once it
+    /// is built (asking first when agents are mid-turn), else say why nothing happens.
+    fn update_or_restart(&mut self) {
+        use crate::hub::Update;
+        match self.hub.update() {
+            Update::Ready(_) => {
+                let busy = self.hub.in_turn();
+                if busy.is_empty() {
+                    self.hub.request_restart(false);
+                } else {
+                    self.set_mode(Mode::Overview);
+                    let question = busy_text(&busy, "Restarting");
+                    self.ui.confirm_quit = Some(format!("restart? {question}"));
+                    self.ui.confirm_restart = true;
+                }
+            }
+            Update::Running(doing) => self.ui.message = Some(format!("updating: {doing}")),
+            _ => {
+                if let Err(e) = self.hub.start_update() {
+                    self.ui.message = Some(e);
+                }
+            }
+        }
+        self.refresh();
+    }
+
+    /// Takes over what the hub knows about a newer remora, for the header.
+    pub fn refresh(&mut self) {
+        self.ui.update = self.hub.update().note();
+    }
+
     /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
         // Asked again while the question is up: the user means it.
         if cmd == Cmd::Quit && self.ui.confirm_quit.is_none() {
             return self.ask_quit();
+        }
+        let free = self.ui.input.is_none() && self.ui.confirm_quit.is_none();
+        if cmd == Cmd::Update && self.ui.mode == Mode::Overview && free {
+            return self.update_or_restart();
         }
         self.follow();
         let list = self.hub.list();
@@ -181,6 +217,7 @@ impl Control {
             }
             Effect::None => {}
             Effect::Quit => self.quit = true,
+            Effect::Restart => self.hub.request_restart(false),
             Effect::Start(agent) => self.new_session(agent),
             Effect::Copy(i, span) => {
                 let text = list[i].with_screen(|s| crate::board::copy_text(s, span));
@@ -299,6 +336,54 @@ mod tests {
         hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
         run(&mut ctl, "quit");
         assert!(ctl.quit && ctl.ui.confirm_quit.is_none());
+    }
+
+    #[test]
+    fn u_updates_and_then_restarts_asking_first_when_agents_are_mid_turn() {
+        use crate::hub::Update;
+        let text = "session busy\n@0 \\e]0;migrate\\x07\n\
+                    ^0 {\"hook_event_name\":\"UserPromptSubmit\"}\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        player.advance(&hub, 100);
+        let mut ctl = Control::new(hub.clone(), Mode::Overview);
+        ctl.sync();
+
+        // News in the header, and its key first in the footer.
+        hub.set_update(Update::Behind(3));
+        ctl.refresh();
+        assert_eq!(ctl.ui.update.as_deref(), Some("update: 3 new commits"));
+        // Not a real run: no checkout to update, and it says so.
+        run(&mut ctl, "update");
+        assert_eq!(
+            ctl.ui.message.as_deref(),
+            Some("this remora was not built from a git checkout")
+        );
+        assert_eq!(hub.update(), Update::Behind(3));
+
+        // Built: `u` restarts, asking first since an agent is mid-turn.
+        hub.set_update(Update::Ready("1a2b3c4".into()));
+        ctl.refresh();
+        assert_eq!(ctl.ui.update.as_deref(), Some("restart to use 1a2b3c4"));
+        run(&mut ctl, "update");
+        assert_eq!(
+            ctl.ui.confirm_quit.as_deref(),
+            Some("restart? 1 agent is mid-turn: migrate. Restarting cuts its turn off.")
+        );
+        run(&mut ctl, "other");
+        assert!(!hub.restart_due() && !ctl.quit);
+        run(&mut ctl, "update yes");
+        assert!(hub.restart_due());
+        // Restarting is not quitting: the window closes for the restart, not for good.
+        assert!(!ctl.quit);
+
+        // Nobody mid-turn: at once.
+        let calm = Hub::new(Clock::fixed(), || {});
+        calm.add_scripted("calm", 20, 5);
+        calm.set_update(Update::Ready("1a2b3c4".into()));
+        let mut ctl = Control::new(calm.clone(), Mode::Overview);
+        run(&mut ctl, "update");
+        assert!(calm.restart_due() && ctl.ui.confirm_quit.is_none());
     }
 
     #[test]

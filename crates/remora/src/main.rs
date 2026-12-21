@@ -67,13 +67,17 @@ remora ctl COMMAND
       overview               zoom the window out
       next                   zoom the window into the next terminal that waits for you
       link [N]               the browser link to the overview, or to terminal N
+      update                 pull remora's own source checkout and build it again; the
+                             header says when it is ready to restart into
       restart [--when-idle | --yes]
                              start remora again and bring its terminals back. Refuses
                              while agents are mid-turn, naming them; --when-idle waits
                              until none is, --yes cuts their turns off
     Nothing here types into a terminal.
 
-remora --version             which remora this is
+remora --version             which remora this is: version, branch and commit
+remora update                pull and build remora's source checkout (through the
+                             running remora when there is one)
 
 remora hooks show | install | uninstall [--settings FILE]
     Agents started with `a` report to remora by themselves. To get the same for
@@ -200,6 +204,8 @@ fn shot(a: Args) -> Result<(), String> {
                 }
             }
         }
+        // As the window does on every change: what the hub knows about a newer remora.
+        ctl.refresh();
         let list = ctl.hub.list();
         let ui = &mut ctl.ui;
         shot::render_png(
@@ -265,6 +271,10 @@ fn run(a: Args) -> Result<(), String> {
                         hub.persist(file);
                     }
                     hub.watch_places();
+                    hub.watch_updates();
+                    if let Some(news) = remora_ui::update::news_since_last_run() {
+                        println!("{news}");
+                    }
                     if let Err(e) = web.register() {
                         eprintln!("remora: remora ctl will not find this one: {e}");
                     }
@@ -358,7 +368,7 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             json!({"cmd": "worktree", "name": name, "from": from, "prompt": prompt})
         }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
-        "overview" | "next" => json!({"cmd": word}),
+        "overview" | "next" | "update" => json!({"cmd": word}),
         "restart" => {
             let mut body = json!({"cmd": "restart", "when_idle": false, "yes": false});
             for arg in rest {
@@ -372,18 +382,19 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
         }
         "link" if rest.is_empty() => json!({"cmd": "link"}),
         "link" => json!({"cmd": "link", "id": id()?}),
-        _ => {
-            return Err(
-                "ctl needs list, new, worktree, close, focus, overview, next, link or restart"
-                    .into(),
-            )
-        }
+        _ => return Err(
+            "ctl needs list, new, worktree, close, focus, overview, next, link, update or restart"
+                .into(),
+        ),
     };
     let (port, key) = server::registered()?;
     let answer = server::ctl_request(port, &key, &body)?;
     if json_out {
         println!("{answer}");
     } else if let Some(sessions) = answer["sessions"].as_array() {
+        if let Some(note) = answer["update"].as_str() {
+            println!("remora: {note}");
+        }
         for s in sessions {
             let text = |key: &str| s[key].as_str().unwrap_or("");
             let mut state = text("state").to_string();
@@ -407,6 +418,30 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             None => println!("{link}"),
         }
     }
+    Ok(())
+}
+
+/// `remora update`: through the running remora when there is one, so its header follows
+/// along; otherwise here, saying each step.
+fn update_command() -> Result<(), String> {
+    if let Ok((port, key)) = server::registered() {
+        if let Ok(answer) = server::ctl_request(port, &key, &json!({"cmd": "update"})) {
+            println!("{}", answer["said"].as_str().unwrap_or("updating"));
+            return Ok(());
+        }
+    }
+    let build = remora_ui::update::Build::this();
+    let source = build
+        .source
+        .ok_or("this remora was not built from a git checkout")?;
+    let commit =
+        remora_ui::update::update(&source, &remora_ui::update::cargo_build, &mut |doing| {
+            println!("{doing}")
+        })?;
+    println!(
+        "built {}; start remora again to use it",
+        &commit[..commit.len().min(7)]
+    );
     Ok(())
 }
 
@@ -438,8 +473,17 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("--version" | "-V") => {
-            println!("remora {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", remora_ui::update::Build::this().describe());
             return ExitCode::SUCCESS;
+        }
+        Some("update") => {
+            return match update_command() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some("ctl") => {
             return match ctl_command(&args[1..]) {
