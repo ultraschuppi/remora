@@ -42,7 +42,21 @@ So that this happens less: closing the window while agents are mid-turn (working
 waiting for an answer) asks first and names them; `y` quits, any other key keeps it open.
 `remora ctl restart` starts remora again and brings the terminals back. It refuses while
 agents are mid-turn, naming them; `--when-idle` waits until none is, `--yes` restarts
-anyway. `remora --version` says which remora runs.
+anyway.
+
+## Updating
+
+remora is built from source; there are no downloads. A build notes the commit, branch and
+folder of the checkout it came from (`remora --version`: `remora 0.1.0 (main 1a2b3c4)`).
+At start and once an hour remora runs `git fetch` there; when the branch has moved on
+upstream, the overview's header says `update: 3 new commits` at its right end, and `u`
+comes first among the keys.
+
+`u` (or `remora update`, or `remora ctl update`) pulls the branch and builds remora
+and its browser view again, while everything keeps running; the header follows along. It
+never pulls over changes you have not committed, and only moves the branch forward. Once
+built, the header says `restart to use 4f2c9e1`, and `u` restarts into it, asking first
+when agents are mid-turn. After the restart remora says once what came in.
 
 What is running inside a shell is not brought back, nor its scrollback: the terminals
 themselves end with remora. A terminal you closed is forgotten; a folder that no longer
@@ -146,6 +160,8 @@ Needs Rust (https://rustup.rs). On Linux also `libxkbcommon-dev libwayland-dev`.
 
     cargo run --release -p remora
     cargo run --release -p remora -- --scenario scenarios/five-agents.scn
+
+After the first build, remora updates itself from this checkout (see Updating).
 
 The web view needs one more build step:
 

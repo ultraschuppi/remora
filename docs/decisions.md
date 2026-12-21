@@ -150,3 +150,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     is mid-turn too. A restart writes the saved list at once, starts the same program
     with the same arguments (without `--fresh`), and the new one waits up to 15 s for
     the old one to let go of the state folder.
+44. **No downloads: remora updates from its own source checkout.** Until remora is
+    public there are no CI builds or releases (the repository is private, and its CI
+    minutes are a quota). A build notes its checkout (`build.rs`); remora fetches there
+    hourly and counts new commits upstream. An update pulls fast-forward only and never
+    over uncommitted changes, then runs `cargo build --release` and `cargo xtask web`; a
+    browser view that cannot be built is said, not fatal. On Windows the running
+    `remora.exe` is renamed aside first, since it cannot be overwritten. Only a real run
+    can start an update: the hub learns the checkout from `watch_updates`, which
+    scenarios and tests never call, so a test can never pull or build the checkout it
+    was built from.
