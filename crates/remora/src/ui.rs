@@ -396,12 +396,16 @@ fn line_keys(input: &Input) -> Vec<Hint> {
         true => "start it",
         false => "make it",
     };
-    vec![
+    let mut keys = vec![
         hint("enter", enter, 0),
         hint("tab", format!("model: {model}"), 1),
-        cancel,
-        paste,
-    ]
+    ];
+    // A new worktree also picks where it comes off from.
+    if !input.agent {
+        keys.push(hint("shift+tab", format!("from: {}", input.base.name()), 1));
+    }
+    keys.extend([cancel, paste]);
+    keys
 }
 
 pub struct Ui {
@@ -2614,10 +2618,16 @@ mod tests {
         let mut ui = Ui::new(Mode::Overview, 1.0);
         ui.apply(Cmd::NewWork, &items, 1200.0, 800.0, 0);
         let line = ui.bottom(&items);
-        assert_eq!(keys_of(&line.hints), ["enter", "tab", "esc", "ctrl+v"]);
+        assert_eq!(
+            keys_of(&line.hints),
+            ["enter", "tab", "shift+tab", "esc", "ctrl+v"]
+        );
         assert_eq!(line.hints[1].does, "model: default");
+        assert_eq!(line.hints[2].does, "from: here");
         ui.apply(Cmd::Down, &items, 1200.0, 800.0, 0);
         assert_eq!(ui.bottom(&items).hints[1].does, "model: opus");
+        ui.apply(Cmd::Base, &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.bottom(&items).hints[2].does, "from: main");
         ui.apply(Cmd::Cancel, &items, 1200.0, 800.0, 0);
         ui.apply(Cmd::Find, &items, 1200.0, 800.0, 0);
         assert_eq!(
