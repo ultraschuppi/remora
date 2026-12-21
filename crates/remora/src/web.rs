@@ -70,6 +70,7 @@ struct Mirror {
     place: Option<String>,
     fixed: bool,
     badge: Option<Badge>,
+    short_badge: Option<Badge>,
     group: Group,
     parser: vt100::Parser,
 }
@@ -92,6 +93,9 @@ impl Tile for Mirror {
     }
     fn badge(&self) -> Option<Badge> {
         self.badge.clone()
+    }
+    fn short_badge(&self) -> Option<Badge> {
+        self.short_badge.clone()
     }
     fn grid(&self) -> (u16, u16) {
         let (rows, cols) = self.parser.screen().size();
@@ -167,6 +171,11 @@ impl Board {
                     depth: item["group"]["depth"].as_u64().unwrap_or(0) as u8,
                 },
                 badge: item["badge"]["text"].as_str().map(|text| Badge {
+                    text: text.to_string(),
+                    tone: Tone::parse(item["badge"]["tone"].as_str().unwrap_or("")),
+                }),
+                // The short form keeps the tone of the whole badge.
+                short_badge: item["short_badge"].as_str().map(|text| Badge {
                     text: text.to_string(),
                     tone: Tone::parse(item["badge"]["tone"].as_str().unwrap_or("")),
                 }),

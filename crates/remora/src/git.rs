@@ -81,6 +81,8 @@ pub struct Pr {
     pub checks: String,
     /// approved, changes or none
     pub review: String,
+    /// GitHub says it cannot be merged as it is: the base moved and the same lines changed.
+    pub conflict: bool,
 }
 
 impl Pr {
@@ -93,10 +95,11 @@ impl Pr {
             state: text("state", "open"),
             checks: text("checks", "none"),
             review: text("review", "none"),
+            conflict: v["conflict"].as_bool().unwrap_or(false),
         })
     }
 
-    /// From `gh pr view --json number,state,isDraft,reviewDecision,statusCheckRollup`.
+    /// From `gh pr view --json number,state,isDraft,reviewDecision,statusCheckRollup,mergeable`.
     pub fn from_gh(v: &Value) -> Option<Pr> {
         let state = match v["state"].as_str()? {
             "MERGED" => "merged",
@@ -140,6 +143,8 @@ impl Pr {
             state: state.into(),
             checks: checks.into(),
             review: review.into(),
+            // UNKNOWN while GitHub still works it out: no word rather than a guess.
+            conflict: v["mergeable"].as_str() == Some("CONFLICTING"),
         })
     }
 
@@ -166,8 +171,38 @@ impl Pr {
                 }
                 _ => {}
             }
+            if self.conflict {
+                text.push_str(" \u{b7} conflict");
+                tone = Tone::Bad;
+            }
         }
         Badge { text, tone }
+    }
+}
+
+impl Pr {
+    /// The badge where room is short: the number and its most pressing word only.
+    pub fn short_badge(&self) -> Badge {
+        let full = self.badge();
+        let open = matches!(self.state.as_str(), "open" | "draft");
+        let word = match () {
+            _ if !open => Some(self.state.as_str()),
+            _ if self.conflict => Some("conflict"),
+            _ if self.review == "changes" => Some("changes asked"),
+            _ if self.checks == "failing" => Some("checks fail"),
+            _ if self.checks == "pending" => Some("checks run"),
+            _ if self.state == "draft" => Some("draft"),
+            _ if self.review == "approved" => Some("approved"),
+            _ if self.checks == "passing" => Some("checks pass"),
+            _ => None,
+        };
+        Badge {
+            text: match word {
+                Some(word) => format!("#{} {word}", self.number),
+                None => format!("#{}", self.number),
+            },
+            tone: full.tone,
+        }
     }
 }
 
@@ -176,7 +211,7 @@ impl Pr {
 pub fn fetch_pr(dir: &Path) -> Option<Option<Pr>> {
     let mut gh = std::process::Command::new("gh");
     gh.args(["pr", "view", "--json"])
-        .arg("number,state,isDraft,reviewDecision,statusCheckRollup")
+        .arg("number,state,isDraft,reviewDecision,statusCheckRollup,mergeable")
         .current_dir(dir)
         // Never wait for someone to answer a prompt.
         .env("GH_PROMPT_DISABLED", "1")
@@ -268,6 +303,11 @@ pub(crate) mod tests {
         assert!(worktrees(Path::new("/no/such/folder")).is_empty());
     }
 
+    fn all_green_again() -> Value {
+        json!({"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
+               "reviewDecision": "APPROVED"})
+    }
+
     #[test]
     fn a_pull_request_from_gh_becomes_a_few_honest_words() {
         let run =
@@ -310,6 +350,35 @@ pub(crate) mod tests {
         let changes = json!({"statusCheckRollup": [run("COMPLETED", "SUCCESS")],
                              "reviewDecision": "CHANGES_REQUESTED"});
         assert_eq!(pr(changes).tone, Tone::Bad);
+        // GitHub cannot merge it as it is; UNKNOWN (still working it out) says nothing.
+        let conflict = json!({"statusCheckRollup": [run("COMPLETED", "SUCCESS")],
+                              "mergeable": "CONFLICTING"});
+        assert_eq!(
+            pr(conflict),
+            Badge {
+                text: "#12 checks pass \u{b7} conflict".into(),
+                tone: Tone::Bad
+            }
+        );
+        assert_eq!(pr(json!({"mergeable": "UNKNOWN"})).text, "#12");
+        let merged_conflict = json!({"number": 7, "state": "MERGED", "mergeable": "CONFLICTING"});
+        assert_eq!(
+            Pr::from_gh(&merged_conflict).unwrap().badge().text,
+            "#7 merged"
+        );
+        // Where room is short: the number and the most pressing word, in the same tone.
+        let short = |extra: Value| {
+            let mut v = json!({"number": 12, "state": "OPEN", "isDraft": false});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Pr::from_gh(&v).unwrap().short_badge()
+        };
+        let worst = json!({"statusCheckRollup": [run("COMPLETED", "FAILURE")],
+                           "reviewDecision": "APPROVED", "mergeable": "CONFLICTING"});
+        assert_eq!(short(worst).text, "#12 conflict");
+        assert_eq!(short(all_green_again()).text, "#12 approved");
+        assert_eq!(short(one_red).tone, Tone::Bad);
         // Once merged, the checks no longer matter.
         let merged = json!({"number": 7, "state": "MERGED", "statusCheckRollup": [run("COMPLETED", "FAILURE")]});
         assert_eq!(

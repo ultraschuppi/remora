@@ -230,3 +230,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     anything else pauses it with the reason. After a build it asks for the same
     restart as `ctl restart --when-idle`, so no turn is cut off. A failed build stays a
     header line; nothing restarts.
+
+53. **A pull request stays one badge per worktree; it grows by words, not by rows** (#46,
+    from the old app's notes: its PR rows, 15 named problems and per-repo rules became a
+    second dashboard). Added only `conflict` (`mergeable: CONFLICTING`; `UNKNOWN` says
+    nothing) and a look right after a push or `gh pr` command, so a new pull request or a
+    red check shows in seconds instead of up to 90. The hook passes on `pr_touched: true`
+    only. Where room is short the badge's most pressing word beats the worktree's full
+    name, parent and branch, since it says whether the work needs you. Left out on
+    purpose: PRs without a terminal, stages, review threads, PR lights.
