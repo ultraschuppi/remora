@@ -180,7 +180,7 @@ fn list_tells_about_a_newer_remora_and_update_needs_a_checkout() {
     );
     hub.set_update(remora_ui::hub::Update::Behind(2));
     let list = ask(&web, json!({"cmd": "list"})).unwrap();
-    assert_eq!(list["update"], "update: 2 new commits");
+    assert_eq!(list["update"], "2 new commits for remora: remora update");
     // A scenario has no checkout to pull: refused, nothing started.
     let refused = ask(&web, json!({"cmd": "update"})).unwrap_err();
     assert!(

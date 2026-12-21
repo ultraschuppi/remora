@@ -1,8 +1,7 @@
 # remora itself has news: a newer build is ready in its source checkout, while one agent
 # is still mid-turn. All names are made up.
 #
-# Header:   remora shot --scenario scenarios/update.scn --at 3000 --out update.png
-# Question: remora shot --scenario scenarios/update.scn --at 3000 --do update --out restart.png
+# remora shot --scenario scenarios/update.scn --at 3000 --out update.png
 
 update ready 4f2c9e1
 

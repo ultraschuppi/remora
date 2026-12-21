@@ -49,14 +49,15 @@ anyway.
 remora is built from source; there are no downloads. A build notes the commit, branch and
 folder of the checkout it came from (`remora --version`: `remora 0.1.0 (main 1a2b3c4)`).
 At start and once an hour remora runs `git fetch` there; when the branch has moved on
-upstream, the overview's header says `update: 3 new commits` at its right end, and `u`
-comes first among the keys.
+upstream, the overview's header says so at its right end (`3 new commits for remora:
+remora update`), and the footer says it once when it comes.
 
-`u` (or `remora update`, or `remora ctl update`) pulls the branch and builds remora
-and its browser view again, while everything keeps running; the header follows along. It
-never pulls over changes you have not committed, and only moves the branch forward. Once
-built, the header says `restart to use 4f2c9e1`, and `u` restarts into it, asking first
-when agents are mid-turn. After the restart remora says once what came in.
+There is no key for it: run `remora update` (or `remora ctl update`) in any terminal,
+one inside remora too. It pulls the branch and builds remora and its browser view again
+while everything keeps running; the header follows along. It never pulls over changes you
+have not committed, and only moves the branch forward. Once built, the header says
+`remora 4f2c9e1 is built: remora ctl restart`; that restarts into it (it asks first when
+agents are mid-turn). After the restart remora says once what came in.
 
 What is running inside a shell is not brought back, nor its scrollback: the terminals
 themselves end with remora. A terminal you closed is forgotten; a folder that no longer

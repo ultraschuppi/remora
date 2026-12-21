@@ -124,7 +124,6 @@ pub fn overview_cmd(key: &Key) -> Cmd {
             "w" => Cmd::NewWork,
             "/" => Cmd::Find,
             "y" => Cmd::Yes,
-            "u" => Cmd::Update,
             d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
                 Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
             }

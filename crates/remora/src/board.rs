@@ -145,8 +145,6 @@ pub enum Cmd {
     Yes,
     /// The window is asked to close: quit, or ask first when agents are in a turn.
     Quit,
-    /// Update remora from its source checkout, or restart into the update once built.
-    Update,
     /// Any key that means nothing here. It still cancels a pending question.
     Other,
     /// Go to the next session that waits for the user; failing that, the next unseen one.
@@ -204,7 +202,6 @@ impl Cmd {
             "close" => Cmd::Close,
             "yes" => Cmd::Yes,
             "quit" => Cmd::Quit,
-            "update" => Cmd::Update,
             "other" => Cmd::Other,
             "next" => Cmd::Next,
             "new" => Cmd::New,
@@ -267,8 +264,6 @@ pub enum Effect {
     Close(usize),
     /// Quit remora: the user said yes to cutting off the turns that run.
     Quit,
-    /// Restart remora: the user said yes to cutting off the turns that run.
-    Restart,
 }
 
 /// The text of a screen as it goes to the clipboard: the marked cells, or all that is shown,

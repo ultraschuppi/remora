@@ -153,35 +153,19 @@ impl Control {
         self.ui.confirm_quit = Some(quit_question(&busy));
     }
 
-    /// `u` in the overview: start the update when there is one, restart into it once it
-    /// is built (asking first when agents are mid-turn), else say why nothing happens.
-    fn update_or_restart(&mut self) {
-        use crate::hub::Update;
-        match self.hub.update() {
-            Update::Ready(_) => {
-                let busy = self.hub.in_turn();
-                if busy.is_empty() {
-                    self.hub.request_restart(false);
-                } else {
-                    self.set_mode(Mode::Overview);
-                    let question = busy_text(&busy, "Restarting");
-                    self.ui.confirm_quit = Some(format!("restart? {question}"));
-                    self.ui.confirm_restart = true;
-                }
-            }
-            Update::Running(doing) => self.ui.message = Some(format!("updating: {doing}")),
-            _ => {
-                if let Err(e) = self.hub.start_update() {
-                    self.ui.message = Some(e);
-                }
-            }
-        }
-        self.refresh();
-    }
-
-    /// Takes over what the hub knows about a newer remora, for the header.
+    /// Takes over what the hub knows about a newer remora: the header shows it for as
+    /// long as it holds, and news (new commits, a build ready or failed) is also said
+    /// once in the footer when it comes, so it is not missed.
     pub fn refresh(&mut self) {
-        self.ui.update = self.hub.update().note();
+        use crate::hub::Update;
+        let update = self.hub.update();
+        let note = update.note();
+        if note != self.ui.update {
+            if let (Some(news), false) = (&note, matches!(update, Update::Running(_))) {
+                self.ui.message = Some(news.clone());
+            }
+            self.ui.update = note;
+        }
     }
 
     /// Carries out one command in a window of `w` x `h` pixels.
@@ -189,10 +173,6 @@ impl Control {
         // Asked again while the question is up: the user means it.
         if cmd == Cmd::Quit && self.ui.confirm_quit.is_none() {
             return self.ask_quit();
-        }
-        let free = self.ui.input.is_none() && self.ui.confirm_quit.is_none();
-        if cmd == Cmd::Update && self.ui.mode == Mode::Overview && free {
-            return self.update_or_restart();
         }
         self.follow();
         let list = self.hub.list();
@@ -217,7 +197,6 @@ impl Control {
             }
             Effect::None => {}
             Effect::Quit => self.quit = true,
-            Effect::Restart => self.hub.request_restart(false),
             Effect::Start(agent) => self.new_session(agent),
             Effect::Copy(i, span) => {
                 let text = list[i].with_screen(|s| crate::board::copy_text(s, span));
@@ -339,51 +318,40 @@ mod tests {
     }
 
     #[test]
-    fn u_updates_and_then_restarts_asking_first_when_agents_are_mid_turn() {
+    fn news_about_remora_shows_in_the_header_and_is_said_once() {
         use crate::hub::Update;
-        let text = "session busy\n@0 \\e]0;migrate\\x07\n\
-                    ^0 {\"hook_event_name\":\"UserPromptSubmit\"}\n";
         let hub = Hub::new(Clock::fixed(), || {});
-        let mut player = Scenario::parse(text).unwrap().start(&hub);
-        player.advance(&hub, 100);
+        hub.add_scripted("calm", 20, 5);
         let mut ctl = Control::new(hub.clone(), Mode::Overview);
-        ctl.sync();
+        ctl.refresh();
+        assert_eq!(
+            (ctl.ui.update.as_deref(), ctl.ui.message.as_deref()),
+            (None, None)
+        );
 
-        // News in the header, and its key first in the footer.
         hub.set_update(Update::Behind(3));
         ctl.refresh();
-        assert_eq!(ctl.ui.update.as_deref(), Some("update: 3 new commits"));
-        // Not a real run: no checkout to update, and it says so.
-        run(&mut ctl, "update");
-        assert_eq!(
-            ctl.ui.message.as_deref(),
-            Some("this remora was not built from a git checkout")
-        );
-        assert_eq!(hub.update(), Update::Behind(3));
-
-        // Built: `u` restarts, asking first since an agent is mid-turn.
-        hub.set_update(Update::Ready("1a2b3c4".into()));
-        ctl.refresh();
-        assert_eq!(ctl.ui.update.as_deref(), Some("restart to use 1a2b3c4"));
-        run(&mut ctl, "update");
-        assert_eq!(
-            ctl.ui.confirm_quit.as_deref(),
-            Some("restart? 1 agent is mid-turn: migrate. Restarting cuts its turn off.")
-        );
+        let note = "3 new commits for remora: remora update";
+        assert_eq!(ctl.ui.update.as_deref(), Some(note));
+        assert_eq!(ctl.ui.message.as_deref(), Some(note));
+        // Said once: any key clears the footer, the header keeps it.
         run(&mut ctl, "other");
-        assert!(!hub.restart_due() && !ctl.quit);
-        run(&mut ctl, "update yes");
-        assert!(hub.restart_due());
-        // Restarting is not quitting: the window closes for the restart, not for good.
-        assert!(!ctl.quit);
+        ctl.refresh();
+        assert_eq!(ctl.ui.message, None);
+        assert_eq!(ctl.ui.update.as_deref(), Some(note));
 
-        // Nobody mid-turn: at once.
-        let calm = Hub::new(Clock::fixed(), || {});
-        calm.add_scripted("calm", 20, 5);
-        calm.set_update(Update::Ready("1a2b3c4".into()));
-        let mut ctl = Control::new(calm.clone(), Mode::Overview);
-        run(&mut ctl, "update");
-        assert!(calm.restart_due() && ctl.ui.confirm_quit.is_none());
+        // While it builds, only the header follows along.
+        hub.set_update(Update::Running("building".into()));
+        ctl.refresh();
+        assert_eq!(ctl.ui.update.as_deref(), Some("updating remora: building"));
+        assert_eq!(ctl.ui.message, None);
+
+        hub.set_update(Update::Ready("4f2c9e1".into()));
+        ctl.refresh();
+        let ready = "remora 4f2c9e1 is built: remora ctl restart";
+        assert_eq!(ctl.ui.message.as_deref(), Some(ready));
+        // No key updates or restarts remora: nothing changes on its own.
+        assert!(!hub.restart_due());
     }
 
     #[test]

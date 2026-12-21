@@ -151,8 +151,6 @@ pub struct Ui {
     pub confirm_close: bool,
     /// The question while the overview asks whether to quit with agents in a turn.
     pub confirm_quit: Option<String>,
-    /// True when that question is about restarting rather than quitting.
-    pub confirm_restart: bool,
     /// What the header says about a newer remora: "update: 3 new commits".
     pub update: Option<String>,
     /// Something the user should read once, shown where the key hints are.
@@ -179,7 +177,6 @@ impl Ui {
             zoom: 1.0,
             confirm_close: false,
             confirm_quit: None,
-            confirm_restart: false,
             update: None,
             message: None,
             toggle_key: "ctrl+tab",
@@ -768,12 +765,7 @@ impl Ui {
             }
             // Footer: the keys, or the question in progress.
             let hint = if let Some(question) = &self.confirm_quit {
-                let yes = if self.confirm_restart {
-                    "restart"
-                } else {
-                    "quit"
-                };
-                format!("{question}    y  {yes}    any other key  no")
+                format!("{question}    y  quit    any other key  no")
             } else if self.confirm_close {
                 format!(
                     "close \"{}\"?    y  yes    any other key  no",
@@ -785,14 +777,8 @@ impl Ui {
                 // A worktree nobody is in: what can be started there.
                 "enter shell here   a agent here   w new worktree off it   x hide   / find   tab next waiting".to_string()
             } else {
-                // While there is news about remora itself, its key comes first.
-                let update = match &self.update {
-                    Some(note) if note.starts_with("restart") => "u restart   ",
-                    Some(note) if note.starts_with("update") => "u update   ",
-                    _ => "",
-                };
                 format!(
-                    "{update}enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
                     self.toggle_key
                 )
             };
@@ -909,9 +895,7 @@ impl Ui {
         }
         // The question whether to quit takes the next key, whatever it is.
         if self.confirm_quit.take().is_some() {
-            let restart = std::mem::take(&mut self.confirm_restart);
             return match cmd {
-                Cmd::Yes if restart => Effect::Restart,
                 Cmd::Yes => Effect::Quit,
                 _ => Effect::None,
             };

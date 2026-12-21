@@ -160,3 +160,5 @@ Calls made by agents while building remora, newest last. One short entry each: w
     can start an update: the hub learns the checkout from `watch_updates`, which
     scenarios and tests never call, so a test can never pull or build the checkout it
     was built from.
+    There is no key for updating or restarting (the owner's call): the header names the
+    command for the next step, and news is said once in the footer when it comes.

@@ -79,10 +79,10 @@ impl Update {
     pub fn note(&self) -> Option<String> {
         match self {
             Update::None | Update::Behind(0) => None,
-            Update::Behind(1) => Some("update: 1 new commit".into()),
-            Update::Behind(n) => Some(format!("update: {n} new commits")),
-            Update::Running(doing) => Some(format!("updating: {doing}")),
-            Update::Ready(commit) => Some(format!("restart to use {commit}")),
+            Update::Behind(1) => Some("1 new commit for remora: remora update".into()),
+            Update::Behind(n) => Some(format!("{n} new commits for remora: remora update")),
+            Update::Running(doing) => Some(format!("updating remora: {doing}")),
+            Update::Ready(commit) => Some(format!("remora {commit} is built: remora ctl restart")),
             Update::Failed(why) => Some(format!(
                 "update failed: {}",
                 why.lines().next().unwrap_or("")
