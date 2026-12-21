@@ -239,7 +239,9 @@ impl Hub {
         name: &str,
         prompt: Option<&str>,
         model: Option<&str>,
+        from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
+        use crate::board::Base;
         let fine = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
         if name.is_empty() || name.starts_with(['-', '/', '.']) || !name.chars().all(fine) {
             return Err(format!(
@@ -262,11 +264,17 @@ impl Hub {
         if dir.exists() {
             return Err(format!("{} is already there", dir.display()));
         }
+        // What it comes off from, and so what it stands under on the board.
+        let (start, parent) = match from_base {
+            Base::Here => (None, base.clone()),
+            Base::Main => (None, main.clone()),
+            Base::Origin => (Some(git::fetch_origin_default(&main)?), main.clone()),
+        };
         std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
-        git::add_worktree(&base, name, &dir)?;
+        git::add_worktree(&parent, name, &dir, start.as_deref())?;
         self.mark_own(&dir);
         // It stands under the worktree it was made off, the main one too.
-        self.set_parent(&dir, &base);
+        self.set_parent(&dir, &parent);
         let session = match prompt {
             Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt), model),
             None => self.spawn(&[], Some(&dir)),
@@ -1557,7 +1565,7 @@ pub fn group_key(dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::State;
+    use crate::board::{Base, State};
 
     fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
         let start = std::time::Instant::now();
@@ -2606,7 +2614,13 @@ mod tests {
         // Off the main worktree, with a prompt: an agent in a worktree of its own.
         let prompt = "fix the token refresh";
         let auth = hub
-            .new_worktree(Some(&main), "feat/auth", Some(prompt), Some("sonnet"))
+            .new_worktree(
+                Some(&main),
+                "feat/auth",
+                Some(prompt),
+                Some("sonnet"),
+                Base::Here,
+            )
             .unwrap();
         let auth_dir = root.join("shop-wt").join("feat-auth");
         assert!(git::same_dir(&auth.dir().unwrap(), &auth_dir));
@@ -2619,7 +2633,7 @@ mod tests {
 
         // Off that worktree, without a prompt: a shell in a worktree under it.
         let sub = hub
-            .new_worktree(Some(&auth_dir), "feat/auth-tests", None, None)
+            .new_worktree(Some(&auth_dir), "feat/auth-tests", None, None, Base::Here)
             .unwrap();
         assert_eq!(sub.group().name, "feat-auth-tests");
         assert_eq!(sub.group().depth, 2);
@@ -2636,23 +2650,87 @@ mod tests {
         let order: Vec<u32> = hub.list().iter().map(|s| s.id).collect();
         assert_eq!(order, [first.id, auth.id, beside.id, sub.id]);
 
+        // With the cursor deep down, off the main worktree: from main's commit, under it.
+        let rev = |dir: &Path| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&auth_dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["commit", "-q", "--allow-empty", "-m", "auth work"])
+            .output()
+            .unwrap();
+        let off_main = hub
+            .new_worktree(
+                Some(&sub.dir().unwrap()),
+                "fix/main",
+                None,
+                None,
+                Base::Main,
+            )
+            .unwrap();
+        assert_eq!(off_main.group().depth, 1, "under the main worktree");
+        assert_eq!(rev(&off_main.dir().unwrap()), rev(&main));
+        assert_ne!(rev(&off_main.dir().unwrap()), rev(&auth_dir));
+
+        // Off origin: refused while there is none; else fetched first, so it holds what
+        // origin has now, not what was fetched before.
+        let none = hub
+            .new_worktree(Some(&auth_dir), "fix/up", None, None, Base::Origin)
+            .err()
+            .unwrap();
+        assert!(none.contains("origin"), "{none}");
+        let upstream = root.join("upstream");
+        std::fs::create_dir_all(&upstream).unwrap();
+        let up = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&upstream)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        up(&["init", "-q", "-b", "main"]);
+        up(&["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        git(&["remote", "add", "origin", upstream.to_str().unwrap()]);
+        git(&["fetch", "-q", "origin"]);
+        up(&["commit", "-q", "--allow-empty", "-m", "newer"]);
+        let off_origin = hub
+            .new_worktree(Some(&auth_dir), "fix/up", None, None, Base::Origin)
+            .unwrap();
+        assert_eq!(rev(&off_origin.dir().unwrap()), rev(&upstream));
+        assert_eq!(off_origin.group().depth, 1, "under the main worktree");
+
         // What cannot be: a name git would misread, a branch that exists, no repository.
         assert!(hub
-            .new_worktree(Some(&main), "--force", None, None)
+            .new_worktree(Some(&main), "--force", None, None, Base::Here)
             .is_err());
         assert!(hub
-            .new_worktree(Some(&main), "two words", None, None)
+            .new_worktree(Some(&main), "two words", None, None, Base::Here)
             .is_err());
         let again = hub
-            .new_worktree(Some(&main), "feat/auth", None, None)
+            .new_worktree(Some(&main), "feat/auth", None, None, Base::Here)
             .err()
             .unwrap();
         assert!(again.contains("already"), "{again}");
         assert!(hub
-            .new_worktree(Some(&std::env::temp_dir()), "x", None, None)
+            .new_worktree(Some(&std::env::temp_dir()), "x", None, None, Base::Here)
             .is_err());
 
-        for s in [first, auth, sub, beside] {
+        for s in [first, auth, sub, beside, off_main, off_origin] {
             s.kill();
         }
         hub.cleanup();

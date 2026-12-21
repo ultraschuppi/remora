@@ -211,7 +211,11 @@ stand together by folder.
   the agent should do first: `feat/search add a search box`. remora runs
   `git worktree add -b feat/search` off the selected worktree, puts the folder beside
   the repository (`<repository>-wt/feat-search`) and starts Claude Code there with the
-  text as its first prompt. Without a prompt it starts a shell. `Tab` in that line picks
+  text as its first prompt. Without a prompt it starts a shell. `Shift+Tab` in that line
+  picks where it comes off from, for this one worktree: the selected worktree (first), the
+  repository's main worktree, or origin's default branch, fetched first (a fetch that
+  fails says why and makes nothing). It then stands under that worktree, or the main one.
+  `Tab` in that line picks
   the model the agent starts with (`default`, `opus`, `sonnet`, `haiku`, `fable`; `default` is
   Claude Code's own choice); remora offers the last one picked first, and an agent that
   comes back after a restart keeps its model. `a` (an agent beside the selected

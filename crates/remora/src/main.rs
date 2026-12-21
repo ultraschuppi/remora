@@ -60,9 +60,11 @@ remora ctl COMMAND
       new [--agent [--model MODEL] [--prompt TEXT]] [--cwd DIR] [-- COMMAND...]
                              a new terminal, in this folder unless --cwd says otherwise:
                              your shell, Claude Code with --agent, or COMMAND
-      worktree NAME [--from DIR] [--prompt TEXT] [--model MODEL]
+      worktree NAME [--from DIR] [--prompt TEXT] [--model MODEL] [--base here|main|origin]
                              a new worktree with a new branch NAME, off the worktree of
-                             this folder; Claude Code with the prompt, else your shell
+                             this folder (--base main: off the main worktree; origin: off
+                             origin's default branch, fetched first); Claude Code with
+                             the prompt, else your shell
       close N                end terminal N
       focus N                zoom the window into terminal N
       overview               zoom the window out
@@ -385,13 +387,20 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
         "worktree" => {
             // Off the worktree the command is typed in: an agent there makes a child of its own.
             let mut from = std::env::current_dir().map_err(|e| e.to_string())?;
-            let (mut name, mut prompt, mut model) = (None, None, None);
+            let (mut name, mut prompt, mut model, mut base) = (None, None, None, None);
             let mut it = rest.iter();
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--from" => from = from.join(it.next().ok_or("--from needs a folder")?),
                     "--prompt" => prompt = Some(it.next().ok_or("--prompt needs a text")?.clone()),
                     "--model" => model = Some(it.next().ok_or("--model needs a model")?.clone()),
+                    "--base" => {
+                        base = Some(
+                            it.next()
+                                .ok_or("--base needs here, main or origin")?
+                                .clone(),
+                        )
+                    }
                     other if name.is_none() && !other.starts_with('-') => {
                         name = Some(other.to_string())
                     }
@@ -399,7 +408,8 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 }
             }
             let name = name.ok_or("ctl worktree needs a name for the branch")?;
-            json!({"cmd": "worktree", "name": name, "from": from, "prompt": prompt, "model": model})
+            json!({"cmd": "worktree", "name": name, "from": from, "prompt": prompt, "model": model,
+                   "base": base})
         }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" | "update" => json!({"cmd": word}),

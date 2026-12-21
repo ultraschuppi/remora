@@ -425,7 +425,8 @@ impl App {
             Effect::NewWork(i) => {
                 let text = self.ui.submitted.take().unwrap_or_default();
                 let model = self.ui.submitted_model.take().unwrap_or("default");
-                self.follow_new = self.send(&format!("work {} {model} {text}", ids[i]));
+                let base = std::mem::take(&mut self.ui.submitted_base).name();
+                self.follow_new = self.send(&format!("work {} {model} from:{base} {text}", ids[i]));
             }
             // A browser tab never ends remora; the question is only asked in the window.
             // Quitting is for the window or the command line.
@@ -623,7 +624,10 @@ impl ApplicationHandler<()> for App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // An open line takes every key.
                 if self.ui.input.is_some() {
-                    self.apply(keys::line_cmd(&event.logical_key));
+                    self.apply(keys::line_cmd(
+                        &event.logical_key,
+                        self.mods.get().shift_key(),
+                    ));
                     return;
                 }
                 if let Some(cmd) = keys::global_cmd(&event, self.mods.get()) {

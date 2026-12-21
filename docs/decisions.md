@@ -339,3 +339,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     checkouts, `cargo test` beside `cargo xtask ci`) removed each other's repositories,
     and git tests failed in turn. A run leaves about 1.5 MB behind; nothing cleans it up,
     as it never grows past one run's worth per folder.
+
+64. **A new worktree can come off the main worktree or origin** (#65). `Shift+Tab` in
+    the `w` line, one creation at a time; the selected worktree stays the default.
+    Origin's default branch is fetched first and a failed fetch refuses with the reason,
+    rather than cutting from a ref that may be old: the user asked for what origin has
+    now; the ticket's author agreed.
