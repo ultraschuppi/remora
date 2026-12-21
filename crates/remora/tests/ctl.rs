@@ -257,3 +257,68 @@ fn next_list(ws: &mut tungstenite::WebSocket<TcpStream>, wanted: impl Fn(&Value)
         }
     }
 }
+
+#[test]
+fn a_worktree_made_with_ctl_stands_under_the_one_it_was_made_off() {
+    let root = std::env::temp_dir()
+        .join("remora-test")
+        .join("ctl-worktree-parent");
+    let _ = std::fs::remove_dir_all(&root);
+    let main = root.join("shop");
+    std::fs::create_dir_all(&main).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&main)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let hub = Hub::new(Clock::real(), || {});
+    let web = server::start(hub.clone(), 0).unwrap();
+    // A terminal in the main checkout, then `remora ctl worktree feat/auth` typed there.
+    ask(&web, json!({"cmd": "new", "cwd": main})).unwrap();
+    ask(
+        &web,
+        json!({"cmd": "worktree", "name": "feat/auth", "from": main}),
+    )
+    .unwrap();
+    let list = ask(&web, json!({"cmd": "list"})).unwrap();
+    let groups: Vec<(String, u64)> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let group = &s["group"];
+            (
+                group["name"].as_str().unwrap().to_string(),
+                group["depth"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [("shop".to_string(), 0), ("feat-auth".to_string(), 1)]
+    );
+    for s in hub.list() {
+        s.kill();
+    }
+}

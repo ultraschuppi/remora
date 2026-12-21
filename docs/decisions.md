@@ -25,7 +25,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     hook command appends a line, the hub reads new lines. No socket, no port, no key to
     protect, and it works the same on every platform. The variable also tells the command
     which session it belongs to, so nothing has to be matched up afterwards.
-11. **The hook command keeps only what the lights need** (event, tool name, folder). Prompts
+11. **The hook command keeps only what the lights need** (event, tool name, folder; and,
+    since 47, the folder of a worktree a command added). Prompts
     and tool input never leave Claude Code.
 12. **Hooks only report.** remora does not answer permission prompts, although Claude Code
     would let a hook do that. The user answers in the terminal.
@@ -180,3 +181,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     the overview, also after a restore, and the window stays until the user closes it,
     even with no terminal left. `serve` ends on its own only once a terminal has run;
     before that it waits for `ctl` or the browser view.
+47. **Which worktree stands under which: what remora knows, then the name** (#26-#29,
+    changes 34). The owner wants the tree to show how work came about. A worktree made
+    off the main one now stands under it too. An agent that runs `git worktree add`
+    makes the new worktree a child of its own: the hook reads the folder from the
+    command and passes on only that folder, never the command (decision 11:
+    tool input stays out); a folder it cannot read for sure (variable, `~`, a `cd` it
+    cannot follow) gives no parent, never a guess from timing. Last comes a name rule,
+    the owner's call: in the same folder, the longest other name followed by `-` that
+    begins the name. Known parents win over folders, folders over names. Parents are
+    saved on every change and forgotten when the worktree's folder is gone.

@@ -220,11 +220,8 @@ impl Hub {
         std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
         git::add_worktree(&base, name, &dir)?;
         self.mark_own(&dir);
-        // From the main worktree it stands on its own; from any other, under that one.
-        if !git::same_dir(&base, &main) {
-            self.set_parent(&dir, &base);
-            self.save_parents();
-        }
+        // It stands under the worktree it was made off, the main one too.
+        self.set_parent(&dir, &base);
         let session = match prompt {
             Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt), model),
             None => self.spawn(&[], Some(&dir)),
@@ -243,18 +240,21 @@ impl Hub {
         let _ = std::fs::write(file, json!(&*parents).to_string());
     }
 
-    /// Reads which worktree came from which, and keeps the file for later changes.
+    /// Reads which worktree came from which, and keeps the file for later changes. A
+    /// worktree whose folder is gone is forgotten; a file that is missing or broken
+    /// means no parents, and no error.
     pub fn load_parents(&self, file: PathBuf) {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
             let mut parents = self.parents.lock().unwrap();
             for (child, parent) in map {
-                if let Some(parent) = parent.as_str() {
+                if let Some(parent) = parent.as_str().filter(|_| Path::new(&child).is_dir()) {
                     parents.insert(child, parent.to_string());
                 }
             }
         }
         *self.parents_file.lock().unwrap() = Some(file);
+        self.save_parents();
     }
 
     /// Reads which worktrees are remora's own, and keeps the file for later changes. The
@@ -328,16 +328,36 @@ impl Hub {
         Some(self.add_dormant(&dir, branch.as_deref()))
     }
 
-    /// Says that one worktree came from another, so it is shown under it.
+    /// Says that one worktree came from another, so it is shown under it, this run and
+    /// the next.
     pub fn set_parent(&self, child: &Path, parent: &Path) {
+        let (child, parent) = (group_key(child), group_key(parent));
+        if child == parent {
+            return;
+        }
         let mut parents = self.parents.lock().unwrap();
-        parents.insert(group_key(child), group_key(parent));
+        if parents.get(&child) == Some(&parent) {
+            return;
+        }
+        parents.insert(child, parent);
+        drop(parents);
+        self.save_parents();
     }
 
     /// Sorts the terminals by the work they belong to and tells each its group: the
     /// worktree it is in, or failing that its folder. Worktrees keep the order in which
     /// they first appeared; one that came from another, or lies inside it, follows it.
     pub fn regroup(&self) {
+        // A worktree an agent added stands under the worktree the agent works in.
+        for session in self.list() {
+            let spun_out = session.take_spun_out();
+            let here = session.worktree().or_else(|| session.dir());
+            for dir in spun_out {
+                if let Some(here) = &here {
+                    self.set_parent(&dir, here);
+                }
+            }
+        }
         let mut list = self.sessions.lock().unwrap();
         let keys: Vec<String> = list
             .iter()
@@ -353,42 +373,9 @@ impl Hub {
                 known.push(key);
             }
         }
-        let parents = self.parents.lock().unwrap();
-        let parent = |key: &String| -> Option<&String> {
-            let said = parents
-                .get(key)
-                .and_then(|p| known.iter().copied().find(|k| *k == p));
-            // Otherwise the nearest known folder around it.
-            let around = known
-                .iter()
-                .copied()
-                .filter(|k| !k.is_empty() && key.starts_with(&format!("{k}/")))
-                .max_by_key(|k| k.len());
-            said.or(around).filter(|p| *p != key)
-        };
-        // Roots in order, each followed by what came from it.
-        let mut order: Vec<(&String, u8)> = Vec::new();
-        let mut todo: Vec<(&String, u8)> = known
-            .iter()
-            .rev()
-            .filter(|k| parent(k).is_none())
-            .map(|k| (*k, 0))
-            .collect();
-        while let Some((key, depth)) = todo.pop() {
-            if order.iter().any(|(k, _)| *k == key) {
-                continue;
-            }
-            order.push((key, depth));
-            let children = known.iter().rev().filter(|k| parent(k) == Some(key));
-            todo.extend(children.map(|k| (*k, depth.saturating_add(1))));
-        }
-        // Whatever a loop of parents left out still gets its place.
-        for key in &known {
-            if !order.iter().any(|(k, _)| k == key) {
-                order.push((key, 0));
-            }
-        }
-        let place = |key: &String| order.iter().position(|(k, _)| *k == key).unwrap_or(0);
+        let known: Vec<String> = known.into_iter().cloned().collect();
+        let order = tree(&known, &self.parents.lock().unwrap());
+        let place = |key: &String| order.iter().position(|(k, _)| k == key).unwrap_or(0);
         for (session, key) in list.iter().zip(&keys) {
             let name = key.rsplit('/').next().unwrap_or("").to_string();
             session.set_group(Group {
@@ -1072,6 +1059,61 @@ impl Hub {
     }
 }
 
+/// The groups in the order the overview shows them, each with its depth: roots in the
+/// order they first appeared, each followed by what stands under it. What a group
+/// stands under, the first rule that knows:
+/// 1. `parents`: remora made it off that worktree, or an agent there made it;
+/// 2. the nearest group whose folder holds its folder;
+/// 3. in the same folder, the group whose name followed by `-` begins its name, the
+///    longest such (`shop-auth-tests` under `shop-auth`, that under `shop`).
+///
+/// Only among the groups that are there; a loop of parents leaves its groups as roots.
+pub fn tree(known: &[String], parents: &HashMap<String, String>) -> Vec<(String, u8)> {
+    fn split(key: &str) -> (&str, &str) {
+        key.rsplit_once('/').unwrap_or(("", key))
+    }
+    let parent = |key: &String| -> Option<&String> {
+        let said = parents
+            .get(key)
+            .and_then(|p| known.iter().find(|k| *k == p));
+        let around = known
+            .iter()
+            .filter(|k| !k.is_empty() && key.starts_with(&format!("{k}/")))
+            .max_by_key(|k| k.len());
+        let (folder, name) = split(key);
+        let named = known
+            .iter()
+            .filter(|k| {
+                let (f, n) = split(k);
+                !n.is_empty() && f == folder && name.starts_with(&format!("{n}-"))
+            })
+            .max_by_key(|k| k.len());
+        said.or(around).or(named).filter(|p| *p != key)
+    };
+    let mut order: Vec<(&String, u8)> = Vec::new();
+    let mut todo: Vec<(&String, u8)> = known
+        .iter()
+        .rev()
+        .filter(|k| parent(k).is_none())
+        .map(|k| (k, 0))
+        .collect();
+    while let Some((key, depth)) = todo.pop() {
+        if order.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        order.push((key, depth));
+        let children = known.iter().rev().filter(|k| parent(k) == Some(key));
+        todo.extend(children.map(|k| (k, depth.saturating_add(1))));
+    }
+    // Whatever a loop of parents left out still gets its place.
+    for key in known {
+        if !order.iter().any(|(k, _)| *k == key) {
+            order.push((key, 0));
+        }
+    }
+    order.into_iter().map(|(k, d)| (k.clone(), d)).collect()
+}
+
 /// A folder as the key of a group: one spelling whichever way it was written, with
 /// either kind of slash and with `..` taken out.
 pub fn group_key(dir: &Path) -> String {
@@ -1216,6 +1258,91 @@ mod tests {
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(hub.list().len(), 42);
         assert!(hub.others().is_empty());
+    }
+
+    #[test]
+    fn a_worktree_stands_under_the_longest_name_it_begins_with() {
+        let keys = |ks: &[&str]| ks.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        let depth = |order: &[(String, u8)], key: &str| {
+            order.iter().find(|(k, _)| k == key).map(|(_, d)| *d)
+        };
+        let known = keys(&["/s/a", "/s/a-b-c", "/s/a-b", "/s/ab", "/t/a-x"]);
+        let order = tree(&known, &HashMap::new());
+        assert_eq!(depth(&order, "/s/a"), Some(0));
+        assert_eq!(depth(&order, "/s/a-b"), Some(1));
+        assert_eq!(depth(&order, "/s/a-b-c"), Some(2), "under a-b, the longest");
+        assert_eq!(
+            depth(&order, "/s/ab"),
+            Some(0),
+            "a prefix without - is no match"
+        );
+        assert_eq!(depth(&order, "/t/a-x"), Some(0), "only in the same folder");
+        // Each follows what it stands under.
+        let names: Vec<&str> = order.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["/s/a", "/s/a-b", "/s/a-b-c", "/s/ab", "/t/a-x"]);
+        // A parent remora knows wins over the name.
+        let parents = HashMap::from([("/s/a-b-c".to_string(), "/s/ab".to_string())]);
+        let order = tree(&known, &parents);
+        assert_eq!(depth(&order, "/s/a-b-c"), Some(1));
+        let names: Vec<&str> = order.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["/s/a", "/s/a-b", "/s/ab", "/s/a-b-c", "/t/a-x"]);
+        // A loop of parents leaves its groups as roots, nothing lost.
+        let parents = HashMap::from([
+            ("/s/a".to_string(), "/s/a-b".to_string()),
+            ("/s/a-b".to_string(), "/s/a".to_string()),
+        ]);
+        assert_eq!(tree(&known, &parents).len(), known.len());
+    }
+
+    #[test]
+    fn parents_last_across_restarts_and_forget_folders_that_are_gone() {
+        let root = std::env::temp_dir().join("remora-test").join("hub-parents");
+        let _ = std::fs::remove_dir_all(&root);
+        let (main, child, gone) = (root.join("shop"), root.join("shop-auth"), root.join("old"));
+        for dir in [&main, &child, &gone] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = root.join("worktrees.json");
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_parents(file.clone());
+        hub.set_parent(&child, &main);
+        hub.set_parent(&gone, &main);
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // A new remora on the same state folder.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_parents(file.clone());
+        let known = vec![group_key(&main), group_key(&child)];
+        let order = tree(&known, &hub.parents.lock().unwrap());
+        assert_eq!(order[1], (group_key(&child), 1));
+        assert!(!hub.parents.lock().unwrap().contains_key(&group_key(&gone)));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("old"));
+
+        // A broken file: no parents, no error.
+        std::fs::write(&file, "{ broken").unwrap();
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_parents(file);
+        assert!(hub.parents.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_worktree_an_agent_added_stands_under_the_agents_worktree() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        let maker = hub.add_scripted("maker", 20, 5);
+        maker.hook(
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","cwd":"/src/shop",
+                "worktrees_added":["/src/shop/../builder","/abs/steward"]}"#,
+        );
+        hub.regroup();
+        let builder = hub.add_scripted("builder", 20, 5);
+        builder.hook(r#"{"hook_event_name":"SessionStart","cwd":"/src/builder"}"#);
+        let steward = hub.add_scripted("steward", 20, 5);
+        steward.hook(r#"{"hook_event_name":"SessionStart","cwd":"/abs/steward"}"#);
+        hub.regroup();
+        assert_eq!(builder.group().depth, 1);
+        assert_eq!(steward.group().depth, 1);
+        let order: Vec<String> = hub.list().iter().map(|s| s.name.clone()).collect();
+        assert_eq!(order[0], "maker");
     }
 
     /// Adds a linked worktree to a repository made by `git::tests::repo`.
@@ -1611,14 +1738,15 @@ mod tests {
         assert_eq!(auth.command.last().map(String::as_str), Some(prompt));
         let command = auth.command.join(" ");
         assert!(command.contains("--model sonnet"), "{command}");
-        assert_eq!(auth.group().depth, 0);
+        // Under the main worktree it was made off.
+        assert_eq!(auth.group().depth, 1);
 
         // Off that worktree, without a prompt: a shell in a worktree under it.
         let sub = hub
             .new_worktree(Some(&auth_dir), "feat/auth-tests", None, None)
             .unwrap();
         assert_eq!(sub.group().name, "feat-auth-tests");
-        assert_eq!(sub.group().depth, 1);
+        assert_eq!(sub.group().depth, 2);
         assert!(sub.command.iter().all(|arg| arg != prompt));
         let names: Vec<String> = hub.list().iter().map(|s| s.group().name).collect();
         assert_eq!(names, ["shop", "feat-auth", "feat-auth-tests"]);

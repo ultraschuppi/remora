@@ -60,18 +60,115 @@ pub fn run_hook() {
     }
 }
 
-/// One line for the hook file: the event reduced to the fields remora uses.
+/// One line for the hook file: the event reduced to the fields remora uses. Of a Bash
+/// command that ran, only the folders of worktrees it added are kept
+/// (`worktrees_added`), never the command itself.
 fn keep(input: &str) -> Option<String> {
     let Ok(Value::Object(event)) = serde_json::from_str::<Value>(input) else {
         return None;
     };
-    let kept: Map<String, Value> = event
+    let ran_bash = event["hook_event_name"] == "PostToolUse" && event["tool_name"] == "Bash";
+    let added = match (
+        event["tool_input"]["command"].as_str(),
+        event["cwd"].as_str(),
+    ) {
+        (Some(command), Some(cwd)) if ran_bash => worktrees_added(command, Path::new(cwd)),
+        _ => Vec::new(),
+    };
+    let mut kept: Map<String, Value> = event
         .into_iter()
         .filter(|(k, v)| KEPT.contains(&k.as_str()) && v.is_string())
         .collect();
+    if !added.is_empty() {
+        let added: Vec<String> = added.iter().map(|d| d.to_string_lossy().into()).collect();
+        kept.insert("worktrees_added".into(), json!(added));
+    }
     let mut line = serde_json::to_string(&kept).ok()?;
     line.push('\n');
     Some(line)
+}
+
+/// The folders a shell command adds worktrees in, with `git worktree add`, as far as
+/// they can be read from the command alone: written out, relative to `cwd`, to a
+/// `cd DIR` before it, or to `git -C DIR`. A folder in a variable, `~` or a command
+/// substitution is not read: no folder rather than a guess.
+pub fn worktrees_added(command: &str, cwd: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    // Where the shell is, as far as is known.
+    let mut here = Some(cwd.to_path_buf());
+    let plain = |word: &str| !word.contains(['$', '`', '~', '*', '?']);
+    for part in command.split(['\n', ';', '|', '&']) {
+        let words = shell_words(part);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["cd", dir] if plain(dir) => here = here.map(|h| h.join(dir)),
+            ["cd", ..] => here = None,
+            ["git", rest @ ..] => {
+                let mut base = here.clone();
+                let mut i = 0;
+                // git's own options, before the subcommand.
+                while let Some(word) = rest.get(i) {
+                    match *word {
+                        "-C" => {
+                            let dir = rest.get(i + 1).copied().filter(|d| plain(d));
+                            base = base.zip(dir).map(|(b, d)| b.join(d));
+                            i += 2;
+                        }
+                        "-c" => i += 2,
+                        w if w.starts_with('-') => i += 1,
+                        _ => break,
+                    }
+                }
+                if rest.get(i..i + 2) != Some(&["worktree", "add"][..]) {
+                    continue;
+                }
+                let mut args = rest[i + 2..].iter();
+                let mut path = None;
+                while let Some(arg) = args.next() {
+                    match *arg {
+                        "-b" | "-B" | "--reason" => {
+                            args.next();
+                        }
+                        "--" => {
+                            path = args.next().copied();
+                            break;
+                        }
+                        a if a.starts_with('-') => {}
+                        a => {
+                            path = Some(a);
+                            break;
+                        }
+                    }
+                }
+                if let (Some(base), Some(path)) = (&base, path.filter(|p| plain(p))) {
+                    found.push(base.join(path));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The words of one simple shell command, with plain quotes taken off.
+fn shell_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.get_or_insert_with(String::new).push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_with(String::new);
+            }
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, c) => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
 }
 
 fn our_hook(exe: &str) -> Value {
@@ -348,6 +445,51 @@ mod tests {
         );
         assert_eq!(keep("not json"), None);
         assert_eq!(keep("[1]"), None);
+    }
+
+    #[test]
+    fn of_a_command_only_the_worktrees_it_added_are_kept() {
+        let line = keep(
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","cwd":"/src/shop",
+                "tool_input":{"command":"git worktree add ../x -b y && echo secret"}}"#,
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        let added = PathBuf::from("/src/shop").join("../x");
+        assert_eq!(v["worktrees_added"], json!([added.to_string_lossy()]));
+        assert!(
+            !line.contains("secret") && !line.contains("tool_input"),
+            "{line}"
+        );
+        // Before it ran, or failed: nothing.
+        let before = keep(
+            r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/s",
+                "tool_input":{"command":"git worktree add ../x"}}"#,
+        )
+        .unwrap();
+        assert!(!before.contains("worktrees_added"), "{before}");
+    }
+
+    #[test]
+    fn worktree_folders_are_read_only_where_the_command_says_them() {
+        let cwd = Path::new("/src/shop");
+        let added = |command: &str| worktrees_added(command, cwd);
+        assert_eq!(added("git worktree add ../x -b y"), [cwd.join("../x")]);
+        assert_eq!(
+            added("git worktree add -b feat/a --detach /abs/wt main"),
+            [PathBuf::from("/abs/wt")]
+        );
+        assert_eq!(
+            added("cd ../other && git -C sub worktree add 'with space'"),
+            [cwd.join("../other").join("sub").join("with space")]
+        );
+        assert_eq!(added("git worktree add -- -odd"), [cwd.join("-odd")]);
+        // Not read: a variable, home, a cd that cannot be followed, other git commands.
+        assert!(added("git worktree add $DIR").is_empty());
+        assert!(added("git worktree add ~/wt").is_empty());
+        assert!(added("cd $X; git worktree add rel").is_empty());
+        assert!(added("git worktree list && git status").is_empty());
+        assert!(added("echo git worktree add x").is_empty());
     }
 
     #[test]

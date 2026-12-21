@@ -123,6 +123,8 @@ impl vt100::Callbacks for Titles {
 }
 
 struct Shared {
+    /// Worktrees a command here added, not yet handed to the hub.
+    spun_out: Vec<PathBuf>,
     parser: vt100::Parser<Titles>,
     subs: Vec<Sender<Msg>>,
     exited: bool,
@@ -231,6 +233,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         pr: None,
         last_hook: None,
         agent_id: None,
+        spun_out: Vec::new(),
         kind: Kind::Other,
     }))
 }
@@ -600,6 +603,11 @@ impl Session {
     /// What it takes to start this again after remora was closed: the folder, and for an
     /// agent the conversation to resume. None for what remora cannot bring back: a
     /// program named on the command line, a tile without a terminal, something ended.
+    /// The worktrees commands here added since the last call.
+    pub fn take_spun_out(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.shared.lock().unwrap().spun_out)
+    }
+
     pub fn saved(&self) -> Option<Saved> {
         if self.dormant || self.pty.is_none() {
             return None;
@@ -716,6 +724,14 @@ impl Session {
             s.branch = git::branch_of(Path::new(&cwd)).or(s.stated_branch.clone());
             s.cwd = Some(cwd);
         }
+        let added = event.get("worktrees_added").and_then(|v| v.as_array());
+        s.spun_out.extend(
+            added
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.as_str())
+                .map(PathBuf::from),
+        );
         if name == "SessionEnd" {
             s.agent = None;
             s.agent_id = None;
