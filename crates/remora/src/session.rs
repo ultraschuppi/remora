@@ -113,12 +113,17 @@ pub enum Msg {
 #[derive(Default)]
 struct Titles {
     title: Option<String>,
+    links: crate::board::Links,
 }
 
 impl vt100::Callbacks for Titles {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         let text = String::from_utf8_lossy(title).trim().to_string();
         self.title = (!text.is_empty()).then_some(text);
+    }
+
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        self.links.unhandled_osc(screen, params);
     }
 }
 
@@ -450,6 +455,12 @@ impl Session {
     }
     pub fn with_screen<R>(&self, f: impl FnOnce(&vt100::Screen) -> R) -> R {
         f(self.shared.lock().unwrap().parser.screen())
+    }
+
+    /// The web link at a row and column (`board::url_at`).
+    pub fn link_at(&self, row: u16, col: u16) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        crate::board::url_at(s.parser.screen(), &s.parser.callbacks().links, row, col)
     }
 
     /// Columns and rows.

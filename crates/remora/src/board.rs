@@ -467,7 +467,64 @@ pub fn copy_text(screen: &vt100::Screen, span: Option<Span>) -> String {
 
 /// The web link at a row and column of the screen, joined over the rows the terminal
 /// wrapped it across. Only what `allowed_url` lets through.
-pub fn url_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
+pub fn url_at(screen: &vt100::Screen, links: &Links, row: u16, col: u16) -> Option<String> {
+    links
+        .at(screen, row, col)
+        .or_else(|| text_url_at(screen, row, col))
+}
+
+/// The links a program marks with OSC 8 (`ESC ] 8 ; ; url ST`, text, `ESC ] 8 ; ; ST`),
+/// as Claude Code does for "PR #123" in its footer: the url is not in the cells.
+/// vt100 does not keep them, so they are noted as the sequences pass.
+#[derive(Default)]
+pub struct Links {
+    open: Option<(String, (u16, u16))>,
+    /// Row, first column, column after the last, url.
+    spans: Vec<(u16, u16, u16, String)>,
+}
+
+// ponytail: spans keep screen coordinates, so text that scrolls away leaves a stale
+// span. `at` checks the cells still hold text; a redraw over the span replaces it.
+const MAX_SPANS: usize = 64;
+
+impl Links {
+    fn at(&self, screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
+        let (_, _, _, url) = self
+            .spans
+            .iter()
+            .rev()
+            .find(|(r, a, b, _)| *r == row && (*a..*b).contains(&col))?;
+        let blank = screen
+            .cell(row, col)
+            .is_none_or(|c| c.contents().trim().is_empty());
+        (!blank && allowed_url(url)).then(|| url.clone())
+    }
+}
+
+impl vt100::Callbacks for Links {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        let [b"8", _, uri @ ..] = params else {
+            return;
+        };
+        let uri = uri.join(&b';');
+        let here = screen.cursor_position();
+        if let Some((url, (row, start))) = self.open.take() {
+            if here.0 == row && here.1 > start {
+                self.spans
+                    .retain(|(r, a, b, _)| !(*r == row && *a < here.1 && start < *b));
+                self.spans.push((row, start, here.1, url));
+                if self.spans.len() > MAX_SPANS {
+                    self.spans.remove(0);
+                }
+            }
+        }
+        if !uri.is_empty() {
+            self.open = Some((String::from_utf8_lossy(&uri).into_owned(), here));
+        }
+    }
+}
+
+fn text_url_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
     let (rows, cols) = screen.size();
     let (rows, cols) = (rows.get(), cols.get());
     if row >= rows || col >= cols {
@@ -630,34 +687,59 @@ mod tests {
     }
 
     #[test]
+    fn a_link_marked_with_osc_8_opens_from_its_text() {
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new_with_callbacks(nz(3), nz(30), 0, Links::default());
+        p.process(b"x \x1b]8;;https://example.com/pull/7\x1b\\PR #7\x1b]8;;\x1b\\ y");
+        let at = |c| url_at(p.screen(), p.callbacks(), 0, c);
+        let url = Some("https://example.com/pull/7".to_string());
+        assert_eq!(at(2), url, "first letter");
+        assert_eq!(at(5), url, "last letter");
+        assert_eq!(at(0), None, "before");
+        assert_eq!(at(7), None, "after");
+    }
+
+    #[test]
     fn a_link_opens_whole_also_where_the_terminal_wrapped_it() {
         // 20 columns: the link runs over three rows.
         let p = screen(20, "see https://example.com/a/very/long/path?x=1, ok");
         let s = p.screen();
         let whole = Some("https://example.com/a/very/long/path?x=1".to_string());
-        assert_eq!(url_at(s, 0, 4), whole, "its first letter");
-        assert_eq!(url_at(s, 1, 0), whole, "on the wrapped row");
-        assert_eq!(url_at(s, 2, 3), whole, "on the last row");
-        assert_eq!(url_at(s, 0, 1), None, "the word before");
         assert_eq!(
-            url_at(s, 2, 4),
+            url_at(s, &Links::default(), 0, 4),
+            whole,
+            "its first letter"
+        );
+        assert_eq!(
+            url_at(s, &Links::default(), 1, 0),
+            whole,
+            "on the wrapped row"
+        );
+        assert_eq!(url_at(s, &Links::default(), 2, 3), whole, "on the last row");
+        assert_eq!(url_at(s, &Links::default(), 0, 1), None, "the word before");
+        assert_eq!(
+            url_at(s, &Links::default(), 2, 4),
             None,
             "the comma after it is not part of it"
         );
-        assert_eq!(url_at(s, 5, 0), None, "an empty row");
-        assert_eq!(url_at(s, 9, 0), None, "outside the screen");
+        assert_eq!(url_at(s, &Links::default(), 5, 0), None, "an empty row");
+        assert_eq!(
+            url_at(s, &Links::default(), 9, 0),
+            None,
+            "outside the screen"
+        );
         // A line break the program wrote ends the link; that is not a wrap.
         let p = screen(40, "https://example.com/a\r\nb");
-        assert_eq!(url_at(p.screen(), 1, 0), None);
+        assert_eq!(url_at(p.screen(), &Links::default(), 1, 0), None);
         assert_eq!(
-            url_at(p.screen(), 0, 0).as_deref(),
+            url_at(p.screen(), &Links::default(), 0, 0).as_deref(),
             Some("https://example.com/a")
         );
     }
 
     #[test]
     fn only_web_links_with_a_host_open() {
-        let at = |text: &str| url_at(screen(80, text).screen(), 0, 2);
+        let at = |text: &str| url_at(screen(80, text).screen(), &Links::default(), 0, 2);
         assert_eq!(
             at("(https://a.example/x_(y))").as_deref(),
             Some("https://a.example/x_(y)")

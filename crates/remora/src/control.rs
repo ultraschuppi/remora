@@ -336,7 +336,7 @@ impl Control {
                 }
             }
             Effect::Link(i, row, col) => {
-                self.link = list[i].with_screen(|s| crate::board::url_at(s, row, col));
+                self.link = list[i].link_at(row, col);
             }
             Effect::Thread(i) => match list[i].pr().and_then(|p| p.thread) {
                 Some(url) => self.link = Some(url),
