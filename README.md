@@ -123,6 +123,24 @@ the badge says what GitHub says and nothing more:
 
 remora only reads these, with `gh`, and writes nothing.
 
+## What a team's own tools say
+
+A team's data that remora cannot know (a single sign-on that ends, a feature switch turned
+on for some users on staging) comes from a program the user names, in
+`team-programs.json` in remora's state folder:
+
+    [{"id": "acme", "command": ["acme", "remora"]}]
+
+remora runs it once per question, with JSON in and out, as `docs/team-programs.md`
+describes (protocol 1). The header then says when a login is about to end
+(`acme sso login ends in 40m: remora login acme-sso`), and `remora login ID` runs the
+program's login in a new terminal, where its device code shows. A worktree's heading says
+when a switch the program pinned there changed since you last looked, or a change request
+waits (`widget.new-header: staging some`); zooming into one of its terminals counts as
+looking. Nothing of it turns a tile red. A failed or late answer shows `?`, never the
+last one. Only the user's own file names a program, never a repository.
+`crates/remora/examples/team_program.rs` is one with made-up data.
+
 ## What the agents cost
 
 `remora costs on` (`off` again; off unless turned on, kept in `settings.json` in its

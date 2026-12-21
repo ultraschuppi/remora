@@ -123,6 +123,8 @@ struct Board {
     message: Option<String>,
     /// The host's news about remora itself, for the header.
     update: Option<String>,
+    /// What the team programs say.
+    team: crate::board::TeamView,
     /// The worktrees off the board, for find.
     others: Vec<Other>,
     /// The user's launchers, for `l`.
@@ -143,6 +145,7 @@ impl Board {
             return;
         };
         self.update = value["update"].as_str().map(str::to_string);
+        self.team = crate::board::TeamView::from_json(&value["team"]);
         self.launchers = crate::board::Launcher::parse_all(&value["launchers"]);
         self.others = value["others"]
             .as_array()
@@ -334,6 +337,7 @@ impl App {
         // (not while an update runs), as in the window.
         self.ui.others = self.board.borrow().others.clone();
         self.ui.launchers = self.board.borrow().launchers.clone();
+        self.ui.team = self.board.borrow().team.clone();
         if let Some(key) = self.wanted_key.clone() {
             let board = self.board.borrow();
             if let Some(i) = board.mirrors.iter().position(|m| m.group.key == key) {

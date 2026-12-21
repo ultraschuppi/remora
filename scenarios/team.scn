@@ -1,0 +1,23 @@
+# What a team program says (docs/team-programs.md): a login that ends, in the header, and
+# switch words on the worktree headings. All names are made up.
+#
+# Image:  remora shot --scenario scenarios/team.scn --at 2000 --out team.png
+
+team {"header":["example sso login ends in 40m: remora login example-sso"],"words":{"header":["widget.new-header: staging some"],"invoices":["billing.splitInvoices: live request waits"]}}
+
+session header 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/header"}
+branch feat/header
+%0 {"number":41,"state":"merged","deployed":{"on":"staging"}}
+@0 \e[1m> make the header sticky\e[0m\n\nMerged. The switch is on for some users on staging.\n
+
+session invoices 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/invoices"}
+branch feat/invoices
+%0 {"number":42,"state":"open","checks":"passing"}
+@0 \e[1m> split invoices\e[0m\n\nAsked to turn it on in live.\n
+
+session search 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+branch feat/search
+@0 \e[1m> index titles\e[0m\n\nNothing new.\n

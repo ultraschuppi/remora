@@ -437,6 +437,11 @@ impl Session {
         s.subs.retain(|tx| tx.send(Msg::Size(cols, rows)).is_ok());
     }
 
+    /// Lets the session leave the board as soon as its program ends.
+    pub fn close_when_ended(&self) {
+        self.shared.lock().unwrap().dismissed = true;
+    }
+
     /// Closes the session for good: ends the program and lets the session leave the board.
     pub fn kill(&self) {
         self.shared.lock().unwrap().dismissed = true;

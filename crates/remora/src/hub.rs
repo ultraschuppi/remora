@@ -1,6 +1,6 @@
 //! All sessions of the app, in the order the user sees them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -38,6 +38,12 @@ pub struct Hub {
     ran: AtomicBool,
     /// What the command line asked of the window; the window picks it up when woken.
     requests: Mutex<Vec<Request>>,
+    /// What the user's team programs say (`docs/team-programs.md`).
+    team: Mutex<crate::team::Team>,
+    /// What a scenario says they say, in place of asking any.
+    team_shown: Mutex<Option<crate::board::TeamView>>,
+    /// Terminals running a team program's login: once one ends, logins are read again.
+    logins: Mutex<Vec<Arc<Session>>>,
     /// The folder remora was started in: its repository's worktrees get tiles.
     home: Option<PathBuf>,
     /// Worktrees the user hid for this run.
@@ -166,6 +172,7 @@ impl Hub {
             self.load_own(dir.join("own-worktrees.json"));
             self.load_choices(dir.join("parent-choices.json"));
             *self.launchers_file.lock().unwrap() = Some(dir.join("launchers.json"));
+            self.watch_team(dir);
         }
         let weak = Arc::downgrade(self);
         let home = self.home.clone();
@@ -205,6 +212,9 @@ impl Hub {
             has_window: AtomicBool::new(false),
             ran: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
+            team: Mutex::new(crate::team::Team::default()),
+            team_shown: Mutex::new(None),
+            logins: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
             own: Mutex::new(Vec::new()),
@@ -1218,6 +1228,210 @@ impl Hub {
 
     pub fn set_has_window(&self) {
         self.has_window.store(true, Ordering::Relaxed);
+    }
+
+    /// What the team programs say, for the screen.
+    pub fn team_view(&self) -> crate::board::TeamView {
+        if let Some(shown) = self.team_shown.lock().unwrap().clone() {
+            return shown;
+        }
+        self.team.lock().unwrap().view()
+    }
+
+    /// Shows this in place of what programs say: for scenarios.
+    pub fn show_team(&self, view: crate::board::TeamView) {
+        *self.team_shown.lock().unwrap() = Some(view);
+        self.wake();
+    }
+
+    /// The user looks at the worktree with this group key: what changed there is seen.
+    pub fn team_look(&self, key: &str) {
+        self.team.lock().unwrap().look(&|w| w == key);
+    }
+
+    /// `remora login ID`: the team program's login, in a new terminal in the user's home
+    /// folder that belongs to no worktree and closes when the program ends. Only ever
+    /// started by the user.
+    pub fn team_login(&self, login: &str) -> Result<Arc<Session>, String> {
+        let (_, command) = self.team.lock().unwrap().login_command(login)?;
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir());
+        let session = self.spawn(&command, home.as_deref())?;
+        session.close_when_ended();
+        self.logins.lock().unwrap().push(session.clone());
+        Ok(session)
+    }
+
+    /// Asks the team programs, until the hub is gone: `team-programs.json` in `dir` names
+    /// them, read again when it changes. Each call runs on a thread of its own, one of
+    /// each kind per program at a time, so a slow program never slows the board.
+    fn watch_team(self: &Arc<Hub>, dir: PathBuf) {
+        use crate::team::{self, Reply};
+        *self.team.lock().unwrap() = team::Team::new(team::Seen::load(dir.join("team-seen.json")));
+        let weak = Arc::downgrade(self);
+        let file = dir.join("team-programs.json");
+        std::thread::spawn(move || {
+            let running: Arc<Mutex<HashSet<(String, &'static str)>>> = Arc::default();
+            let mut read: Option<Option<(std::time::SystemTime, u64)>> = None;
+            let mut asked_last: Vec<String> = Vec::new();
+            let start = std::time::Instant::now();
+            loop {
+                let Some(hub) = weak.upgrade() else { return };
+                // The file, again when it changed.
+                let stamp = std::fs::metadata(&file)
+                    .ok()
+                    .map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
+                if read != Some(stamp) {
+                    read = Some(stamp);
+                    let programs = match std::fs::read_to_string(&file) {
+                        Ok(text) => team::parse_programs(&text),
+                        Err(_) => Some(Vec::new()),
+                    };
+                    hub.team.lock().unwrap().set_programs(programs);
+                    hub.wake();
+                }
+                // A login program ended: ask about logins now.
+                let ended = {
+                    let mut logins = hub.logins.lock().unwrap();
+                    let before = logins.len();
+                    logins.retain(|s| !s.exited());
+                    logins.len() != before
+                };
+                if ended {
+                    hub.team.lock().unwrap().logins_now();
+                }
+                let worktrees: Vec<(String, Option<String>, Option<serde_json::Value>)> = {
+                    let mut seen = HashSet::new();
+                    hub.list()
+                        .iter()
+                        .filter(|s| !s.dormant && !s.exited())
+                        .filter_map(|s| {
+                            let dir = s.worktree()?;
+                            let key = group_key(&dir);
+                            seen.insert(key.clone()).then(|| {
+                                let pr = s.pr().map(|p| {
+                                    let mut v =
+                                        serde_json::json!({"number": p.number, "state": p.state});
+                                    for (key, value) in [
+                                        ("repo", &p.repo),
+                                        ("merge_sha", &p.merge_sha),
+                                        ("merged_at", &p.merged_at),
+                                    ] {
+                                        if let Some(value) = value {
+                                            v[key] = serde_json::json!(value);
+                                        }
+                                    }
+                                    v
+                                });
+                                (key, s.group().branch, pr)
+                            })
+                        })
+                        .collect()
+                };
+                // A worktree came or went: ask about it now, not at the next turn.
+                let asked: Vec<String> = worktrees.iter().map(|w| w.0.clone()).collect();
+                let now = start.elapsed().as_millis() as u64;
+                let (describe, logins, items) = {
+                    let mut t = hub.team.lock().unwrap();
+                    if asked != asked_last {
+                        asked_last = asked;
+                        t.items_now();
+                    }
+                    (t.to_describe(), t.logins_due(now), t.items_due(now))
+                };
+                // Runs `work` for (program, kind) unless one is running already.
+                let run = |id: &str, kind: &'static str, work: Box<dyn FnOnce() + Send>| {
+                    let key = (id.to_string(), kind);
+                    if !running.lock().unwrap().insert(key.clone()) {
+                        return;
+                    }
+                    let running = running.clone();
+                    std::thread::spawn(move || {
+                        work();
+                        running.lock().unwrap().remove(&key);
+                    });
+                };
+                let log =
+                    |id: String| move |line: &str| eprintln!("remora: team program {id}: {line}");
+                for p in describe {
+                    let (weak, dir, id) = (weak.clone(), dir.clone(), p.id.clone());
+                    run(
+                        &p.id,
+                        "describe",
+                        Box::new(move || {
+                            let request =
+                                serde_json::json!({"protocol": team::PROTOCOL, "call": "describe"});
+                            let reply = team::call(
+                                &p.command,
+                                &dir,
+                                &request,
+                                team::DESCRIBE_LIMIT,
+                                &mut log(id.clone()),
+                            );
+                            if let Some(hub) = weak.upgrade() {
+                                hub.team.lock().unwrap().take_described(&id, reply);
+                                hub.wake();
+                            }
+                        }),
+                    );
+                }
+                for (p, list) in logins {
+                    let (weak, dir, id) = (weak.clone(), dir.clone(), p.id.clone());
+                    run(
+                        &p.id,
+                        "login",
+                        Box::new(move || {
+                            for l in list {
+                                let request = serde_json::json!({"protocol": team::PROTOCOL,
+                                "call": "login.status", "login": l.id});
+                                let reply = team::call(
+                                    &p.command,
+                                    &dir,
+                                    &request,
+                                    team::LOGIN_LIMIT,
+                                    &mut log(id.clone()),
+                                );
+                                let Some(hub) = weak.upgrade() else { return };
+                                hub.team.lock().unwrap().take_login(&id, &l.id, reply);
+                                hub.wake();
+                            }
+                        }),
+                    );
+                }
+                for p in items {
+                    let (weak, dir, id) = (weak.clone(), dir.clone(), p.id.clone());
+                    let worktrees = worktrees.clone();
+                    run(
+                        &p.id,
+                        "items",
+                        Box::new(move || {
+                            let asked: Vec<String> =
+                                worktrees.iter().map(|w| w.0.clone()).collect();
+                            let reply = match asked.is_empty() {
+                                // Nothing to ask about: nothing to say.
+                                true => Reply::Ok(
+                                    serde_json::json!({"protocol": team::PROTOCOL, "items": []}),
+                                ),
+                                false => team::call(
+                                    &p.command,
+                                    &dir,
+                                    &team::items_request(&worktrees),
+                                    team::ITEMS_LIMIT,
+                                    &mut log(id.clone()),
+                                ),
+                            };
+                            if let Some(hub) = weak.upgrade() {
+                                hub.team.lock().unwrap().take_items(&id, reply, &asked);
+                                hub.wake();
+                            }
+                        }),
+                    );
+                }
+                drop(hub);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
     }
 
     /// Passes a request on to the window. False when there is none.

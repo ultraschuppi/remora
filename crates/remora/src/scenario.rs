@@ -29,6 +29,9 @@
 //!                           with auto update `waiting COMMIT`, `paused WHY`, and
 //!                           `restarting COMMIT` (the warning before the restart, from
 //!                           time 0; a scenario never restarts anything)
+//! team {"header":["acme sso login ends in 40m: remora login acme-sso"],"words":{"header":["widget.x: staging some"]}}
+//!                           what team programs say, in place of asking any: header
+//!                           lines, and words for worktrees by their name
 //! ```
 //!
 //! Times work the same for all three kinds of line. Escapes in output text: `\e` (ESC),
@@ -46,7 +49,7 @@ pub enum Event {
     Output(Vec<u8>),
     /// The JSON an agent hook passes on.
     Hook(String),
-    Pr(Option<Pr>),
+    Pr(Box<Option<Pr>>),
     /// Restored by remora with its last turn cut off.
     Interrupted,
     /// What the agent cost so far, in micro-dollars.
@@ -76,6 +79,8 @@ pub struct Scenario {
     pub launchers: Vec<crate::board::Launcher>,
     /// Where updating remora itself stands, when the scenario says.
     pub update: Option<crate::hub::Update>,
+    /// What team programs say, when the scenario says (words by worktree name).
+    pub team: Option<crate::board::TeamView>,
     /// The header shows the warning before a restart, as from time 0.
     pub countdown: bool,
 }
@@ -116,7 +121,7 @@ fn apply(session: &Session, event: &Event) {
     match event {
         Event::Output(bytes) => session.feed(bytes),
         Event::Hook(json) => session.hook(json),
-        Event::Pr(pr) => session.set_pr(pr.clone()),
+        Event::Pr(pr) => session.set_pr((**pr).clone()),
         Event::Interrupted => session.mark_interrupted(),
         Event::Cost(micro) => session.set_cost(*micro),
         Event::End => session.end(),
@@ -129,6 +134,7 @@ impl Scenario {
         let mut worktrees = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
+        let mut team = None;
         let mut countdown = false;
         let mut others = Vec::new();
         let mut launchers = Vec::new();
@@ -187,6 +193,12 @@ impl Scenario {
                 launchers.push(one.pop().ok_or_else(|| err("not a launcher".into()))?);
                 continue;
             }
+            if let Some(rest) = line.strip_prefix("team ") {
+                let value: serde_json::Value =
+                    serde_json::from_str(rest).map_err(|e| err(format!("team: {e}")))?;
+                team = Some(crate::board::TeamView::from_json(&value));
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("update ") {
                 use crate::hub::Update;
                 let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -237,7 +249,7 @@ impl Scenario {
             let event = match kind {
                 '@' => Event::Output(unescape(text).map_err(err)?),
                 '^' => Event::Hook(text.trim().to_string()),
-                '%' => Event::Pr(Some(pr_from(text).map_err(err)?)),
+                '%' => Event::Pr(Box::new(Some(pr_from(text).map_err(err)?))),
                 '!' if text.trim() == "interrupted" => Event::Interrupted,
                 '!' => match text.trim().strip_prefix("cost ") {
                     Some("unknown") => Event::Cost(None),
@@ -279,6 +291,7 @@ impl Scenario {
             worktrees,
             nested,
             update,
+            team,
             countdown,
             others,
             launchers,
@@ -319,6 +332,17 @@ impl Scenario {
         hub.set_launchers(self.launchers.clone());
         if let Some(update) = &self.update {
             hub.set_update(update.clone());
+        }
+        if let Some(team) = &self.team {
+            let words = team
+                .words
+                .iter()
+                .map(|(name, w)| (crate::hub::group_key(&folder(name)), w.clone()))
+                .collect();
+            hub.show_team(crate::board::TeamView {
+                header: team.header.clone(),
+                words,
+            });
         }
         if self.countdown {
             hub.show_countdown(0);

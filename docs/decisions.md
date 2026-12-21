@@ -345,3 +345,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     Origin's default branch is fetched first and a failed fetch refuses with the reason,
     rather than cutting from a ref that may be old: the user asked for what origin has
     now; the ticket's author agreed.
+
+65. **Team programs, protocol 1: a program the user names brings a team's data** (#66,
+    contract in `docs/team-programs.md`, agreed with the ticket's author). No team's code
+    in remora: one process per call, JSON in and out, a time limit per call, at most one
+    call of each kind per program at a time, a failed answer is `?`. Logins in the header,
+    built from labels and numbers only (a status output can hold a token); switches as
+    words on the worktree heading, chosen by remora from cells (`changed_at` per stage),
+    so the "most pressing first" rule lives in one place. The first word keeps room before
+    the branch and the whole badge, as it is what needs the user; the title gives way in
+    the middle. Metric lines wait for protocol 2. Pins live in the program, seen times in
+    remora. `remora login` is the only way a login starts.

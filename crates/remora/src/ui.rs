@@ -48,6 +48,8 @@ impl Rect {
 }
 
 const NEED: [u8; 3] = [0xe8, 0x5d, 0x52];
+/// News: something changed that the user did not do. The colour of "unseen".
+const NEWS: [u8; 3] = [0x7a, 0xa6, 0xda];
 /// Where a terminal was drawn: corner, cell width and height, rows and columns.
 type Drawn = (f32, f32, f32, f32, u16, u16);
 
@@ -58,7 +60,7 @@ fn light(state: State) -> [u8; 3] {
     match state {
         State::NeedsYou => NEED,
         State::Working => [0xe7, 0xc5, 0x47],
-        State::Unseen => [0x7a, 0xa6, 0xda],
+        State::Unseen => NEWS,
         State::Idle | State::Ended | State::Dormant => [0x5c, 0x5c, 0x66],
     }
 }
@@ -255,6 +257,41 @@ pub fn clip(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// The same, cut in the middle, so that both ends stay: `widget.ne…staging some`.
+pub fn clip_middle(text: &str, max_chars: usize) -> String {
+    let n = text.chars().count();
+    if n <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let tail = (max_chars - 1) / 2;
+    let head = max_chars - 1 - tail;
+    let chars: Vec<char> = text.chars().collect();
+    let mut s: String = chars[..head].iter().collect();
+    s.push('…');
+    s.extend(&chars[n - tail..]);
+    s
+}
+
+/// A team word in at most `max` characters: `title: staging some`, with the title cut in
+/// the middle so that what changed stays whole. None when even that does not fit.
+fn fit_word(word: &str, max: usize) -> Option<String> {
+    if word.chars().count() <= max {
+        return Some(word.to_string());
+    }
+    let (title, what) = word.rsplit_once(": ")?;
+    let room = max.checked_sub(what.chars().count() + 2)?;
+    (room >= WORD_TITLE_MIN).then(|| format!("{}: {what}", clip_middle(title, room)))
+}
+
+/// A word's title is cut down to this, and no further.
+const WORD_TITLE_MIN: usize = 8;
+/// The room a heading keeps for its first team word, before the branch and the whole
+/// badge: what changed needs the user more than either.
+const WORD_ROOM: usize = 32;
+
 /// One key of the bottom line: what to press and what it does there. When the line is
 /// too short, the highest `rank` gives way first. A `chord` is pressed with Ctrl+Shift;
 /// the line names that once, before the first chord.
@@ -427,6 +464,8 @@ pub struct Ui {
     pub confirm_quit: Option<String>,
     /// What the header says about a newer remora: "update: 3 new commits".
     pub update: Option<String>,
+    /// What the team programs say: header lines and words on worktree headings.
+    pub team: crate::board::TeamView,
     /// The worktrees of the repository that are not on the board, for find.
     pub others: Vec<Other>,
     /// The user's launchers, for `l`.
@@ -467,6 +506,7 @@ impl Ui {
             confirm_close: false,
             confirm_quit: None,
             update: None,
+            team: Default::default(),
             others: Vec::new(),
             launchers: Vec::new(),
             message: None,
@@ -826,6 +866,11 @@ impl Ui {
         let fits = |b: &Option<Badge>| name_len + len(b) <= room + 2;
         let short = [short, number].into_iter().find(fits).flatten();
         let room = room.saturating_sub(len(&short));
+        let words = self.team.words_of(&group.key);
+        let keep = words
+            .first()
+            .map_or(0, |w| w.chars().count().min(WORD_ROOM) + 2);
+        let room = room.saturating_sub(keep);
         let branch_len = branch.as_ref().map_or(0, |b| b.chars().count() + 2);
         let (parent, name, _) = heading_fit(room, &group.name, parent, branch_len);
         let mut left = room;
@@ -848,12 +893,23 @@ impl Ui {
             x += r.text(x, y, px, tone(badge.tone), &badge.text) + m.cw * 2.0;
         }
         // At the right end, what its agents cost together, where that fits.
-        if let Some(sum) = group_cost(tiles.iter().map(|t| t.cost())) {
+        let sum = group_cost(tiles.iter().map(|t| t.cost()));
+        let mut end = head.x + head.w - pad;
+        if let Some(sum) = sum {
             let w = r.text_width(px, sum.chars().count());
-            let at = head.x + head.w - pad - w;
-            if at >= x {
-                r.text(at, y, px, DIM, &sum);
+            if end - w >= x {
+                r.text(end - w, y, px, DIM, &sum);
+                end -= w + m.cw * 2.0;
             }
+        }
+        // What the team programs say about it: news, never a light. The title gives way
+        // in the middle; what changed stays whole.
+        for word in words {
+            let room = ((end - x) / m.cw).max(0.0) as usize;
+            let Some(word) = fit_word(word, room) else {
+                break;
+            };
+            x += r.text(x, y, px, NEWS, &word) + m.cw * 2.0;
         }
     }
 
@@ -1341,13 +1397,25 @@ impl Ui {
             if !self.others.is_empty() {
                 let n = self.others.len();
                 let what = if n == 1 { "worktree" } else { "worktrees" };
-                r.text(x, y, px, DIM, &format!("{n} other {what}: / to find"));
+                x += r.text(x, y, px, DIM, &format!("{n} other {what}: / to find")) + m.cw * 3.0;
             }
-            // News about remora itself, at the right end: never a light, never loud.
+            // News about remora itself, at the right end: never a light, never loud. Before
+            // it, what team programs say (a login that ends), as far as there is room.
+            let mut end = w - margin;
             if let Some(note) = &self.update {
                 let note = clip(note, 60);
-                let x = w - margin - note.chars().count() as f32 * m.cw;
-                r.text(x, y, px, DIM, &note);
+                end -= note.chars().count() as f32 * m.cw;
+                r.text(end, y, px, DIM, &note);
+                end -= m.cw * 3.0;
+            }
+            for line in self.team.header.iter().rev() {
+                let line = clip(line, 80);
+                let at = end - line.chars().count() as f32 * m.cw;
+                if at < x {
+                    break;
+                }
+                r.text(at, y, px, TEXT, &line);
+                end = at - m.cw * 3.0;
             }
             let parents = parent_names(&list);
             for band in &plan.bands {
