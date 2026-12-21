@@ -883,6 +883,7 @@ impl Hub {
                 tick += 1;
                 if tick.is_multiple_of(5) {
                     hub.find_agents();
+                    hub.read_costs();
                 }
                 let now = hub.saved();
                 seen = if now == seen.0 {
@@ -1119,6 +1120,18 @@ impl Hub {
     pub fn find_agents(&self) {
         if let Some(dir) = hooks::claude_dir() {
             self.find_agents_in(&dir.join("sessions"));
+        }
+    }
+
+    /// Reads what each agent's conversation cost so far from its transcript.
+    pub fn read_costs(&self) {
+        let Some(projects) = hooks::claude_dir().map(|d| d.join("projects")) else {
+            return;
+        };
+        for s in self.list() {
+            if let Some(id) = s.conversation() {
+                s.set_cost(crate::cost::session_cost(&projects, &id));
+            }
         }
     }
 

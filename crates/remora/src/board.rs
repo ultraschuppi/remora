@@ -218,6 +218,8 @@ pub trait Tile {
     fn state(&self) -> State;
     /// A few words on the state: why the agent waits, or the tool it is using.
     fn note(&self) -> Option<String>;
+    /// What the agent cost so far: "$1.42".
+    fn cost(&self) -> Option<String>;
     /// Where it works: folder and branch.
     fn place(&self) -> Option<String>;
     /// The state of what the work there produced: its pull request and checks.

@@ -286,6 +286,7 @@ fn describe(session: &Session) -> Value {
         "title": session.title(),
         "state": session.state().name(),
         "note": session.note(),
+        "cost": session.cost(),
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),

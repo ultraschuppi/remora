@@ -162,6 +162,8 @@ struct Shared {
     last_hook: Option<u64>,
     /// Claude Code's own name for the conversation running here, from its hooks.
     agent_id: Option<String>,
+    /// What that conversation cost so far, in micro-dollars, as last read.
+    cost: Option<u64>,
     /// What was started here, as far as remora can start it again.
     kind: Kind,
 }
@@ -245,6 +247,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         pr: None,
         last_hook: None,
         agent_id: None,
+        cost: None,
         spun_out: Vec::new(),
         found_agent: None,
         pr_touched: false,
@@ -649,6 +652,24 @@ impl Session {
         self.pty.as_ref().and_then(|p| p.pid)
     }
 
+    /// The conversation of Claude Code running here: from its hooks, else found below.
+    pub fn conversation(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        s.agent_id.clone().or_else(|| s.found_agent.clone())
+    }
+
+    /// What its conversation cost so far, in micro-dollars, when known.
+    pub fn set_cost(&self, cost: Option<u64>) {
+        self.shared.lock().unwrap().cost = cost;
+    }
+
+    /// "$1.42" while an agent runs here and its cost is known.
+    pub fn cost(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        s.agent.as_ref().filter(|_| !s.exited)?;
+        s.cost.map(crate::cost::text)
+    }
+
     /// Says which conversation of Claude Code runs below this terminal, if any.
     pub fn set_found_agent(&self, id: Option<String>) {
         self.shared.lock().unwrap().found_agent = id;
@@ -770,6 +791,9 @@ impl Session {
         let mut s = self.shared.lock().unwrap();
         s.last_hook = Some(now);
         if let Some(id) = text("session_id") {
+            if s.agent_id.as_deref() != Some(&id) {
+                s.cost = None;
+            }
             s.agent_id = Some(id);
         }
         if let Some(cwd) = text("cwd") {
@@ -912,6 +936,9 @@ impl Tile for Arc<Session> {
     }
     fn note(&self) -> Option<String> {
         Session::note(self)
+    }
+    fn cost(&self) -> Option<String> {
+        Session::cost(self)
     }
     fn group(&self) -> Group {
         Session::group(self)

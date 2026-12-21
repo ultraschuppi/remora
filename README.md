@@ -335,6 +335,7 @@ looked at, also halfway through the zoom:
 - `hub.rs`: all sessions. `scenario.rs`: scripted sessions on a timeline, hook events
   included.
 - `hooks.rs`: the link to Claude Code: the `remora hook` command and the settings entries.
+- `cost.rs`: what an agent's conversation cost so far, from its transcript and list prices.
 - `git.rs`: worktrees and branches read from git's files, and the pull request of a branch
   from `gh`.
 - `control.rs`: what the user can do, as commands. Keys, tests and image scripts all go

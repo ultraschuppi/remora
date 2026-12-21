@@ -67,6 +67,7 @@ struct Mirror {
     title: String,
     state: State,
     note: Option<String>,
+    cost: Option<String>,
     place: Option<String>,
     fixed: bool,
     badge: Option<Badge>,
@@ -86,6 +87,9 @@ impl Tile for Mirror {
     }
     fn note(&self) -> Option<String> {
         self.note.clone()
+    }
+    fn cost(&self) -> Option<String> {
+        self.cost.clone()
     }
     fn place(&self) -> Option<String> {
         self.place.clone()
@@ -169,6 +173,7 @@ impl Board {
                     .and_then(|s| State::parse(&s))
                     .unwrap_or(State::Idle),
                 note: text("note"),
+                cost: text("cost"),
                 place: text("place"),
                 fixed: item["fixed"].as_bool().unwrap_or(false),
                 group: Group {

@@ -214,10 +214,14 @@ fn tone(tone: Tone) -> [u8; 3] {
 
 /// The few words on the right of a tile's strip: the state, and what hooks added to it.
 fn label(session: &dyn Tile, state: State) -> String {
-    match (state, session.note()) {
+    let label = match (state, session.note()) {
         (State::NeedsYou, Some(why)) => why,
         (State::Working, Some(tool)) => format!("working \u{b7} {tool}"),
         _ => word(state).to_string(),
+    };
+    match session.cost() {
+        Some(cost) => format!("{label} \u{b7} {cost}"),
+        None => label,
     }
 }
 
