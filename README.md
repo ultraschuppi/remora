@@ -90,8 +90,13 @@ line stand your launchers that take the link, each with the first prompt it woul
 arrows pick one, `Enter` starts Claude Code with that prompt and model beside the
 selected terminal (or in the worktree without one).
 
-remora brings no launchers: they are yours, in `launchers.json` in the state folder. It
-is read again each time, so an edit counts at once. A broken entry is left out.
+remora brings no launchers. They come from two places, read again each time, so an edit
+counts at once; a broken entry is left out:
+
+- yours, in `launchers.json` in the state folder, offered everywhere (marked `mine`);
+- a repository's, in `.remora/launchers.json` of its worktree, offered only when a
+  terminal of that worktree is selected (marked `repo`). Commit it, and the team has the
+  same launchers.
 
     [
       {"label": "Help", "match": "https://chat.example.com/archives/",

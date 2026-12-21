@@ -623,13 +623,20 @@ impl Ui {
         let rows = found.len().min(8);
         let bw = (m.cw * 72.0 + 2.0 * pad).min(w - 4.0 * pad);
         let fits = match input.launch {
-            true => launches(&self.launchers, &input.text),
+            true => launches(&self.launchers, here(list, self.cursor), &input.text),
             false => Vec::new(),
         };
+        // The picked launcher's prompt, whole: it is what the agent is told first.
+        let cols = ((bw - 2.0 * pad) / m.cw).max(1.0) as usize;
+        let whole = fits
+            .get(input.pick.min(fits.len().saturating_sub(1)))
+            .map(|(_, prompt)| wrap_whole(prompt, cols))
+            .unwrap_or_default();
         let extra = match (input.find, input.parent) {
             (true, _) => rows,
             (_, true) => picks.len().clamp(1, 8),
-            _ if input.launch => fits.len().clamp(1, 8),
+            _ if input.launch && whole.is_empty() => fits.len().clamp(1, 8),
+            _ if input.launch => fits.len().min(8) + 1 + whole.len(),
             _ => 1,
         };
         let bh = m.ch * (1 + extra) as f32 + (extra as f32 + 2.0) * pad * 0.5 + pad;
@@ -675,7 +682,7 @@ impl Ui {
         if input.launch {
             let note = match (self.launchers.is_empty(), input.text.trim().is_empty()) {
                 (true, _) => {
-                    "no launchers yet: add them to launchers.json in remora's state folder"
+                    "no launchers yet: add them to .remora/launchers.json or remora's state folder"
                 }
                 (_, true) => "paste a link: the launchers that take it show here",
                 _ => "no launcher takes this link",
@@ -691,9 +698,25 @@ impl Ui {
                 let mut x = bx + pad;
                 x += r.text(x, y, px, TEXT, &clip(&l.label, 20)) + m.cw * 2.0;
                 x += r.text(x, y, px, DIM, l.model.unwrap_or("default")) + m.cw * 2.0;
+                let from = if l.repo.is_some() { "repo" } else { "mine" };
+                x += r.text(x, y, px, DIM, from) + m.cw * 2.0;
                 let room = ((bx + bw - pad - x) / m.cw).max(0.0) as usize;
                 r.text(x, y, px, DIM, &clip(prompt, room));
                 y += m.ch + pad * 0.5;
+            }
+            if !whole.is_empty() {
+                y += m.ch + pad * 0.5;
+                r.text(
+                    bx + pad,
+                    y - m.ch - pad * 0.25,
+                    px,
+                    DIM,
+                    "enter starts an agent with:",
+                );
+                for part in &whole {
+                    r.text(bx + pad, y, px, TEXT, part);
+                    y += m.ch + pad * 0.5;
+                }
             }
             return;
         }
@@ -1185,11 +1208,14 @@ impl Ui {
             }
             Cmd::Up if input.launch => input.pick = input.pick.saturating_sub(1),
             Cmd::Down if input.launch => {
-                let last = launches(&self.launchers, &input.text).len().clamp(1, 8) - 1;
+                let last = launches(&self.launchers, here(items, self.cursor), &input.text)
+                    .len()
+                    .clamp(1, 8)
+                    - 1;
                 input.pick = (input.pick + 1).min(last);
             }
             Cmd::Open if input.launch => {
-                let fits = launches(&self.launchers, &input.text);
+                let fits = launches(&self.launchers, here(items, self.cursor), &input.text);
                 let Some((l, prompt)) = fits.get(input.pick.min(fits.len().saturating_sub(1)))
                 else {
                     // The line stays: the link can be fixed.
@@ -1616,6 +1642,29 @@ fn fits(words: &[String], hay: &str) -> bool {
     words.iter().all(|word| hay.contains(word.as_str()))
 }
 
+/// A prompt in lines of at most `cols` characters, nothing left out: its own line breaks
+/// kept, other control characters shown as spaces.
+fn wrap_whole(text: &str, cols: usize) -> Vec<String> {
+    let cols = cols.max(1);
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let chars: Vec<char> = line
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if chars.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(chars.chunks(cols).map(|c| c.iter().collect::<String>()));
+    }
+    out
+}
+
+/// The group key of the item at `cursor`, whose repository's launchers count.
+fn here(items: &[Item], cursor: usize) -> Option<&str> {
+    items.get(cursor).map(|i| i.group.key.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1769,6 +1818,18 @@ mod tests {
             right > w * 0.85 || bottom > h * 0.85,
             "fills the window one way: right {right}, bottom {bottom}"
         );
+    }
+
+    #[test]
+    fn a_prompt_is_wrapped_whole_never_clipped() {
+        let prompt = "/review https://chat.example.com/t/C1/p2\nthen tell me\tall";
+        let lines = wrap_whole(prompt, 10);
+        assert_eq!(
+            lines.concat().replace(' ', ""),
+            prompt.replace(['\n', '\t', ' '], "")
+        );
+        assert!(lines.iter().all(|l| l.chars().count() <= 10), "{lines:?}");
+        assert_eq!(lines[lines.len() - 2..], ["then tell ", "me all"]);
     }
 
     #[test]

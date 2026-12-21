@@ -58,9 +58,17 @@ pub struct Hub {
     /// once; without a file (a scenario), the list given.
     launchers_file: Mutex<Option<PathBuf>>,
     launchers: Mutex<Vec<crate::board::Launcher>>,
-    /// When and how long the launchers file was at the last read (None: never read).
+    /// Each launchers file read: its time and size then, and what it held.
     #[allow(clippy::type_complexity)]
-    launchers_seen: Mutex<Option<Option<(Option<std::time::SystemTime>, u64)>>>,
+    launchers_seen: Mutex<
+        HashMap<
+            PathBuf,
+            (
+                Option<(Option<std::time::SystemTime>, u64)>,
+                Vec<crate::board::Launcher>,
+            ),
+        >,
+    >,
     /// True once remora is closing: the saved list stays as it is.
     frozen: AtomicBool,
     /// Where `persist` writes.
@@ -197,7 +205,7 @@ impl Hub {
             others: Mutex::new(Vec::new()),
             launchers_file: Mutex::new(None),
             launchers: Mutex::new(Vec::new()),
-            launchers_seen: Mutex::new(None),
+            launchers_seen: Mutex::new(HashMap::new()),
             frozen: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
@@ -332,28 +340,61 @@ impl Hub {
         self.others.lock().unwrap().clone()
     }
 
-    /// The user's launchers for `L`. A missing or broken file gives none. The file is
-    /// read again only when it changed, since this is asked for on every frame.
+    /// The launchers for `L`: the user's own (a missing or broken file gives none), then
+    /// those in `.remora/launchers.json` of each worktree on the board, marked with its
+    /// group key. Each file is read again only when it changed, since this is asked for
+    /// on every frame.
     pub fn launchers(&self) -> Vec<crate::board::Launcher> {
-        let file = self.launchers_file.lock().unwrap().clone();
-        let mut launchers = self.launchers.lock().unwrap();
-        if let Some(file) = file {
-            let stamp = std::fs::metadata(&file)
-                .ok()
-                .map(|m| (m.modified().ok(), m.len()));
-            let mut seen = self.launchers_seen.lock().unwrap();
-            if *seen != Some(stamp) {
-                *seen = Some(stamp);
-                *launchers = std::fs::read_to_string(&file)
-                    .ok()
-                    .and_then(|t| serde_json::from_str(&t).ok())
-                    .map(|v| crate::board::Launcher::parse_all(&v))
-                    .unwrap_or_default();
+        use crate::board::Launcher;
+        let mut all = match self.launchers_file.lock().unwrap().clone() {
+            Some(file) => self.read_launchers(&file),
+            None => self.launchers.lock().unwrap().clone(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for dir in self.list().iter().filter_map(|s| s.group_dir()) {
+            let key = group_key(&dir);
+            if !seen.insert(key.clone()) {
+                continue;
             }
+            let theirs = self.read_launchers(&dir.join(".remora").join("launchers.json"));
+            // Someone else's text, shown whole before it starts anything: kept short
+            // enough to read.
+            let theirs = theirs
+                .into_iter()
+                .filter(|l| l.prompt.chars().count() <= REPO_PROMPT);
+            all.extend(theirs.map(|l| Launcher {
+                repo: Some(key.clone()),
+                ..l
+            }));
         }
-        launchers.clone()
+        all
     }
 
+    /// One launchers file, from the cache while its time and size are the same.
+    fn read_launchers(&self, file: &Path) -> Vec<crate::board::Launcher> {
+        let stamp = std::fs::metadata(file)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        let mut cache = self.launchers_seen.lock().unwrap();
+        if let Some((at, launchers)) = cache.get(file) {
+            if *at == stamp {
+                return launchers.clone();
+            }
+        }
+        let launchers: Vec<crate::board::Launcher> = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .map(|v| crate::board::Launcher::parse_all(&v))
+            .unwrap_or_default()
+            .into_iter()
+            // Where a launcher comes from is remora's to say, not the file's.
+            .map(|l| crate::board::Launcher { repo: None, ..l })
+            .collect();
+        cache.insert(file.to_path_buf(), (stamp, launchers.clone()));
+        launchers
+    }
+
+    /// Sets the user's launchers; for scenarios and tests, which have no state folder.
     pub fn set_launchers(&self, launchers: Vec<crate::board::Launcher>) {
         *self.launchers.lock().unwrap() = launchers;
     }
@@ -362,7 +403,6 @@ impl Hub {
     pub fn set_others(&self, others: Vec<(PathBuf, Option<String>)>) {
         *self.others.lock().unwrap() = others;
     }
-
     /// Puts a worktree off the board on it, for good: its tile, selected by the caller.
     /// `key` is its group key.
     pub fn bring_in(&self, key: &str) -> Option<Arc<Session>> {
@@ -1134,6 +1174,9 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 }
 
 /// How long a pull request that was looked up counts as known.
+/// The longest prompt a repository's launcher may have.
+const REPO_PROMPT: usize = 400;
+
 const PR_FRESH: Duration = Duration::from_secs(90);
 /// How soon a pull request is looked at again after a push or a `gh pr` command.
 const PR_AGAIN: Duration = Duration::from_secs(15);
@@ -1865,6 +1908,39 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join(".git"), format!("gitdir: {}\n", wt.display())).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_repository_brings_launchers_marked_by_remora_and_short_enough_to_read() {
+        let root = std::env::temp_dir()
+            .join("remora-test")
+            .join("hub-repo-launchers");
+        let _ = std::fs::remove_dir_all(&root);
+        let shop = root.join("shop");
+        std::fs::create_dir_all(shop.join(".remora")).unwrap();
+        let long = "x".repeat(REPO_PROMPT + 1);
+        let file = serde_json::json!([
+            {"label": "Review", "match": "https://chat.example.com/", "prompt": "/review {url}",
+             "repo": "/somewhere/else"},
+            {"label": "Long", "match": "https://chat.example.com/", "prompt": long},
+        ]);
+        std::fs::write(shop.join(".remora/launchers.json"), file.to_string()).unwrap();
+        let hub = Hub::new(Clock::real(), || {});
+        let mine = r#"[{"label":"Help","match":"https://chat.example.com/","prompt":"/help {url}","repo":"/x"}]"#;
+        hub.set_launchers(crate::board::Launcher::parse_all(
+            &serde_json::from_str(mine).unwrap(),
+        ));
+        let shell = hub.spawn(&[], Some(&shop)).unwrap();
+        let all = hub.launchers();
+        let labels: Vec<_> = all.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["Help", "Review"], "the long prompt is left out");
+        assert_eq!(
+            all[1].repo,
+            Some(group_key(&shop)),
+            "remora says where it is from"
+        );
+        shell.kill();
+        hub.cleanup();
     }
 
     #[test]

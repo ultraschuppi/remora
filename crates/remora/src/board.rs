@@ -81,6 +81,9 @@ pub struct Launcher {
     pub prompt: String,
     /// One of `MODELS`; None for Claude Code's own default.
     pub model: Option<&'static str>,
+    /// The worktree whose `.remora/launchers.json` holds it; None for the user's own.
+    /// It is offered only there.
+    pub repo: Option<String>,
 }
 
 impl Launcher {
@@ -99,6 +102,7 @@ impl Launcher {
                 pattern: text("match")?,
                 prompt: text("prompt")?,
                 model,
+                repo: text("repo"),
             };
             pieces(&l.pattern)?;
             Some(l)
@@ -117,6 +121,7 @@ impl Launcher {
             "match": self.pattern,
             "prompt": self.prompt,
             "model": self.model.unwrap_or("default"),
+            "repo": self.repo,
         })
     }
 
@@ -174,9 +179,16 @@ fn pieces(pattern: &str) -> Option<Vec<(String, Option<String>)>> {
 }
 
 /// The launchers that take this line, with their prompts.
-pub fn launches<'a>(launchers: &'a [Launcher], line: &str) -> Vec<(&'a Launcher, String)> {
+/// The launchers that take this line, for a worktree with group key `here`: the user's
+/// own and those of that worktree's repository.
+pub fn launches<'a>(
+    launchers: &'a [Launcher],
+    here: Option<&str>,
+    line: &str,
+) -> Vec<(&'a Launcher, String)> {
     launchers
         .iter()
+        .filter(|l| l.repo.is_none() || l.repo.as_deref() == here)
         .filter_map(|l| Some((l, l.prompt_for(line)?)))
         .collect()
 }
@@ -559,14 +571,14 @@ mod tests {
     fn a_launcher_takes_the_links_its_pattern_fits_and_fills_the_prompt() {
         let all = Launcher::parse_all(&serde_json::json!([
             {"label": "Help", "match": "https://chat.example.com/t/", "prompt": "/thread-helper {url} {text}"},
-            {"label": "Steward", "match": "https://code.example.com/acme/shop/pull/{n}", "prompt": "/steward {n}", "model": "opus"},
+            {"label": "Steward", "match": "https://code.example.com/acme/shop/pull/{n}", "prompt": "/steward {n}", "model": "opus", "repo": "/w/shop"},
             {"label": "no prompt", "match": "https://x.example/"},
             {"label": "bad model", "match": "https://x.example/", "prompt": "p", "model": "gpt"},
             {"label": "open hole", "match": "https://x.example/{n", "prompt": "p"},
         ]));
         assert_eq!(all.len(), 2, "broken entries are left out: {all:?}");
         let fits = |line: &str| -> Vec<(String, String)> {
-            launches(&all, line)
+            launches(&all, Some("/w/shop"), line)
                 .into_iter()
                 .map(|(l, p)| (l.label.clone(), p))
                 .collect()
@@ -584,6 +596,11 @@ mod tests {
             "the link may go on after the pattern"
         );
         assert_eq!(all[1].model, Some("opus"));
+        let link = "https://code.example.com/acme/shop/pull/42";
+        assert!(
+            launches(&all, Some("/w/blog"), link).is_empty(),
+            "a repository's launcher is offered only in its own worktree"
+        );
         assert!(
             fits("https://code.example.com/acme/shop/pull/").is_empty(),
             "an empty hole"
