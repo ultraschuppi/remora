@@ -824,7 +824,7 @@ impl Hub {
     }
 
     /// Looks for new commits upstream of the checkout this remora was built from: now,
-    /// and then once an hour. Each look is one `git fetch`.
+    /// and then every ten minutes. Each look is one `git fetch`.
     pub fn watch_updates(self: &Arc<Hub>) {
         let build = crate::update::Build::this();
         let Some(source) = build.source.clone() else {
@@ -841,11 +841,11 @@ impl Hub {
             let builder: crate::update::SharedBuilder = Arc::new(crate::update::cargo_build);
             hub.look_for_update(found.ok(), auto, &build.branch, builder);
             drop(hub);
-            std::thread::sleep(Duration::from_secs(3600));
+            std::thread::sleep(Duration::from_secs(600));
         });
     }
 
-    /// What one hourly look found: `behind` commits upstream (None: could not tell). With
+    /// What one look found: `behind` commits upstream (None: could not tell). With
     /// auto update on, new commits are pulled and built at once, and remora restarts
     /// into them once no agent is in a turn; unless the checkout is not on the branch it
     /// was built from, or holds changes. Off, the header only counts them.

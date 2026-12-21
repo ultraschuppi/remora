@@ -154,7 +154,7 @@ Calls made by agents while building remora, newest last. One short entry each: w
 44. **No downloads: remora updates from its own source checkout.** Until remora is
     public there are no CI builds or releases (the repository is private, and its CI
     minutes are a quota). A build notes its checkout (`build.rs`); remora fetches there
-    hourly and counts new commits upstream. An update pulls fast-forward only and never
+    every ten minutes (owner, after #42; first hourly) and counts new commits upstream. An update pulls fast-forward only and never
     over uncommitted changes, then runs `cargo build --release` and `cargo xtask web`; a
     browser view that cannot be built is said, not fatal. On Windows the running
     `remora.exe` is renamed aside first, since it cannot be overwritten. Only a real run
@@ -225,7 +225,7 @@ Calls made by agents while building remora, newest last. One short entry each: w
 52. **Auto update is the owner's opt-in, and only ever moves forward on its own branch**
     (#42; earlier the owner wanted no update shortcut, and updates by hand stay the
     default). `remora auto-update on` writes `settings.json` in the state folder; the
-    hourly look reads it, so no restart is needed to switch. It pulls only on the
+    look (every ten minutes) reads it, so no restart is needed to switch. It pulls only on the
     branch the running remora was built from and only without uncommitted changes;
     anything else pauses it with the reason. After a build it asks for the same
     restart as `ctl restart --when-idle`, so no turn is cut off. A failed build stays a
