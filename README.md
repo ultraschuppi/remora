@@ -178,6 +178,7 @@ you.
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | drag with the mouse | mark text in the terminal in focus |
+| `Ctrl`+click (macOS `Cmd`+click) on a link | open it in the browser: `http`/`https` only, whole also where the terminal wrapped it |
 | `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |

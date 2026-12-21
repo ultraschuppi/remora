@@ -61,6 +61,11 @@ impl App {
     fn apply(&mut self, cmd: Cmd) {
         let (w, h) = self.size();
         self.ctl.apply(cmd, w, h);
+        if let Some(url) = self.ctl.link.take() {
+            if let Err(e) = crate::control::open_link(&url) {
+                self.ctl.ui.message = Some(e);
+            }
+        }
         self.redraw();
     }
 
@@ -286,7 +291,15 @@ impl ApplicationHandler<()> for App {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
-            } => self.drag_from = None,
+            } => {
+                // Ctrl+click (Cmd+click on macOS) without a drag opens a link there.
+                let here = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
+                let held = self.mods.control_key() || self.mods.super_key();
+                if let (true, Some(from), true) = (held, self.drag_from, self.drag_from == here) {
+                    self.apply(Cmd::Link(from.0, from.1));
+                }
+                self.drag_from = None;
+            }
             WindowEvent::MouseWheel { delta, .. } if self.ctl.ui.mode == Mode::Focus => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,

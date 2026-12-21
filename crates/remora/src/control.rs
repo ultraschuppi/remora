@@ -19,6 +19,8 @@ pub struct Control {
     pub ui: Ui,
     /// Text the user copied, until the window puts it on the clipboard.
     pub copied: Option<String>,
+    /// A link the user clicked, until the window hands it to the browser.
+    pub link: Option<String>,
     /// How many terminals waited for the user when `attention` last looked.
     waiting: usize,
     /// The terminal the cursor is on, and the one it was on before.
@@ -34,6 +36,7 @@ impl Control {
             hub,
             ui: Ui::new(mode, 1.0),
             copied: None,
+            link: None,
             waiting: 0,
             current: None,
             before: None,
@@ -211,6 +214,9 @@ impl Control {
                     self.copied = Some(text);
                 }
             }
+            Effect::Link(i, row, col) => {
+                self.link = list[i].with_screen(|s| crate::board::url_at(s, row, col));
+            }
             Effect::Scroll(i, pages) => {
                 let (_, rows) = list[i].grid();
                 // One line stays in sight, to keep one's place.
@@ -296,6 +302,29 @@ pub fn busy_text(busy: &[Arc<Session>], doing: &str) -> String {
         "{who} mid-turn: {}. {doing} cuts {them} off.",
         names.join(", ")
     )
+}
+
+/// Hands a link to the system's browser. Only links `allowed_url` lets through, and
+/// never through a shell: the link is one argument of a program that opens it.
+pub fn open_link(url: &str) -> Result<(), String> {
+    if !crate::board::allowed_url(url) {
+        return Err("not a web link".into());
+    }
+    let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+        ("rundll32", vec!["url.dll,FileProtocolHandler", url])
+    } else if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot open the link: {e}"))
 }
 
 #[cfg(test)]
@@ -1040,6 +1069,23 @@ worktree spare spike/search
             s.kill();
         }
         ctl.hub.cleanup();
+    }
+
+    #[test]
+    fn a_click_with_ctrl_on_a_link_hands_it_to_the_window_and_only_in_focus() {
+        let text = "session docs\n@0 build done: https://ci.example/runs/42\\r\\n\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 100);
+        ctl.sync();
+        run(&mut ctl, "link:0,20");
+        assert_eq!(ctl.link, None, "the overview has no terminal to click into");
+        run(&mut ctl, "open link:0,20");
+        assert_eq!(ctl.link.as_deref(), Some("https://ci.example/runs/42"));
+        ctl.link = None;
+        run(&mut ctl, "link:0,2");
+        assert_eq!(ctl.link, None, "no link there");
     }
 
     #[test]

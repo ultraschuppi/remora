@@ -1162,6 +1162,7 @@ impl Ui {
                     return Effect::None;
                 }
                 Cmd::Copy => return Effect::Copy(self.cursor, self.selection.take()),
+                Cmd::Link(row, col) => return Effect::Link(self.cursor, row, col),
                 Cmd::Scroll(pages) => return Effect::Scroll(self.cursor, pages),
                 _ => {}
             }

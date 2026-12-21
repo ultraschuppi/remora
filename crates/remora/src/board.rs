@@ -177,6 +177,9 @@ pub enum Cmd {
     /// Mark text in the terminal in focus: from row and column to row and column of what
     /// it shows, both ends included.
     Select(u16, u16, u16, u16),
+    /// Open the link at this row and column of the terminal in focus, if there is one
+    /// (a click with Ctrl, or Cmd on macOS, that did not drag).
+    Link(u16, u16),
     /// Copy the marked text; with nothing marked, all the terminal shows.
     Copy,
     /// To the terminal before or after this one in the same worktree.
@@ -239,6 +242,12 @@ impl Cmd {
                         [r1, c1, r2, c2] => Cmd::Select(r1, c1, r2, c2),
                         _ => return Err(format!("bad command {word}")),
                     }
+                } else if let Some(at) = word.strip_prefix("link:") {
+                    let cells: Vec<u16> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+                    match cells[..] {
+                        [r, c] => Cmd::Link(r, c),
+                        _ => return Err(format!("bad command {word}")),
+                    }
                 } else if let Some(n) = word.strip_prefix("sibling:") {
                     Cmd::Sibling(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("work:") {
@@ -273,6 +282,8 @@ pub enum Effect {
     StartAt(usize, bool),
     /// Copy from the session at this index: the marked cells, or all it shows.
     Copy(usize, Option<Span>),
+    /// Open the link at this row and column of the tile at this index (`url_at`).
+    Link(usize, u16, u16),
     /// Make a new worktree from the line the user filled in (`Ui::submitted`), coming from
     /// the worktree of the tile at this index.
     NewWork(usize),
@@ -311,6 +322,95 @@ pub fn copy_text(screen: &vt100::Screen, span: Option<Span>) -> String {
     lines.join("\n").trim_end().to_string()
 }
 
+/// The web link at a row and column of the screen, joined over the rows the terminal
+/// wrapped it across. Only what `allowed_url` lets through.
+pub fn url_at(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    if row >= rows || col >= cols {
+        return None;
+    }
+    // The whole logical line: up while the row above ran on into this one, down while
+    // this one runs on.
+    let mut first = row;
+    while first > 0 && screen.row_wrapped(first - 1) {
+        first -= 1;
+    }
+    let mut last = row;
+    while last + 1 < rows && screen.row_wrapped(last) {
+        last += 1;
+    }
+    // Its characters, each with the cell it stands in.
+    let mut chars: Vec<(char, (u16, u16))> = Vec::new();
+    for r in first..=last {
+        for c in 0..cols {
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let text = cell.contents();
+            let mut it = text.chars();
+            let ch = it.next().unwrap_or(' ');
+            chars.push((ch, (r, c)));
+        }
+    }
+    let line: String = chars.iter().map(|(ch, _)| *ch).collect();
+    let at = chars.iter().position(|(_, cell)| *cell == (row, col))?;
+    let text: Vec<char> = line.chars().collect();
+    for start in (0..=at).rev() {
+        let rest: String = text[start..].iter().take(8).collect();
+        if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+            continue;
+        }
+        let mut end = start;
+        while end < text.len() && !ends_link(text[end]) {
+            end += 1;
+        }
+        // Punctuation after a link belongs to the sentence; a `)` only when unopened.
+        while end > start {
+            let last = text[end - 1];
+            let opened = |o: char, c: char| {
+                let s = &text[start..end];
+                s.iter().filter(|x| **x == o).count() >= s.iter().filter(|x| **x == c).count()
+            };
+            let drop = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => true,
+                ')' => !opened('(', ')'),
+                ']' => !opened('[', ']'),
+                _ => false,
+            };
+            if !drop {
+                break;
+            }
+            end -= 1;
+        }
+        if at >= end {
+            return None;
+        }
+        let url: String = text[start..end].iter().collect();
+        return allowed_url(&url).then_some(url);
+    }
+    None
+}
+
+fn ends_link(ch: char) -> bool {
+    ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '`' | '{' | '}' | '|')
+}
+
+/// A link remora opens: `http` or `https` with a host, no whitespace or control
+/// character, at most 4096 bytes. Nothing else, so a click can never run anything.
+pub fn allowed_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    let host = rest.map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
+    url.len() <= 4096
+        && host.is_some_and(|h| !h.is_empty() && !h.starts_with(':') && !h.contains('@'))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Pasted text as the program in a terminal expects it.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
@@ -330,5 +430,70 @@ pub fn window_title(states: &[State]) -> String {
         0 => "remora".to_string(),
         1 => "1 needs you \u{b7} remora".to_string(),
         n => format!("{n} need you \u{b7} remora"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(cols: u16, text: &str) -> vt100::Parser {
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new(nz(6), nz(cols), 0);
+        p.process(text.as_bytes());
+        p
+    }
+
+    #[test]
+    fn a_link_opens_whole_also_where_the_terminal_wrapped_it() {
+        // 20 columns: the link runs over three rows.
+        let p = screen(20, "see https://example.com/a/very/long/path?x=1, ok");
+        let s = p.screen();
+        let whole = Some("https://example.com/a/very/long/path?x=1".to_string());
+        assert_eq!(url_at(s, 0, 4), whole, "its first letter");
+        assert_eq!(url_at(s, 1, 0), whole, "on the wrapped row");
+        assert_eq!(url_at(s, 2, 3), whole, "on the last row");
+        assert_eq!(url_at(s, 0, 1), None, "the word before");
+        assert_eq!(
+            url_at(s, 2, 4),
+            None,
+            "the comma after it is not part of it"
+        );
+        assert_eq!(url_at(s, 5, 0), None, "an empty row");
+        assert_eq!(url_at(s, 9, 0), None, "outside the screen");
+        // A line break the program wrote ends the link; that is not a wrap.
+        let p = screen(40, "https://example.com/a\r\nb");
+        assert_eq!(url_at(p.screen(), 1, 0), None);
+        assert_eq!(
+            url_at(p.screen(), 0, 0).as_deref(),
+            Some("https://example.com/a")
+        );
+    }
+
+    #[test]
+    fn only_web_links_with_a_host_open() {
+        let at = |text: &str| url_at(screen(80, text).screen(), 0, 2);
+        assert_eq!(
+            at("(https://a.example/x_(y))").as_deref(),
+            Some("https://a.example/x_(y)")
+        );
+        assert_eq!(
+            at("(https://a.example/x)").as_deref(),
+            Some("https://a.example/x")
+        );
+        assert_eq!(
+            at("<http://localhost:3000/>").as_deref(),
+            Some("http://localhost:3000/")
+        );
+        assert_eq!(at("file:///etc/passwd"), None);
+        assert_eq!(at("javascript:alert(1)"), None);
+        assert_eq!(at("ssh://host/x"), None);
+        assert_eq!(at("https:///nohost"), None);
+        assert!(!allowed_url("https://user@evil.example/"));
+        assert!(!allowed_url(&format!(
+            "https://a.example/{}",
+            "x".repeat(4100)
+        )));
+        assert!(allowed_url("https://example.com"));
     }
 }

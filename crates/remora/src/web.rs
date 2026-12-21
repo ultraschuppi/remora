@@ -32,6 +32,18 @@ const FRAME_SIZE: u8 = 1;
 const FRAME_SCREEN: u8 = 2;
 
 /// Hands text to the browser's clipboard. It may refuse, outside a key press or click.
+/// A link in a new tab, by the browser's own handling; the page gets no hold on it.
+fn open_link(url: &str) {
+    if let Some(window) = web_sys::window() {
+        let open = js_sys::Reflect::get(&window, &"open".into())
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+        if let Some(open) = open {
+            let _ = open.call3(&window, &url.into(), &"_blank".into(), &"noopener".into());
+        }
+    }
+}
+
 fn write_clipboard(text: &str) {
     let clipboard = web_sys::window()
         .and_then(|w| js_sys::Reflect::get(&w, &"navigator".into()).ok())
@@ -380,6 +392,13 @@ impl App {
             }
             // This view keeps its own history, from the moment it connected.
             Effect::Scroll(i, pages) => self.scroll(ids[i], pages, true),
+            Effect::Link(i, row, col) => {
+                let board = self.board.borrow();
+                let url = crate::board::url_at(board.mirrors[i].parser.screen(), row, col);
+                if let Some(url) = url {
+                    open_link(&url);
+                }
+            }
             Effect::Copy(i, span) => {
                 let board = self.board.borrow();
                 let text = copy_text(board.mirrors[i].parser.screen(), span);
@@ -514,7 +533,15 @@ impl ApplicationHandler<()> for App {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
-            } => self.drag_from = None,
+            } => {
+                let here = self.ui.cell_at(self.mouse.0, self.mouse.1);
+                let mods = self.mods.get();
+                let held = mods.control_key() || mods.super_key();
+                if let (true, Some(from), true) = (held, self.drag_from, self.drag_from == here) {
+                    self.apply(Cmd::Link(from.0, from.1));
+                }
+                self.drag_from = None;
+            }
             WindowEvent::MouseWheel { delta, .. } if self.ui.mode == Mode::Focus => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
@@ -662,6 +689,33 @@ pub fn start() -> Result<(), JsValue> {
         )?;
     }
     on_key.forget();
+    // A click carries its own modifier keys (Ctrl+click opens a link): take them from it,
+    // also when no key event came first.
+    let on_mouse = {
+        let mods = mods.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let held = |key: &str| {
+                js_sys::Reflect::get(&ev, &key.into())
+                    .ok()
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            };
+            let mut state = ModifiersState::empty();
+            state.set(ModifiersState::CONTROL, held("ctrlKey"));
+            state.set(ModifiersState::SHIFT, held("shiftKey"));
+            state.set(ModifiersState::ALT, held("altKey"));
+            state.set(ModifiersState::SUPER, held("metaKey"));
+            mods.set(state);
+        })
+    };
+    for kind in ["pointerdown", "pointerup", "mousedown", "mouseup"] {
+        target.add_event_listener_with_callback_and_bool(
+            kind,
+            on_mouse.as_ref().unchecked_ref(),
+            true,
+        )?;
+    }
+    on_mouse.forget();
 
     // A paste arrives as the browser's own event; no key press carries the text.
     let pasted = Rc::new(RefCell::new(None));

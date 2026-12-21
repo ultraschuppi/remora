@@ -207,3 +207,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     is not documented, so when it changes this finds nothing and the shell comes back
     as a shell, as before. `sysinfo` (process part only) gives the process tree on all
     three systems.
+50. **Links open on Ctrl+click (Cmd+click), only web links, never through a shell** (#39).
+    A plain click and a drag stay what they were: focus and marking. The link is read
+    from what the terminal shows, joined over rows the terminal wrapped (not over line
+    breaks the program wrote: those may be a new line). Only `http`/`https` with a
+    host, no user part, no whitespace or control character, at most 4096 bytes. The
+    window hands it as one argument to `rundll32 url.dll,FileProtocolHandler`, `open`
+    or `xdg-open`; the browser view calls `window.open(url, "_blank", "noopener")`.
+    OSC 8 links are not kept by the terminal parser, so they do not open yet.

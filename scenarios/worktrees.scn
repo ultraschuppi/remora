@@ -61,7 +61,7 @@ branch docs/api-v3
 @0 \e[1m> bring the API reference in line with v3\e[0m\n\n
 @+500 \e[32m●\e[0m Edit docs/api/orders.md\n\e[32m●\e[0m Run make docs-check\n  \e[32mok\e[0m 348 links, 0 broken\n\n
 ^+2000 {"hook_event_name":"Stop"}
-@+0 Both pages now match the v3 routes.\n\n> 
+@+0 Both pages now match the v3 routes. Preview: https://docs.example/api/v3/orders\n\n> 
 
 under billing-invoices billing
 worktree spike-search spike/search {"number":19,"state":"merged"}
