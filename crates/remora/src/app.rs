@@ -128,11 +128,13 @@ impl App {
             }
             "c" if (ctrl_shift || cmd) && focus => self.copy(),
             "v" if (ctrl_shift || cmd) && focus => {
-                if let (Some(session), Ok(text)) = (
-                    self.ctl.selected(),
-                    arboard::Clipboard::new().and_then(|mut c| c.get_text()),
-                ) {
-                    session.paste(&text);
+                if let Some(session) = self.ctl.selected() {
+                    match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                        Ok(text) => session.paste(&text),
+                        // No text, an image say: send Ctrl+V, and Claude Code reads
+                        // the image from the clipboard itself.
+                        Err(_) => session.write(b"\x16"),
+                    }
                 }
             }
             "=" | "+" if ctrl || cmd => self.set_zoom(self.ctl.ui.zoom * 1.1),
