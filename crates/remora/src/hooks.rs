@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn the_conversation_below_a_terminal_is_read_only_from_its_own_process() {
         let dir = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("claude-sessions");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -504,7 +504,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str, content: Option<&str>) -> PathBuf {
-        let dir = std::env::temp_dir().join("remora-test").join(name);
+        let dir = std::env::temp_dir().join(crate::test_dir()).join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.json");

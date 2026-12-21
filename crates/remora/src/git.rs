@@ -482,7 +482,7 @@ pub(crate) mod tests {
 
     /// A repository with one linked worktree, as git lays it out.
     pub(crate) fn repo(name: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join("remora-test").join(name);
+        let root = std::env::temp_dir().join(crate::test_dir()).join(name);
         let _ = std::fs::remove_dir_all(&root);
         let main = root.join("shop");
         let linked = root.join("shop-fix");

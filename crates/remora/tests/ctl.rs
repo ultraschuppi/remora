@@ -266,7 +266,7 @@ fn next_list(ws: &mut tungstenite::WebSocket<TcpStream>, wanted: impl Fn(&Value)
 #[test]
 fn a_worktree_made_with_ctl_stands_under_the_one_it_was_made_off() {
     let root = std::env::temp_dir()
-        .join("remora-test")
+        .join(remora_ui::test_dir())
         .join("ctl-worktree-parent");
     let _ = std::fs::remove_dir_all(&root);
     let main = root.join("shop");

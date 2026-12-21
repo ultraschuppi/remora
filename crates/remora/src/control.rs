@@ -1132,7 +1132,7 @@ worktree spare spike/search
     #[test]
     fn a_asks_for_the_model_and_a_first_prompt_beside_a_terminal_and_on_a_bare_tile() {
         let root = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("ctl-agent-model");
         let _ = std::fs::remove_dir_all(&root);
         let (here, bare) = (root.join("shop"), root.join("spare"));
@@ -1226,7 +1226,9 @@ worktree spare spike/search
 
     #[test]
     fn a_line_open_at_a_restart_comes_back_with_what_was_typed() {
-        let dir = std::env::temp_dir().join("remora-test").join("ctl-line");
+        let dir = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("ctl-line");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("line.json");
@@ -1280,7 +1282,9 @@ worktree spare spike/search
 
     #[test]
     fn side_by_side_gives_each_terminal_its_columns_grid_and_back() {
-        let root = std::env::temp_dir().join("remora-test").join("ctl-beside");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("ctl-beside");
         let _ = std::fs::remove_dir_all(&root);
         let (shop, docs) = (root.join("shop"), root.join("docs"));
         std::fs::create_dir_all(&shop).unwrap();
@@ -1334,7 +1338,9 @@ worktree spare spike/search
 
     #[test]
     fn shift_l_starts_an_agent_from_a_pasted_link_by_the_launcher_picked() {
-        let root = std::env::temp_dir().join("remora-test").join("ctl-launch");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("ctl-launch");
         let _ = std::fs::remove_dir_all(&root);
         let here = root.join("shop");
         std::fs::create_dir_all(&here).unwrap();

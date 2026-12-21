@@ -837,7 +837,9 @@ mod tests {
 
     #[test]
     fn a_second_remora_on_the_same_state_folder_stops_and_changes_nothing() {
-        let root = std::env::temp_dir().join("remora-test").join("state-lock");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("state-lock");
         let _ = std::fs::remove_dir_all(&root);
         let one = root.join("one");
         let held = lock_state_in(&one).unwrap();
