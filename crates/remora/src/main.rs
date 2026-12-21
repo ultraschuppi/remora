@@ -307,7 +307,8 @@ fn run(a: Args) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 hub.reap();
-                ran |= hub.list().iter().any(|s| !s.dormant);
+                // The hub's own note too: a terminal closed between two looks still ran.
+                ran |= hub.ran() || hub.list().iter().any(|s| !s.dormant);
                 let done = ran && (hub.deserted() || hub.done_unwatched());
                 if done || hub.restart_due() {
                     break;

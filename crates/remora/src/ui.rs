@@ -1153,6 +1153,11 @@ impl Ui {
         let parent = parent_names(others).swap_remove(index);
         if let Some(place) = session
             .place()
+            // A tile named after its folder (one without a terminal) shows only its branch.
+            .map(|p| match p.strip_prefix(&format!("{title} @ ")) {
+                Some(branch) => branch.to_string(),
+                None => p,
+            })
             .filter(|p| z >= 1.0 && !title.contains(p.as_str()))
             .map(|p| full_name(&p, parent.as_deref()))
         {

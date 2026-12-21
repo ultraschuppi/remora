@@ -54,6 +54,27 @@ fn ctl(state: &std::path::Path, args: &[&str]) -> (bool, String) {
     (out.status.success(), text)
 }
 
+/// Stops the remora registered in a state folder when the test ends, failed or not.
+struct StopOnDrop(std::path::PathBuf);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let Some(pid) = instance_pid(&self.0) else {
+            return;
+        };
+        let pid = pid.to_string();
+        let _ = if cfg!(windows) {
+            std::process::Command::new("taskkill")
+                .args(["/PID", &pid, "/T", "/F"])
+                .output()
+        } else {
+            std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .output()
+        };
+    }
+}
+
 /// The pid in the state folder's instance note, once there is one.
 fn instance_pid(state: &std::path::Path) -> Option<u64> {
     let text = std::fs::read_to_string(state.join("instance.json")).ok()?;
@@ -78,6 +99,8 @@ fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
         .join("remora-test")
         .join("serve-restart");
     let _ = std::fs::remove_dir_all(&state);
+    // Whatever happens, the remora this test started does not outlive it.
+    let _stop = StopOnDrop(state.clone());
     // Your shell, remembered in the state folder.
     let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
         .args(["serve"])
