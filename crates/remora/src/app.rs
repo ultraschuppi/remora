@@ -52,8 +52,9 @@ impl App {
     fn fit(&mut self) {
         if let Some(gpu) = &self.gpu {
             let (w, h) = gpu.size();
-            let (cols, rows) = self.ctl.ui.grid(&gpu.renderer, w, h);
-            self.ctl.hub.resize_all(cols, rows);
+            let r = &gpu.renderer;
+            self.ctl
+                .fit(|ui, items| (ui.grids(r, w, h, items), ui.grid(r, w, h)));
         }
         self.redraw();
     }
@@ -66,7 +67,8 @@ impl App {
                 self.ctl.ui.message = Some(e);
             }
         }
-        self.redraw();
+        // Side by side or not, and which terminals: each gets the grid it is shown with.
+        self.fit();
     }
 
     /// For the commands that start a session: they also work while a terminal is in focus.

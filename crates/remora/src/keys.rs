@@ -149,6 +149,7 @@ pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("j") => Some(Cmd::Next),
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("f") => Some(Cmd::Find),
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("l") => Some(Cmd::Back),
+        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("s") => Some(Cmd::Beside),
         Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("w") => Some(Cmd::NewWork),
         Key::Named(NamedKey::ArrowLeft) if ctrl_shift => Some(Cmd::Sibling(-1)),
         Key::Named(NamedKey::ArrowRight) if ctrl_shift => Some(Cmd::Sibling(1)),

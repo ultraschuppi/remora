@@ -61,6 +61,15 @@ impl Control {
         }
     }
 
+    /// Gives every terminal the grid the view wants for it: the whole window's, or a
+    /// column's while it stands beside others. `grids` says, for the list in board order,
+    /// what each gets (the window knows the font) and the whole window's grid.
+    pub fn fit(&self, grids: impl Fn(&Ui, &[crate::board::Item]) -> (Vec<(u16, u16)>, (u16, u16))) {
+        let list = self.hub.list();
+        let (each, full) = grids(&self.ui, &crate::board::items(&list));
+        self.hub.resize_each(full, &list, &each);
+    }
+
     pub fn sync(&mut self) {
         let list = self.hub.list();
         self.ui.cursor = self.ui.cursor.min(list.len().saturating_sub(1));
@@ -1069,6 +1078,60 @@ worktree spare spike/search
         ctl.ui.mode = Mode::Overview;
         run(&mut ctl, "agent cancel");
         assert_eq!(started(&ctl), now);
+        for s in ctl.hub.list() {
+            s.kill();
+        }
+        ctl.hub.cleanup();
+    }
+
+    #[test]
+    fn side_by_side_gives_each_terminal_its_columns_grid_and_back() {
+        let root = std::env::temp_dir().join("remora-test").join("ctl-beside");
+        let _ = std::fs::remove_dir_all(&root);
+        let (shop, docs) = (root.join("shop"), root.join("docs"));
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        let hub = Hub::new(Clock::real(), || {});
+        let builder = hub.spawn(&[], Some(&shop)).unwrap();
+        let watcher = hub.spawn(&[], Some(&shop)).unwrap();
+        let other = hub.spawn(&[], Some(&docs)).unwrap();
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        // A stand-in for the window's font: ten pixels a column, twenty a row.
+        let (w, h) = (1200.0, 800.0);
+        let grids = |ui: &Ui, items: &[crate::board::Item]| {
+            let full = ((w / 10.0) as u16, (h / 20.0) as u16);
+            let mut each = vec![full; items.len()];
+            let shown = ui.shown(items);
+            if shown.len() > 1 {
+                for (k, c) in ui.columns(w, h, shown.len()).iter().enumerate() {
+                    each[shown[k]] = ((c.w / 10.0) as u16, (c.h / 20.0) as u16);
+                }
+            }
+            (each, full)
+        };
+        ctl.ui.cursor = ctl
+            .hub
+            .list()
+            .iter()
+            .position(|s| s.id == builder.id)
+            .unwrap();
+        ctl.apply(Cmd::Open, w, h);
+        ctl.apply(Cmd::Beside, w, h);
+        ctl.fit(grids);
+        assert_eq!(builder.grid(), (59, 40), "half the width, less the gap");
+        assert_eq!(watcher.grid(), (59, 40));
+        assert_eq!(
+            other.grid(),
+            (120, 40),
+            "another worktree keeps the whole window"
+        );
+
+        // Off again: everyone has the whole window.
+        ctl.apply(Cmd::Beside, w, h);
+        ctl.fit(grids);
+        assert_eq!(builder.grid(), (120, 40));
+        assert_eq!(watcher.grid(), (120, 40));
         for s in ctl.hub.list() {
             s.kill();
         }

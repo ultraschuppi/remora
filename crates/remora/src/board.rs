@@ -315,6 +315,8 @@ pub enum Cmd {
     Work(i32),
     /// Back to the terminal that was in focus before this one.
     Back,
+    /// In focus: show the worktree's terminals side by side, or only the selected one.
+    Beside,
     /// Open the line that finds a terminal by a few letters.
     Find,
     /// Open the line that makes a new worktree.
@@ -358,6 +360,7 @@ impl Cmd {
             "agent" => Cmd::Agent,
             "copy" => Cmd::Copy,
             "back" => Cmd::Back,
+            "beside" => Cmd::Beside,
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
             "launch" => Cmd::Launch,
