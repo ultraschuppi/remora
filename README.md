@@ -46,7 +46,7 @@ anyway.
 
 ## Updating
 
-remora is built from source; there are no downloads. A build notes the commit, branch and
+remora is built from source; there are no downloads. The browser view shows the same notices. A build notes the commit, branch and
 folder of the checkout it came from (`remora --version`: `remora 0.1.0 (main 1a2b3c4)`).
 At start and once an hour remora runs `git fetch` there; when the branch has moved on
 upstream, the overview's header says so at its right end (`3 new commits for remora:

@@ -189,3 +189,27 @@ fn list_tells_about_a_newer_remora_and_update_needs_a_checkout() {
     );
     assert_eq!(hub.update(), remora_ui::hub::Update::Behind(2));
 }
+
+#[test]
+fn the_browser_view_hears_about_a_newer_remora_with_the_list() {
+    use tungstenite::client::IntoClientRequest;
+    let (hub, web) = board();
+    hub.set_update(remora_ui::hub::Update::Ready("4f2c9e1".into()));
+    let here = format!("http://127.0.0.1:{}", web.port);
+    let mut request = format!("ws://127.0.0.1:{}/ws", web.port)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert("Origin", here.parse().unwrap());
+    headers.insert("Sec-WebSocket-Protocol", web.key().parse().unwrap());
+    let stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
+    let (mut ws, _) = tungstenite::client(request, stream).unwrap();
+    // The list comes first, before any screen.
+    let first = ws.read().unwrap();
+    let list: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+    assert_eq!(
+        list["update"],
+        "remora 4f2c9e1 is built: remora ctl restart"
+    );
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
+}

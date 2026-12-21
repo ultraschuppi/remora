@@ -98,6 +98,8 @@ struct Board {
     mirrors: Vec<Mirror>,
     /// Something the host wants the user to read.
     message: Option<String>,
+    /// The host's news about remora itself, for the header.
+    update: Option<String>,
     /// True once the connection to the host is gone.
     closed: bool,
 }
@@ -113,6 +115,7 @@ impl Board {
         let Some(list) = value["sessions"].as_array() else {
             return;
         };
+        self.update = value["update"].as_str().map(str::to_string);
         let mut old = std::mem::take(&mut self.mirrors);
         for item in list {
             let Some(id) = item["id"].as_u64().map(|id| id as u32) else {
@@ -267,6 +270,15 @@ impl App {
         }
         if let Some(message) = self.board.borrow_mut().message.take() {
             self.ui.message = Some(message);
+        }
+        // News about remora itself: in the header while it holds, said once when it comes
+        // (not while an update runs), as in the window.
+        let update = self.board.borrow().update.clone();
+        if update != self.ui.update {
+            if let Some(news) = update.as_ref().filter(|n| !n.starts_with("updating")) {
+                self.ui.message = Some(news.clone());
+            }
+            self.ui.update = update;
         }
         let newest = ids.iter().copied().max().unwrap_or(0);
         let arrived = (newest > self.newest).then_some(newest);
