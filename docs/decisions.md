@@ -280,3 +280,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     next remora opens it again, once. Scenarios can show the warning
     (`update restarting COMMIT`) but never ask for a restart, since a scenario can run
     in a live window.
+
+58. **A team's review state comes from GitHub, never from the chat** (from the old app,
+    which read the review channel with a borrowed chat token). The team's agent already
+    mirrors the review onto the pull request: a link line in the body, a label on a
+    reviewed head, a comment after a test. `.remora/pr.json` in the team's repository
+    names those words, so remora holds no team's names and needs no chat sign-in. `t`
+    opens the thread link; the badge gains `reviewed`, `merge: click`, `auto-merge`,
+    `tested` and `not tested`. Comments are fetched only when `done_comment` is set.

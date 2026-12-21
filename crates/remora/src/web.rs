@@ -71,6 +71,8 @@ struct Mirror {
     fixed: bool,
     badge: Option<Badge>,
     short_badge: Option<Badge>,
+    /// The review thread of its pull request.
+    thread: Option<String>,
     group: Group,
     parser: vt100::Parser,
 }
@@ -182,6 +184,7 @@ impl Board {
                     text: text.to_string(),
                     tone: Tone::parse(item["badge"]["tone"].as_str().unwrap_or("")),
                 }),
+                thread: text("thread"),
                 parser,
             });
         }
@@ -429,6 +432,10 @@ impl App {
                     open_link(&url);
                 }
             }
+            Effect::Thread(i) => match self.board.borrow().mirrors[i].thread.clone() {
+                Some(url) => open_link(&url),
+                None => self.ui.message = Some(crate::board::NO_THREAD.into()),
+            },
             Effect::Copy(i, span) => {
                 let board = self.board.borrow();
                 let text = copy_text(board.mirrors[i].parser.screen(), span);

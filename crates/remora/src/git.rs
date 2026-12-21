@@ -83,6 +83,77 @@ pub struct Pr {
     pub review: String,
     /// GitHub says it cannot be merged as it is: the base moved and the same lines changed.
     pub conflict: bool,
+    /// The link of the line in its body that starts with `PrRules::thread_line`.
+    pub thread: Option<String>,
+    /// It has `PrRules::ready_label`: the team's review is done for its head.
+    pub ready: bool,
+    /// GitHub merges it by itself once it may.
+    pub auto_merge: bool,
+    /// Merged, and a comment starts with `PrRules::done_comment`. None: not asked for, or
+    /// not merged.
+    pub tested: Option<bool>,
+}
+
+/// What a repository says about its pull requests, in `.remora/pr.json` of the worktree:
+/// `{"thread_line": "Review thread: ", "ready_label": "ready", "done_comment": "## Tested"}`.
+/// Each key is optional. The words are the team's, so they live in its repository.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrRules {
+    pub thread_line: Option<String>,
+    pub ready_label: Option<String>,
+    pub done_comment: Option<String>,
+}
+
+impl PrRules {
+    pub fn parse(v: &Value) -> PrRules {
+        let text = |key: &str| {
+            v[key]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+        };
+        PrRules {
+            thread_line: text("thread_line"),
+            ready_label: text("ready_label"),
+            done_comment: text("done_comment"),
+        }
+    }
+
+    /// From the worktree `dir`; a missing or broken file gives none.
+    pub fn read(dir: &Path) -> PrRules {
+        std::fs::read_to_string(dir.join(".remora").join("pr.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .map(|v| PrRules::parse(&v))
+            .unwrap_or_default()
+    }
+
+    /// The fields `gh pr view --json` must give for these rules.
+    fn fields(&self) -> String {
+        let mut fields = String::from(
+            "number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,autoMergeRequest",
+        );
+        if self.thread_line.is_some() {
+            fields.push_str(",body");
+        }
+        if self.ready_label.is_some() {
+            fields.push_str(",labels");
+        }
+        // Every comment on every lookup: so only when a repository asks for it.
+        if self.done_comment.is_some() {
+            fields.push_str(",comments");
+        }
+        fields
+    }
+}
+
+/// A link that opens as it is: `https://`, a host, no space or control character.
+fn plain_link(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("https://")?;
+    let ok = !rest.is_empty()
+        && !rest.starts_with('/')
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then(|| text.to_string())
 }
 
 impl Pr {
@@ -96,11 +167,20 @@ impl Pr {
             checks: text("checks", "none"),
             review: text("review", "none"),
             conflict: v["conflict"].as_bool().unwrap_or(false),
+            thread: v["thread"].as_str().and_then(plain_link),
+            ready: v["ready"].as_bool().unwrap_or(false),
+            auto_merge: v["auto_merge"].as_bool().unwrap_or(false),
+            tested: v["tested"].as_bool(),
         })
     }
 
     /// From `gh pr view --json number,state,isDraft,reviewDecision,statusCheckRollup,mergeable`.
     pub fn from_gh(v: &Value) -> Option<Pr> {
+        Pr::from_gh_by(v, &PrRules::default())
+    }
+
+    /// The same, with the repository's rules and the fields they asked for.
+    pub fn from_gh_by(v: &Value, rules: &PrRules) -> Option<Pr> {
         let state = match v["state"].as_str()? {
             "MERGED" => "merged",
             "CLOSED" => "closed",
@@ -145,6 +225,31 @@ impl Pr {
             review: review.into(),
             // UNKNOWN while GitHub still works it out: no word rather than a guess.
             conflict: v["mergeable"].as_str() == Some("CONFLICTING"),
+            thread: rules.thread_line.as_deref().and_then(|start| {
+                let body = v["body"].as_str()?;
+                body.lines()
+                    .find_map(|l| l.trim_end().strip_prefix(start))
+                    .and_then(|link| plain_link(link.trim()))
+            }),
+            ready: rules.ready_label.as_deref().is_some_and(|want| {
+                v["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|l| l["name"].as_str() == Some(want))
+            }),
+            auto_merge: v["autoMergeRequest"].is_object(),
+            tested: rules
+                .done_comment
+                .as_deref()
+                .filter(|_| state == "merged")
+                .map(|start| {
+                    v["comments"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|c| c["body"].as_str().is_some_and(|b| b.starts_with(start)))
+                }),
         })
     }
 
@@ -171,12 +276,41 @@ impl Pr {
                 }
                 _ => {}
             }
+            if self.ready {
+                text.push_str(" \u{b7} reviewed");
+            }
+            if self.auto_merge {
+                text.push_str(" \u{b7} auto-merge");
+            } else if self.needs_merge_click() {
+                text.push_str(" \u{b7} merge: click");
+                tone = Tone::Wait;
+            }
             if self.conflict {
                 text.push_str(" \u{b7} conflict");
                 tone = Tone::Bad;
             }
         }
+        match self.tested {
+            Some(true) => {
+                text.push_str(" \u{b7} tested");
+                tone = Tone::Good;
+            }
+            Some(false) => {
+                text.push_str(" \u{b7} not tested");
+                tone = Tone::Wait;
+            }
+            None => {}
+        }
         Badge { text, tone }
+    }
+
+    /// Reviewed, green and mergeable, but nobody turned auto-merge on: one click is left.
+    pub fn needs_merge_click(&self) -> bool {
+        self.state == "open"
+            && self.ready
+            && self.checks == "passing"
+            && !self.conflict
+            && !self.auto_merge
     }
 }
 
@@ -186,13 +320,18 @@ impl Pr {
         let full = self.badge();
         let open = matches!(self.state.as_str(), "open" | "draft");
         let word = match () {
+            _ if self.tested == Some(false) => Some("not tested"),
+            _ if self.tested == Some(true) => Some("tested"),
             _ if !open => Some(self.state.as_str()),
             _ if self.conflict => Some("conflict"),
             _ if self.review == "changes" => Some("changes asked"),
             _ if self.checks == "failing" => Some("checks fail"),
             _ if self.checks == "pending" => Some("checks run"),
             _ if self.state == "draft" => Some("draft"),
+            _ if self.needs_merge_click() => Some("merge: click"),
+            _ if self.auto_merge => Some("auto-merge"),
             _ if self.review == "approved" => Some("approved"),
+            _ if self.ready => Some("reviewed"),
             _ if self.checks == "passing" => Some("checks pass"),
             _ => None,
         };
@@ -209,9 +348,10 @@ impl Pr {
 /// Asks `gh` for the pull request of the branch checked out in `dir`. `None` when gh cannot
 /// say (not installed, not signed in, no network); `Some(None)` when there is no pull request.
 pub fn fetch_pr(dir: &Path) -> Option<Option<Pr>> {
+    let rules = PrRules::read(dir);
     let mut gh = std::process::Command::new("gh");
     gh.args(["pr", "view", "--json"])
-        .arg("number,state,isDraft,reviewDecision,statusCheckRollup,mergeable")
+        .arg(rules.fields())
         .current_dir(dir)
         // Never wait for someone to answer a prompt.
         .env("GH_PROMPT_DISABLED", "1")
@@ -225,7 +365,7 @@ pub fn fetch_pr(dir: &Path) -> Option<Option<Pr>> {
     let out = gh.output().ok()?;
     if out.status.success() {
         let value: Value = serde_json::from_slice(&out.stdout).ok()?;
-        return Some(Pr::from_gh(&value));
+        return Some(Pr::from_gh_by(&value, &rules));
     }
     let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
     said.contains("no pull requests found").then_some(None)
@@ -301,6 +441,92 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&linked).unwrap();
         assert_eq!(worktrees(&main), vec![main]);
         assert!(worktrees(Path::new("/no/such/folder")).is_empty());
+    }
+
+    #[test]
+    fn a_repository_names_its_thread_line_ready_label_and_done_comment() {
+        let rules = PrRules::parse(&json!({"thread_line": "Review thread: ",
+            "ready_label": "ready-for-merge", "done_comment": "## Tried on test"}));
+        let green = json!([{"status": "COMPLETED", "conclusion": "SUCCESS"}]);
+        let pr = |extra: Value| {
+            let mut v = json!({"number": 12, "state": "OPEN", "isDraft": false,
+                               "statusCheckRollup": green.clone()});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Pr::from_gh_by(&v, &rules).unwrap()
+        };
+        let body = "_by a bot_\nReview thread: https://chat.example.com/t/9\n\nFixes the header.";
+        assert_eq!(
+            pr(json!({"body": body})).thread.as_deref(),
+            Some("https://chat.example.com/t/9")
+        );
+        // Only a plain https link with a host opens.
+        for bad in [
+            "Review thread: javascript:alert(1)",
+            "Review thread: https:///x",
+            "Review thread: http://chat.example.com/t/9",
+            "Review thread: https://a b",
+        ] {
+            assert_eq!(pr(json!({"body": bad})).thread, None, "{bad}");
+        }
+        // Without the rule, no thread even with the line.
+        let v = json!({"number": 12, "state": "OPEN", "body": body});
+        assert_eq!(Pr::from_gh(&v).unwrap().thread, None);
+
+        let labelled = json!({"labels": [{"name": "bug"}, {"name": "ready-for-merge"}]});
+        let p = pr(labelled.clone());
+        assert!(p.ready && p.needs_merge_click());
+        assert_eq!(
+            p.badge(),
+            Badge {
+                text: "#12 checks pass \u{b7} reviewed \u{b7} merge: click".into(),
+                tone: Tone::Wait,
+            }
+        );
+        assert_eq!(p.short_badge().text, "#12 merge: click");
+        let mut on = labelled.clone();
+        on["autoMergeRequest"] = json!({"mergeMethod": "SQUASH"});
+        assert_eq!(
+            pr(on.clone()).badge().text,
+            "#12 checks pass \u{b7} reviewed \u{b7} auto-merge"
+        );
+        assert_eq!(pr(on).short_badge().text, "#12 auto-merge");
+        // Not green, a conflict or a draft: no click to offer yet.
+        let mut red = labelled.clone();
+        red["statusCheckRollup"] = json!([{"status": "COMPLETED", "conclusion": "FAILURE"}]);
+        assert!(!pr(red).needs_merge_click());
+        let mut draft = labelled.clone();
+        draft["isDraft"] = json!(true);
+        assert!(!pr(draft).needs_merge_click());
+        assert!(!pr(json!({"labels": [{"name": "bug"}]})).ready);
+
+        // The done comment counts once merged.
+        let comments =
+            |b: &str| json!({"state": "MERGED", "comments": [{"body": "nice"}, {"body": b}]});
+        assert_eq!(
+            pr(comments("## Tried on test\nall good")).tested,
+            Some(true)
+        );
+        let untried = pr(comments("later"));
+        assert_eq!(untried.tested, Some(false));
+        assert_eq!(
+            untried.badge(),
+            Badge {
+                text: "#12 merged \u{b7} not tested".into(),
+                tone: Tone::Wait
+            }
+        );
+        assert_eq!(untried.short_badge().text, "#12 not tested");
+        assert_eq!(
+            pr(json!({"comments": []})).tested,
+            None,
+            "open: not asked yet"
+        );
+        assert_eq!(
+            PrRules::read(Path::new("/no/such/folder")),
+            PrRules::default()
+        );
     }
 
     fn all_green_again() -> Value {

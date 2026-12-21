@@ -86,6 +86,25 @@ a program named on the command line (`remora -- COMMAND`) starts by itself; then
 opens inside it and ends when it has ended. Otherwise the window stays until you close it. If Claude Code is not
 on the PATH, name it in `REMORA_CLAUDE`.
 
+## A team's review on the pull request
+
+A team that reviews in a chat thread, or marks a reviewed head with a label, can tell
+remora how, in `.remora/pr.json` of its repository. Each key is optional; with no file,
+the badge says what GitHub says and nothing more:
+
+    {"thread_line": "Review thread: ", "ready_label": "ready-for-merge",
+     "done_comment": "## Tried on test"}
+
+- `thread_line`: the first line of the pull request's body that starts with it holds the
+  link of its review thread. `t` on the overview opens it (a plain `https://` link only).
+- `ready_label`: the label that says the team's review is done. The badge says
+  `reviewed`, and `merge: click` (yellow) while it is green, free of conflicts and
+  auto-merge is off; `auto-merge` once it is on.
+- `done_comment`: a comment that starts with it says the merged change was tried after
+  the merge. A merged pull request then says `tested`, or `not tested` (yellow).
+
+remora only reads these, with `gh`, and writes nothing.
+
 ## Agents from a link
 
 `L` (Shift+L) on the overview opens a line for a link: a chat thread, a pull request, a
@@ -246,7 +265,7 @@ you.
 | `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
-| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `w` new worktree, `p` pick its parent, `x` close |
+| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `t` review thread of its pull request, `w` new worktree, `p` pick its parent, `x` close |
 | on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
 
 ## Build and run

@@ -308,6 +308,10 @@ impl Control {
             Effect::Link(i, row, col) => {
                 self.link = list[i].with_screen(|s| crate::board::url_at(s, row, col));
             }
+            Effect::Thread(i) => match list[i].pr().and_then(|p| p.thread) {
+                Some(url) => self.link = Some(url),
+                None => self.ui.message = Some(crate::board::NO_THREAD.into()),
+            },
             Effect::Scroll(i, pages) => {
                 let (_, rows) = list[i].grid();
                 // One line stays in sight, to keep one's place.
@@ -1350,6 +1354,31 @@ worktree spare spike/search
         ctl.link = None;
         run(&mut ctl, "link:0,2");
         assert_eq!(ctl.link, None, "no link there");
+    }
+
+    #[test]
+    fn t_opens_the_review_thread_of_the_selected_pull_request() {
+        let text = "session docs\n%0 {\"number\":12,\"state\":\"open\",\"thread\":\"https://chat.example.com/t/9\"}\nsession auth\n%0 {\"number\":13,\"state\":\"open\"}\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 100);
+        ctl.sync();
+        // The cursor follows the session it is on, so pick by session.
+        let pick = |ctl: &mut Control, name: &str| {
+            let list = ctl.hub.list();
+            let i = list.iter().position(|s| s.title() == name).unwrap();
+            ctl.ui.cursor = i;
+            ctl.current = Some(list[i].id);
+        };
+        pick(&mut ctl, "docs");
+        run(&mut ctl, "thread");
+        assert_eq!(ctl.link.as_deref(), Some("https://chat.example.com/t/9"));
+        ctl.link = None;
+        pick(&mut ctl, "auth");
+        run(&mut ctl, "thread");
+        assert_eq!(ctl.link, None, "no thread line in its body");
+        assert_eq!(ctl.ui.message.as_deref(), Some(crate::board::NO_THREAD));
     }
 
     #[test]
