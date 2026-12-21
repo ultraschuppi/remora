@@ -1,7 +1,7 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{items, Cmd, Effect, Item, Other, Span, State, Tile, Tone, MODELS};
+use crate::board::{items, Cmd, Effect, Item, Other, Parent, Span, State, Tile, Tone, MODELS};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -95,6 +95,8 @@ struct Plan {
 pub struct Input {
     /// True to find a terminal, false to make a new worktree.
     pub find: bool,
+    /// True to pick what the selected worktree stands under (then `find` is false).
+    pub parent: bool,
     pub text: String,
     /// Which of the matches Enter goes to.
     pub pick: usize,
@@ -181,6 +183,8 @@ pub struct Ui {
     pub submitted: Option<String>,
     /// The model chosen with it; None for Claude Code's own default.
     pub submitted_model: Option<&'static str>,
+    /// What the user picked for a worktree to stand under, until its owner takes it.
+    pub chosen_parent: Option<Parent>,
     /// The model chosen last time, offered first next time (0: the default).
     last_model: usize,
     anim: Option<(f32, u64)>,
@@ -204,6 +208,7 @@ impl Ui {
             input: None,
             submitted: None,
             submitted_model: None,
+            chosen_parent: None,
             last_model: 0,
             anim: None,
         }
@@ -456,27 +461,39 @@ impl Ui {
         } else {
             Vec::new()
         };
+        let picks = if input.parent {
+            parent_picks(list, self.cursor, &input.text)
+        } else {
+            Vec::new()
+        };
         let rows = found.len().min(8);
         let bw = (m.cw * 72.0 + 2.0 * pad).min(w - 4.0 * pad);
-        let extra = if input.find { rows } else { 1 };
+        let extra = match (input.find, input.parent) {
+            (true, _) => rows,
+            (_, true) => picks.len().clamp(1, 8),
+            _ => 1,
+        };
         let bh = m.ch * (1 + extra) as f32 + (extra as f32 + 2.0) * pad * 0.5 + pad;
         let (bx, by) = (((w - bw) / 2.0).round(), (h * 0.18).round());
         let b = (2.0 * s).round();
         r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
         r.rect(bx, by, bw, bh, STRIP, 1.0);
         let mut y = by + pad;
-        let label = if input.find {
-            "find  "
-        } else {
-            "new worktree  "
+        let label = match (input.find, input.parent) {
+            (true, _) => "find  ".to_string(),
+            (_, true) => {
+                let name = list.get(self.cursor).map_or("", |i| i.group.name.as_str());
+                format!("{} stands under  ", clip(name, 24))
+            }
+            _ => "new worktree  ".to_string(),
         };
         let mut x = bx + pad;
-        x += r.text(x, y, px, DIM, label);
+        x += r.text(x, y, px, DIM, &label);
         if input.text.is_empty() {
-            let hint = if input.find {
-                "a few letters of a name, branch or title"
-            } else {
-                "its name, then what the agent should do first"
+            let hint = match (input.find, input.parent) {
+                (true, _) => "a few letters of a name, branch or title",
+                (_, true) => "a few letters to narrow, arrows, enter",
+                _ => "its name, then what the agent should do first",
             };
             r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
             r.text(x + m.cw, y, px, DIM, hint);
@@ -492,6 +509,35 @@ impl Ui {
             r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
         }
         y += m.ch + pad * 0.5;
+        if input.parent {
+            let pick = input.pick.min(picks.len().saturating_sub(1));
+            if picks.is_empty() {
+                r.text(bx + pad, y, px, DIM, "nothing fits");
+            }
+            for (row, p) in picks.iter().take(8).enumerate() {
+                if row == pick {
+                    r.rect(bx, y - pad * 0.25, bw, m.ch + pad * 0.5, DEFAULT_BG, 1.0);
+                }
+                let mut x = bx + pad;
+                let (name, note) = match p {
+                    Pick::Automatic => ("Automatic".to_string(), "what remora knows".to_string()),
+                    Pick::NoParent => ("No parent".to_string(), "at the top".to_string()),
+                    Pick::Group(i) => (
+                        list[*i].group.name.clone(),
+                        list[*i].group.branch.clone().unwrap_or_default(),
+                    ),
+                };
+                if let Pick::Group(i) = p {
+                    let state = list[*i].state;
+                    x += r.text(x, y, px, light(state), mark(state)) + m.cw;
+                }
+                x += r.text(x, y, px, TEXT, &clip(&name, 28)) + m.cw * 2.0;
+                let room = ((bx + bw - pad - x) / m.cw).max(0.0) as usize;
+                r.text(x, y, px, DIM, &clip(&note, room));
+                y += m.ch + pad * 0.5;
+            }
+            return;
+        }
         if !input.find {
             let from = list.get(self.cursor).map(|i| i.group.name.clone());
             let model = input.model_name().unwrap_or("default");
@@ -829,10 +875,10 @@ impl Ui {
                 message.clone()
             } else if states[self.cursor] == State::Dormant {
                 // A worktree nobody is in: what can be started there.
-                "enter shell here   a agent here   w new worktree off it   x off the board   / find   tab next waiting".to_string()
+                "enter shell here   a agent here   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
             } else {
                 format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
                     self.toggle_key
                 )
             };
@@ -894,6 +940,30 @@ impl Ui {
             Cmd::Erase => {
                 input.text.pop();
                 input.pick = 0;
+            }
+            Cmd::Up if input.parent => input.pick = input.pick.saturating_sub(1),
+            Cmd::Down if input.parent => {
+                let last = parent_picks(items, self.cursor, &input.text)
+                    .len()
+                    .clamp(1, 8)
+                    - 1;
+                input.pick = (input.pick + 1).min(last);
+            }
+            Cmd::Open if input.parent => {
+                let picks = parent_picks(items, self.cursor, &input.text);
+                let pick = input.pick.min(picks.len().saturating_sub(1));
+                self.input = None;
+                let chosen = match picks.get(pick) {
+                    Some(Pick::Automatic) => Parent::Automatic,
+                    Some(Pick::NoParent) => Parent::None,
+                    Some(Pick::Group(i)) => Parent::Group(items[*i].group.key.clone()),
+                    None => {
+                        self.message = Some("nothing fits".into());
+                        return Effect::None;
+                    }
+                };
+                self.chosen_parent = Some(chosen);
+                return Effect::Parent(self.cursor);
             }
             // In the line for a new worktree, Tab (and the arrows) pick the model.
             Cmd::Up if !input.find => {
@@ -991,15 +1061,32 @@ impl Ui {
             Cmd::Find => {
                 self.input = Some(Input {
                     find: true,
+                    parent: false,
                     text: String::new(),
                     pick: 0,
                     model: 0,
                 });
                 return Effect::None;
             }
+            Cmd::Parent => {
+                match items.get(self.cursor).filter(|i| !i.group.key.is_empty()) {
+                    Some(_) => {
+                        self.input = Some(Input {
+                            find: false,
+                            parent: true,
+                            text: String::new(),
+                            pick: 0,
+                            model: 0,
+                        })
+                    }
+                    None => self.message = Some("not in a worktree".into()),
+                }
+                return Effect::None;
+            }
             Cmd::NewWork => {
                 self.input = Some(Input {
                     find: false,
+                    parent: false,
                     text: String::new(),
                     pick: 0,
                     model: self.last_model,
@@ -1149,6 +1236,61 @@ pub fn find(items: &[Item], text: &str) -> Vec<usize> {
         )
     };
     (0..items.len()).filter(|i| fits(&items[*i])).collect()
+}
+
+/// What the parent picker offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Automatic,
+    NoParent,
+    /// The group of the tile at this index (its first).
+    Group(usize),
+}
+
+/// What the worktree of the tile at `cursor` may stand under, fitting a few typed words:
+/// remora's own rules, the top, or any other group but those that stand under it.
+pub fn parent_picks(items: &[Item], cursor: usize, text: &str) -> Vec<Pick> {
+    let Some(me) = items
+        .get(cursor)
+        .map(|i| &i.group)
+        .filter(|g| !g.key.is_empty())
+    else {
+        return Vec::new();
+    };
+    // The groups in board order, each once: (first tile, depth).
+    let mut groups: Vec<(usize, u8)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let key = &item.group.key;
+        if !key.is_empty() && !groups.iter().any(|(g, _)| items[*g].group.key == *key) {
+            groups.push((i, item.group.depth));
+        }
+    }
+    let at = groups
+        .iter()
+        .position(|(g, _)| items[*g].group.key == me.key);
+    // Itself and what stands under it: the groups that follow it, deeper.
+    let skip: Vec<usize> = match at {
+        Some(at) => std::iter::once(at)
+            .chain((at + 1..groups.len()).take_while(|j| groups[*j].1 > me.depth))
+            .collect(),
+        None => Vec::new(),
+    };
+    let words = words(text);
+    let mut picks = Vec::new();
+    if fits(&words, "automatic") {
+        picks.push(Pick::Automatic);
+    }
+    if fits(&words, "no parent") {
+        picks.push(Pick::NoParent);
+    }
+    for (j, (first, _)) in groups.iter().enumerate() {
+        let group = &items[*first].group;
+        let hay = format!("{} {}", group.name, group.branch.as_deref().unwrap_or(""));
+        if !skip.contains(&j) && fits(&words, &hay) {
+            picks.push(Pick::Group(*first));
+        }
+    }
+    picks
 }
 
 /// What find offers: a tile on the board, or a worktree that is not on it.

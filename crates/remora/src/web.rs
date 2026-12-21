@@ -392,6 +392,15 @@ impl App {
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
             }
+            Effect::Parent(i) => {
+                let choice = match self.ui.chosen_parent.take() {
+                    Some(crate::board::Parent::Automatic) => "automatic".to_string(),
+                    Some(crate::board::Parent::None) => "none".to_string(),
+                    Some(crate::board::Parent::Group(key)) => format!("group {key}"),
+                    None => return,
+                };
+                self.send(&format!("parent {} {choice}", ids[i]));
+            }
             Effect::BringIn(j) => {
                 if let Some(other) = self.ui.others.get(j) {
                     let key = other.key.clone();

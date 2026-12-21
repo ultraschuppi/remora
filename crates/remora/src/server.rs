@@ -404,6 +404,22 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                         hub.new_worktree(from.as_deref(), name, prompt, model).err()
                     }
                     ("start", Some(id)) => hub.wake_dormant(id, kind == "agent").err(),
+                    // `parent ID automatic|none|group KEY`: what that worktree stands under.
+                    ("parent", Some(id)) => {
+                        let rest = text.splitn(3, ' ').nth(2).unwrap_or("");
+                        let choice = match rest.split_once(' ') {
+                            Some(("group", key)) => Some(crate::board::Parent::Group(key.into())),
+                            _ if rest == "automatic" => Some(crate::board::Parent::Automatic),
+                            _ if rest == "none" => Some(crate::board::Parent::None),
+                            _ => None,
+                        };
+                        match (hub.get(id), choice) {
+                            (Some(s), Some(choice)) => {
+                                hub.choose_parent(&s.group().key, choice).err()
+                            }
+                            _ => Some("no such worktree or choice".to_string()),
+                        }
+                    }
                     // `bring KEY`: a worktree off the board onto it (KEY may hold spaces).
                     ("bring", _) => {
                         let key = text.split_once(' ').map_or("", |(_, k)| k);

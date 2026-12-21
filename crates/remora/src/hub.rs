@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use crate::board::Group;
+use crate::board::{Group, Parent};
 use crate::git;
 use crate::hooks;
 use crate::session::{default_command, Clock, Kind, Session};
@@ -45,6 +45,11 @@ pub struct Hub {
     own: Mutex<Vec<String>>,
     /// Where `own` is kept between runs.
     own_file: Mutex<Option<PathBuf>>,
+    /// What the user chose a worktree to stand under, by group key: a group, or None for
+    /// the top. Beats every rule of `tree`.
+    choices: Mutex<HashMap<String, Option<String>>>,
+    /// Where `choices` is kept between runs.
+    choices_file: Mutex<Option<PathBuf>>,
     /// True to give every worktree of the repository a tile, as remora once did.
     all_worktrees: AtomicBool,
     /// The worktrees of the repositories around that are not on the board, with branch.
@@ -129,6 +134,7 @@ impl Hub {
             let _ = std::fs::create_dir_all(&dir);
             self.load_parents(dir.join("worktrees.json"));
             self.load_own(dir.join("own-worktrees.json"));
+            self.load_choices(dir.join("parent-choices.json"));
         }
         let weak = Arc::downgrade(self);
         let home = self.home.clone();
@@ -171,6 +177,8 @@ impl Hub {
             hidden: Mutex::new(Vec::new()),
             own: Mutex::new(Vec::new()),
             own_file: Mutex::new(None),
+            choices: Mutex::new(HashMap::new()),
+            choices_file: Mutex::new(None),
             all_worktrees: AtomicBool::new(false),
             others: Mutex::new(Vec::new()),
             frozen: AtomicBool::new(false),
@@ -328,6 +336,83 @@ impl Hub {
         Some(self.add_dormant(&dir, branch.as_deref()))
     }
 
+    /// Reads what the user chose worktrees to stand under. A worktree whose folder is
+    /// gone is forgotten; a missing or broken file means no choices.
+    pub fn load_choices(&self, file: PathBuf) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
+            let mut choices = self.choices.lock().unwrap();
+            for (child, parent) in map {
+                if Path::new(&child).is_dir() {
+                    choices.insert(child, parent.as_str().map(str::to_string));
+                }
+            }
+        }
+        *self.choices_file.lock().unwrap() = Some(file);
+    }
+
+    /// The user's choice of what the group `child` stands under. Refuses a group that
+    /// stands under `child`, which would make a loop.
+    pub fn choose_parent(&self, child: &str, choice: Parent) -> Result<(), String> {
+        let keys = self.group_keys();
+        if !keys.iter().any(|k| k == child) {
+            return Err("no such worktree on the board".into());
+        }
+        let parent = match choice {
+            Parent::Automatic => {
+                self.choices.lock().unwrap().remove(child);
+                self.after_choice();
+                return Ok(());
+            }
+            Parent::None => None,
+            Parent::Group(group) => {
+                if !keys.contains(&group) || group == child {
+                    return Err("no such worktree to stand under".into());
+                }
+                let order = tree(
+                    &keys,
+                    &self.parents.lock().unwrap(),
+                    &self.choices.lock().unwrap(),
+                );
+                if below(&order, child).contains(&group) {
+                    return Err(format!(
+                        "{} stands under {}: that would make a loop",
+                        group.rsplit('/').next().unwrap_or(""),
+                        child.rsplit('/').next().unwrap_or("")
+                    ));
+                }
+                Some(group)
+            }
+        };
+        self.choices
+            .lock()
+            .unwrap()
+            .insert(child.to_string(), parent);
+        self.after_choice();
+        Ok(())
+    }
+
+    fn after_choice(&self) {
+        if let Some(file) = self.choices_file.lock().unwrap().clone() {
+            let choices = self.choices.lock().unwrap();
+            let _ = std::fs::write(file, json!(&*choices).to_string());
+        }
+        self.regroup();
+        self.wake();
+    }
+
+    /// The groups on the board, in the order they first appear.
+    fn group_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for s in self.list() {
+            let key = s.group().key;
+            if !key.is_empty() && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
     /// Says that one worktree came from another, so it is shown under it, this run and
     /// the next.
     pub fn set_parent(&self, child: &Path, parent: &Path) {
@@ -374,7 +459,11 @@ impl Hub {
             }
         }
         let known: Vec<String> = known.into_iter().cloned().collect();
-        let order = tree(&known, &self.parents.lock().unwrap());
+        let order = tree(
+            &known,
+            &self.parents.lock().unwrap(),
+            &self.choices.lock().unwrap(),
+        );
         let place = |key: &String| order.iter().position(|(k, _)| k == key).unwrap_or(0);
         for (session, key) in list.iter().zip(&keys) {
             let name = key.rsplit('/').next().unwrap_or("").to_string();
@@ -1068,7 +1157,12 @@ impl Hub {
 ///    longest such (`shop-auth-tests` under `shop-auth`, that under `shop`).
 ///
 /// Only among the groups that are there; a loop of parents leaves its groups as roots.
-pub fn tree(known: &[String], parents: &HashMap<String, String>) -> Vec<(String, u8)> {
+/// Before all of these comes what the user chose (`choices`): a group, or the top.
+pub fn tree(
+    known: &[String],
+    parents: &HashMap<String, String>,
+    choices: &HashMap<String, Option<String>>,
+) -> Vec<(String, u8)> {
     fn split(key: &str) -> (&str, &str) {
         key.rsplit_once('/').unwrap_or(("", key))
     }
@@ -1088,7 +1182,12 @@ pub fn tree(known: &[String], parents: &HashMap<String, String>) -> Vec<(String,
                 !n.is_empty() && f == folder && name.starts_with(&format!("{n}-"))
             })
             .max_by_key(|k| k.len());
-        said.or(around).or(named).filter(|p| *p != key)
+        let chosen = choices
+            .get(key)
+            .map(|choice| choice.as_ref().and_then(|p| known.iter().find(|k| *k == p)));
+        chosen
+            .unwrap_or_else(|| said.or(around).or(named))
+            .filter(|p| *p != key)
     };
     let mut order: Vec<(&String, u8)> = Vec::new();
     let mut todo: Vec<(&String, u8)> = known
@@ -1112,6 +1211,19 @@ pub fn tree(known: &[String], parents: &HashMap<String, String>) -> Vec<(String,
         }
     }
     order.into_iter().map(|(k, d)| (k.clone(), d)).collect()
+}
+
+/// The groups that stand under `key`, however deep, in an order made by `tree`.
+pub fn below(order: &[(String, u8)], key: &str) -> Vec<String> {
+    let Some(at) = order.iter().position(|(k, _)| k == key) else {
+        return Vec::new();
+    };
+    let depth = order[at].1;
+    order[at + 1..]
+        .iter()
+        .take_while(|(_, d)| *d > depth)
+        .map(|(k, _)| k.clone())
+        .collect()
 }
 
 /// A folder as the key of a group: one spelling whichever way it was written, with
@@ -1267,7 +1379,7 @@ mod tests {
             order.iter().find(|(k, _)| k == key).map(|(_, d)| *d)
         };
         let known = keys(&["/s/a", "/s/a-b-c", "/s/a-b", "/s/ab", "/t/a-x"]);
-        let order = tree(&known, &HashMap::new());
+        let order = tree(&known, &HashMap::new(), &HashMap::new());
         assert_eq!(depth(&order, "/s/a"), Some(0));
         assert_eq!(depth(&order, "/s/a-b"), Some(1));
         assert_eq!(depth(&order, "/s/a-b-c"), Some(2), "under a-b, the longest");
@@ -1282,7 +1394,7 @@ mod tests {
         assert_eq!(names, ["/s/a", "/s/a-b", "/s/a-b-c", "/s/ab", "/t/a-x"]);
         // A parent remora knows wins over the name.
         let parents = HashMap::from([("/s/a-b-c".to_string(), "/s/ab".to_string())]);
-        let order = tree(&known, &parents);
+        let order = tree(&known, &parents, &HashMap::new());
         assert_eq!(depth(&order, "/s/a-b-c"), Some(1));
         let names: Vec<&str> = order.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, ["/s/a", "/s/a-b", "/s/ab", "/s/a-b-c", "/t/a-x"]);
@@ -1291,7 +1403,7 @@ mod tests {
             ("/s/a".to_string(), "/s/a-b".to_string()),
             ("/s/a-b".to_string(), "/s/a".to_string()),
         ]);
-        assert_eq!(tree(&known, &parents).len(), known.len());
+        assert_eq!(tree(&known, &parents, &HashMap::new()).len(), known.len());
     }
 
     #[test]
@@ -1313,7 +1425,7 @@ mod tests {
         let hub = Hub::new(Clock::fixed(), || {});
         hub.load_parents(file.clone());
         let known = vec![group_key(&main), group_key(&child)];
-        let order = tree(&known, &hub.parents.lock().unwrap());
+        let order = tree(&known, &hub.parents.lock().unwrap(), &HashMap::new());
         assert_eq!(order[1], (group_key(&child), 1));
         assert!(!hub.parents.lock().unwrap().contains_key(&group_key(&gone)));
         assert!(!std::fs::read_to_string(&file).unwrap().contains("old"));
@@ -1343,6 +1455,69 @@ mod tests {
         assert_eq!(steward.group().depth, 1);
         let order: Vec<String> = hub.list().iter().map(|s| s.name.clone()).collect();
         assert_eq!(order[0], "maker");
+    }
+
+    #[test]
+    fn a_chosen_parent_beats_every_rule_lasts_and_refuses_a_loop() {
+        let root = std::env::temp_dir().join("remora-test").join("hub-choices");
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs: Vec<PathBuf> = ["shop", "shop-auth", "docs"]
+            .iter()
+            .map(|n| root.join(n))
+            .collect();
+        for d in &dirs {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let file = root.join("parent-choices.json");
+        let start = || {
+            let hub = Hub::new(Clock::fixed(), || {});
+            hub.load_choices(file.clone());
+            for d in &dirs {
+                let s = hub.add_scripted("t", 20, 5);
+                let cwd = d.to_string_lossy().replace('\\', "/");
+                s.hook(&json!({"hook_event_name": "SessionStart", "cwd": cwd}).to_string());
+            }
+            hub.regroup();
+            hub
+        };
+        let key = |i: usize| group_key(&dirs[i]);
+        let depths = |hub: &Hub| -> Vec<u8> {
+            let list = hub.list();
+            (0..3)
+                .map(|i| {
+                    let s = list.iter().find(|s| s.group().key == key(i)).unwrap();
+                    s.group().depth
+                })
+                .collect()
+        };
+        let hub = start();
+        // By name, shop-auth stands under shop.
+        assert_eq!(depths(&hub), [0, 1, 0]);
+        hub.choose_parent(&key(1), Parent::Group(key(2))).unwrap();
+        hub.choose_parent(&key(2), Parent::None).unwrap();
+        assert_eq!(depths(&hub), [0, 1, 0]);
+        let list = hub.list();
+        let auth = list.iter().find(|s| s.group().key == key(1)).unwrap();
+        let order: Vec<String> = list.iter().map(|s| s.group().key).collect();
+        let docs_at = order.iter().position(|k| *k == key(2)).unwrap();
+        assert_eq!(order[docs_at + 1], auth.group().key, "under docs now");
+        // docs under shop-auth would be a loop.
+        let refused = hub
+            .choose_parent(&key(2), Parent::Group(key(1)))
+            .unwrap_err();
+        assert!(refused.contains("loop"), "{refused}");
+
+        // After a restart, still so.
+        let hub = start();
+        let order: Vec<String> = hub.list().iter().map(|s| s.group().key).collect();
+        let docs_at = order.iter().position(|k| *k == key(2)).unwrap();
+        assert_eq!(order[docs_at + 1], key(1));
+        // Automatic: the name rule again.
+        hub.choose_parent(&key(1), Parent::Automatic).unwrap();
+        assert_eq!(depths(&hub), [0, 1, 0]);
+        let order: Vec<String> = hub.list().iter().map(|s| s.group().key).collect();
+        assert_eq!(order, [key(0), key(1), key(2)]);
+        assert!(hub.choose_parent("/nowhere", Parent::None).is_err());
     }
 
     /// Adds a linked worktree to a repository made by `git::tests::repo`.

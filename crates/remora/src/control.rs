@@ -219,6 +219,14 @@ impl Control {
                 }
                 Err(e) => self.ui.message = Some(e),
             },
+            Effect::Parent(i) => {
+                let key = list.get(i).map(|s| s.group().key);
+                if let (Some(key), Some(choice)) = (key, self.ui.chosen_parent.take()) {
+                    if let Err(e) = self.hub.choose_parent(&key, choice) {
+                        self.ui.message = Some(e);
+                    }
+                }
+            }
             Effect::BringIn(j) => {
                 let key = self.ui.others.get(j).map(|o| o.key.clone());
                 if let Some(tile) = key.and_then(|key| self.hub.bring_in(&key)) {
@@ -955,6 +963,68 @@ worktree spare spike/search
         );
         run(&mut ctl, "new-work");
         assert_eq!(model(&ctl), Some("sonnet"));
+    }
+
+    #[test]
+    fn p_picks_what_a_worktree_stands_under_and_never_a_loop() {
+        let mut ctl = work();
+        let depth = |ctl: &Control, name: &str| {
+            let list = ctl.hub.list();
+            list.iter().find(|s| s.name == name).unwrap().group().depth
+        };
+        let select = |ctl: &mut Control, name: &str| {
+            ctl.ui.cursor = ctl.hub.list().iter().position(|s| s.name == name).unwrap();
+            ctl.sync();
+        };
+        let picked = |ctl: &Control| -> Vec<String> {
+            let items = crate::board::items(&ctl.hub.list());
+            let text = &ctl.ui.input.as_ref().unwrap().text;
+            crate::ui::parent_picks(&items, ctl.ui.cursor, text)
+                .into_iter()
+                .map(|p| match p {
+                    crate::ui::Pick::Automatic => "Automatic".to_string(),
+                    crate::ui::Pick::NoParent => "No parent".to_string(),
+                    crate::ui::Pick::Group(i) => items[i].group.name.clone(),
+                })
+                .collect()
+        };
+        assert_eq!(depth(&ctl, "invoices-agent"), 1);
+
+        // Everything but itself, in board order, after the two choices.
+        select(&mut ctl, "invoices-agent");
+        run(&mut ctl, "parent");
+        assert_eq!(
+            picked(&ctl),
+            ["Automatic", "No parent", "shop", "billing", "spare"]
+        );
+        run(&mut ctl, "type:no open");
+        assert_eq!(
+            depth(&ctl, "invoices-agent"),
+            0,
+            "No parent beats what remora knows"
+        );
+        assert!(ctl.ui.input.is_none());
+
+        // Billing under invoices; then invoices cannot go under billing.
+        select(&mut ctl, "billing-agent");
+        run(&mut ctl, "parent type:invo open");
+        assert_eq!(depth(&ctl, "billing-agent"), 1);
+        select(&mut ctl, "invoices-agent");
+        run(&mut ctl, "parent");
+        assert!(
+            !picked(&ctl).contains(&"billing".to_string()),
+            "{:?}",
+            picked(&ctl)
+        );
+        run(&mut ctl, "cancel");
+
+        // Automatic gives the rules back.
+        select(&mut ctl, "billing-agent");
+        run(&mut ctl, "parent type:auto open");
+        select(&mut ctl, "invoices-agent");
+        run(&mut ctl, "parent type:auto open");
+        assert_eq!(depth(&ctl, "billing-agent"), 0);
+        assert_eq!(depth(&ctl, "invoices-agent"), 1);
     }
 
     #[test]
