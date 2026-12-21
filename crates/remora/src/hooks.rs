@@ -67,11 +67,16 @@ fn keep(input: &str) -> Option<String> {
     let Ok(Value::Object(event)) = serde_json::from_str::<Value>(input) else {
         return None;
     };
-    let ran_bash = event["hook_event_name"] == "PostToolUse" && event["tool_name"] == "Bash";
-    let added = match (
-        event["tool_input"]["command"].as_str(),
-        event["cwd"].as_str(),
-    ) {
+    // `get`, never `[]`: indexing a Map panics on a missing key, and most events have no
+    // tool at all.
+    let text = |key: &str| event.get(key).and_then(Value::as_str);
+    let ran_bash =
+        text("hook_event_name") == Some("PostToolUse") && text("tool_name") == Some("Bash");
+    let command = event
+        .get("tool_input")
+        .and_then(|i| i.get("command"))
+        .and_then(Value::as_str);
+    let added = match (command, text("cwd")) {
         (Some(command), Some(cwd)) if ran_bash => worktrees_added(command, Path::new(cwd)),
         _ => Vec::new(),
     };
@@ -383,6 +388,28 @@ pub fn conversation_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_event_is_kept_with_or_without_a_tool() {
+        for event in [
+            json!({"hook_event_name": "Stop", "session_id": "x", "cwd": "/tmp"}),
+            json!({"hook_event_name": "SessionStart", "session_id": "x"}),
+            json!({"hook_event_name": "Notification"}),
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": "odd"}),
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": "git worktree add ../x"}, "cwd": "/r/a"}),
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}),
+        ] {
+            let line = keep(&event.to_string()).expect("a line for every event");
+            let kept: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(kept["hook_event_name"], event["hook_event_name"], "{line}");
+            assert!(
+                !line.contains("git worktree"),
+                "the command never leaves: {line}"
+            );
+        }
+        assert_eq!(keep("[1]"), None);
+    }
+
     #[test]
     fn the_conversation_below_a_terminal_is_read_only_from_its_own_process() {
         let dir = std::env::temp_dir()
