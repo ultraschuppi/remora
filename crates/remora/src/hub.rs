@@ -1574,7 +1574,10 @@ mod tests {
         let order = tree(&known, &hub.parents.lock().unwrap(), &HashMap::new());
         assert_eq!(order[1], (group_key(&child), 1));
         assert!(!hub.parents.lock().unwrap().contains_key(&group_key(&gone)));
-        assert!(!std::fs::read_to_string(&file).unwrap().contains("old"));
+        // The key, not "old": that is in macOS's temp folder (/var/folders).
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(&group_key(&gone)), "{saved}");
+        assert!(saved.contains(&group_key(&child)), "{saved}");
 
         // A broken file: no parents, no error.
         std::fs::write(&file, "{ broken").unwrap();
