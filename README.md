@@ -43,8 +43,9 @@ yet, and then comes back as plain idle.
 So that this happens less: closing the window while agents are mid-turn (working, or
 waiting for an answer) asks first and names them; `y` quits, any other key keeps it open.
 `remora ctl restart` starts remora again and brings the terminals back. It refuses while
-agents are mid-turn, naming them; `--when-idle` waits until none is, `--yes` restarts
-anyway.
+agents are mid-turn, naming them; `--when-idle` waits until none is and you are not busy
+in remora (see below), `--yes` restarts anyway. A line of remora's that is open at a
+restart (`a`, `w`, `L`, find, parent) opens again afterwards with what you had typed.
 
 ## Updating
 
@@ -64,7 +65,10 @@ agents are mid-turn). After the restart remora says once what came in.
 `remora auto-update on` lets remora do all of that by itself (`off` again; off unless
 turned on; kept in `settings.json` in its state folder). When the fetch finds new
 commits it pulls and builds, the header says `remora 4f2c9e1 is built: restart when
-idle`, and it restarts once no agent is in a turn, every agent resumed. A failed pull or
+idle`, and it restarts once it is idle, every agent resumed. Idle means: no agent is in a
+turn, no line of remora's is open (in the window or a browser view), and no key or click
+in remora for 30 seconds. Then the header counts down (`restarting for 4f2c9e1 in 10 s:
+any key waits`); a key or click puts it off until the next calm. A failed pull or
 build changes nothing that runs and only says why. A checkout switched to another branch
 (to try a pull request) or with changes not committed pauses it, with the reason in the
 header (`auto update paused: the checkout is on try-pr-12, not main`); it never switches

@@ -3,6 +3,7 @@
 //! so the same commands can come from keys and the mouse, from a test, or from a script
 //! that renders images.
 
+use std::path::Path;
 use std::sync::Arc;
 
 pub use crate::board::Cmd;
@@ -176,9 +177,20 @@ impl Control {
         self.ui.others = others(&self.hub);
         self.ui.launchers = self.hub.launchers();
         let update = self.hub.update();
-        let note = update.note();
+        // While a restart when idle counts down, the header says so, and how to stop it.
+        let warning = self.hub.restart_note();
+        let counting = warning.is_some();
+        let note = warning.or(update.note());
         if note != self.ui.update {
-            if let (Some(news), false) = (&note, matches!(update, Update::Running(_))) {
+            // News once in the footer too; a countdown only in the header, where it ticks.
+            let quiet = counting
+                || matches!(update, Update::Running(_))
+                || self
+                    .ui
+                    .update
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with("restarting "));
+            if let (Some(news), false) = (&note, quiet) {
                 self.ui.message = Some(news.clone());
             }
             self.ui.update = note;
@@ -187,6 +199,72 @@ impl Control {
 
     /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
+        // The user is busy in remora: a restart when idle waits for calm.
+        self.hub.note_input();
+        self.apply_cmd(cmd, w, h);
+        self.hub.set_line_open(0, self.ui.input.is_some());
+    }
+
+    /// Keeps an open line across a restart: what kind it is, what was typed, the model
+    /// picked, and where (the selected worktree, and whether it starts in a bare tile).
+    pub fn save_line(&self, file: &Path) {
+        let Some(input) = &self.ui.input else {
+            let _ = std::fs::remove_file(file);
+            return;
+        };
+        let list = self.hub.list();
+        let items = crate::board::items(&list);
+        let key = |i: usize| items.get(i).map(|it| it.group.key.clone());
+        let line = serde_json::json!({
+            "find": input.find, "parent": input.parent, "agent": input.agent,
+            "launch": input.launch, "text": input.text, "model": input.model,
+            "at": input.at.is_some(), "worktree": key(self.ui.cursor),
+        });
+        let _ = std::fs::write(file, line.to_string());
+    }
+
+    /// Opens the line saved before a restart again, once: the file goes.
+    pub fn restore_line(&mut self, file: &Path) {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        let _ = std::fs::remove_file(file);
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        let flag = |k: &str| v.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+        let list = self.hub.list();
+        let items = crate::board::items(&list);
+        let here = v
+            .get("worktree")
+            .and_then(|k| k.as_str())
+            .and_then(|k| items.iter().position(|it| it.group.key == k));
+        if let Some(i) = here {
+            self.ui.cursor = i;
+        }
+        // A bare tile to start in, only if that worktree is still one.
+        let at = here.filter(|i| flag("at") && items[*i].state == crate::board::State::Dormant);
+        self.ui.input = Some(crate::ui::Input {
+            find: flag("find"),
+            parent: flag("parent"),
+            agent: flag("agent"),
+            launch: flag("launch"),
+            at,
+            text: v
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_string(),
+            pick: 0,
+            model: v.get("model").and_then(|m| m.as_u64()).unwrap_or(0) as usize,
+        });
+        self.ui.mode = Mode::Overview;
+        // Where the line was: the selection follows it from here on.
+        self.sync();
+        self.hub.set_line_open(0, true);
+    }
+
+    fn apply_cmd(&mut self, cmd: Cmd, w: f32, h: f32) {
         // Asked again while the question is up: the user means it.
         if cmd == Cmd::Quit && self.ui.confirm_quit.is_none() {
             return self.ask_quit();
@@ -1082,6 +1160,60 @@ worktree spare spike/search
             s.kill();
         }
         ctl.hub.cleanup();
+    }
+
+    #[test]
+    fn a_line_open_at_a_restart_comes_back_with_what_was_typed() {
+        let dir = std::env::temp_dir().join("remora-test").join("ctl-line");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("line.json");
+        let mut ctl = work();
+        let tile = ctl
+            .hub
+            .list()
+            .iter()
+            .position(|s| s.name == "billing-tests")
+            .unwrap();
+        let id = ctl.hub.list()[tile].id;
+        ctl.focus(id);
+        ctl.set_mode(Mode::Overview);
+        run(&mut ctl, "agent type:split+the+invoices down");
+        ctl.save_line(&file);
+
+        // The next remora, on the same board.
+        let mut next = work();
+        next.restore_line(&file);
+        let input = next.ui.input.as_ref().expect("the line is open again");
+        assert!(input.agent && !input.find);
+        assert_eq!(input.text, "split the invoices");
+        assert_eq!(input.model, 1, "the model picked");
+        assert_eq!(
+            next.hub.list()[next.ui.cursor].group().key,
+            ctl.hub.list()[tile].group().key
+        );
+        assert!(!file.exists(), "once");
+        // Typing goes on where it was.
+        run(&mut next, "type:+now");
+        assert_eq!(
+            next.ui.input.as_ref().unwrap().text,
+            "split the invoices now"
+        );
+        assert_eq!(
+            next.hub.list()[next.ui.cursor].group().key,
+            ctl.hub.list()[tile].group().key
+        );
+        // A line open holds a restart when idle up.
+        next.hub.request_restart(true);
+        assert!(!next.hub.restart_due());
+
+        // No line open: nothing saved, nothing opens.
+        run(&mut ctl, "cancel");
+        ctl.save_line(&file);
+        assert!(!file.exists());
+        let mut again = work();
+        again.restore_line(&file);
+        assert!(again.ui.input.is_none());
     }
 
     #[test]

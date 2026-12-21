@@ -168,6 +168,11 @@ fn restart_names_the_agents_it_would_cut_off_and_waits_when_asked() {
     assert_eq!(said["said"], "restarting once no agent is mid-turn (1 now)");
     assert!(!hub.restart_due());
     hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
+    // Every turn ended: first the warning in the header, then the restart.
+    assert!(!hub.restart_due());
+    assert!(hub.restart_note().unwrap().contains("any key waits"));
+    hub.clock
+        .set(hub.clock.now() + remora_ui::hub::RESTART_WARN_MS);
     assert!(hub.restart_due());
 }
 

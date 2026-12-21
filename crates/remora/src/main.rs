@@ -76,7 +76,8 @@ remora ctl COMMAND
       restart [--when-idle | --yes]
                              start remora again and bring its terminals back. Refuses
                              while agents are mid-turn, naming them; --when-idle waits
-                             until none is, --yes cuts their turns off
+                             until none is and nobody types in remora, then warns
+                             10 s in the header; --yes cuts their turns off
     Nothing here types into a terminal.
 
 remora --version             which remora this is: version, branch and commit

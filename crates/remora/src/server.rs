@@ -251,6 +251,8 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<(
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
         let viewer = hub.new_viewer();
         stream_board(ws, hub, viewer);
+        // However it ended: a line open there no longer holds a restart up.
+        hub.set_line_open(viewer, false);
         hub.drop_viewer(viewer);
         return Ok(());
     }
@@ -331,7 +333,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
         // With the header's news about remora itself, which the window shows too.
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
-            "update": hub.update().note(),
+            "update": hub.restart_note().or(hub.update().note()),
             "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
             "others": crate::control::others(hub)
                 .iter()
@@ -379,6 +381,8 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
         }
         match ws.read() {
             Ok(Message::Binary(bytes)) if bytes.len() > 4 => {
+                // Typing in a browser view counts: a restart when idle waits for calm.
+                hub.note_input();
                 let id = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
                 if let Some(session) = hub.get(id) {
                     session.write(&bytes[4..]);
@@ -446,6 +450,18 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                         if let Some(session) = hub.get(id) {
                             hub.close(&session);
                         }
+                        None
+                    }
+                    // A key or click in the browser view, and its own line open or not:
+                    // a restart when idle waits for both to settle.
+                    ("busy", _) => {
+                        hub.note_input();
+                        None
+                    }
+                    ("line", _) => {
+                        let open = text.ends_with(" open");
+                        hub.set_line_open(viewer, open);
+                        hub.note_input();
                         None
                     }
                     ("watch", Some(id)) => {
@@ -518,7 +534,9 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                     v
                 })
                 .collect();
-            Ok(json!({ "sessions": sessions, "update": hub.update().note() }))
+            Ok(
+                json!({ "sessions": sessions, "update": hub.restart_note().or(hub.update().note()) }),
+            )
         }
         "new" => {
             let cwd = body.get("cwd").and_then(Value::as_str).map(PathBuf::from);
