@@ -422,6 +422,24 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
     }
 }
 
+/// `remora ctl restart`: never cuts a turn off unless told to. With agents in a turn it
+/// refuses and names them; `when_idle` waits for them, `yes` cuts them off.
+fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
+    let busy = hub.in_turn();
+    if !busy.is_empty() && !when_idle && !yes {
+        let busy = crate::control::busy_text(&busy, "Restarting");
+        return Err(format!(
+            "{busy} Run again with --when-idle to wait, or --yes to restart anyway."
+        ));
+    }
+    let wait = when_idle && !busy.is_empty();
+    hub.request_restart(wait);
+    Ok(json!({ "said": match wait {
+        true => format!("restarting once no agent is mid-turn ({} now)", busy.len()),
+        false => "restarting".to_string(),
+    }}))
+}
+
 /// Carries out one request of `remora ctl`. Nothing here types into a terminal.
 fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
     let id = || {
@@ -493,6 +511,10 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
             session(id)?;
             ask(Ask::Focus(id))
         }
+        "restart" => {
+            let flag = |key: &str| body.get(key).and_then(Value::as_bool).unwrap_or(false);
+            restart(hub, flag("when_idle"), flag("yes"))
+        }
         "overview" => ask(Ask::Overview),
         "next" => ask(Ask::Next),
         "link" => Ok(match body.get("id") {
@@ -546,7 +568,48 @@ pub fn lock_state() -> Result<StateLock, String> {
     lock_state_in(&state_dir()?)
 }
 
+/// Set for the remora a restart starts: how long it waits for the old one to let go of
+/// the state folder before giving up.
+const RESTART_WAIT: &str = "REMORA_RESTART_WAIT_MS";
+
+/// Starts this program again with the same arguments, to pick up the terminals the
+/// saved list names. The new one waits for this one to let go of the state folder.
+/// `--fresh` is left out: a restart is meant to bring everything back.
+pub fn start_successor() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot restart: {e}"))?;
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| a != "--fresh")
+        .collect();
+    std::process::Command::new(exe)
+        .args(args)
+        .env(RESTART_WAIT, "15000")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot restart: {e}"))?;
+    Ok(())
+}
+
 pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
+    // A remora started by a restart waits for the one before it to end.
+    let wait = std::env::var(RESTART_WAIT)
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .unwrap_or(0);
+    // Read once, at start: the terminals of this remora must not inherit it.
+    std::env::remove_var(RESTART_WAIT);
+    let start = std::time::Instant::now();
+    loop {
+        match lock_state_once(dir) {
+            Err(e) if start.elapsed() < Duration::from_millis(wait) && e.contains("another") => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn lock_state_once(dir: &std::path::Path) -> Result<StateLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("lock");
     let file = std::fs::OpenOptions::new()

@@ -38,6 +38,12 @@ go on by itself. It counts as needing you until the agent starts a new turn; loo
 it does not clear it. A turn shorter than a few seconds may not have been written down
 yet, and then comes back as plain idle.
 
+So that this happens less: closing the window while agents are mid-turn (working, or
+waiting for an answer) asks first and names them; `y` quits, any other key keeps it open.
+`remora ctl restart` starts remora again and brings the terminals back. It refuses while
+agents are mid-turn, naming them; `--when-idle` waits until none is, `--yes` restarts
+anyway. `remora --version` says which remora runs.
+
 What is running inside a shell is not brought back, nor its scrollback: the terminals
 themselves end with remora. A terminal you closed is forgotten; a folder that no longer
 exists is skipped; a program named on the command line is not remembered. `--fresh`

@@ -154,3 +154,19 @@ fn outsiders_are_refused() {
     assert_eq!(ws("http://evil.example", web.key()), no);
     assert_eq!(ws(&here, web.key()), "HTTP/1.1 101 Switching Protocols");
 }
+
+#[test]
+fn restart_names_the_agents_it_would_cut_off_and_waits_when_asked() {
+    let (hub, web) = board();
+    // Session one is in a turn: it asked a question.
+    let refused = ask(&web, json!({"cmd": "restart"})).unwrap_err();
+    assert!(refused.contains("1 agent is mid-turn: first"), "{refused}");
+    assert!(refused.contains("--when-idle"), "{refused}");
+    assert!(!hub.restart_due());
+
+    let said = ask(&web, json!({"cmd": "restart", "when_idle": true})).unwrap();
+    assert_eq!(said["said"], "restarting once no agent is mid-turn (1 now)");
+    assert!(!hub.restart_due());
+    hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
+    assert!(hub.restart_due());
+}

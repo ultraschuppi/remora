@@ -143,6 +143,8 @@ pub enum Cmd {
     Close,
     /// The answer to that question.
     Yes,
+    /// The window is asked to close: quit, or ask first when agents are in a turn.
+    Quit,
     /// Any key that means nothing here. It still cancels a pending question.
     Other,
     /// Go to the next session that waits for the user; failing that, the next unseen one.
@@ -199,6 +201,7 @@ impl Cmd {
             "toggle" => Cmd::Toggle,
             "close" => Cmd::Close,
             "yes" => Cmd::Yes,
+            "quit" => Cmd::Quit,
             "other" => Cmd::Other,
             "next" => Cmd::Next,
             "new" => Cmd::New,
@@ -259,6 +262,8 @@ pub enum Effect {
     Back,
     /// Close the session at this index for good.
     Close(usize),
+    /// Quit remora: the user said yes to cutting off the turns that run.
+    Quit,
 }
 
 /// The text of a screen as it goes to the clipboard: the marked cells, or all that is shown,

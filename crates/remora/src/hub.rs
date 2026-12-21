@@ -49,6 +49,8 @@ pub struct Hub {
     parents_file: Mutex<Option<PathBuf>>,
     /// Set in tests: the program to start as Claude Code, or none at all.
     agent_program: Mutex<Option<Option<Vec<String>>>>,
+    /// A restart the user asked for: `Some(true)` waits until no agent is in a turn.
+    restart: Mutex<Option<bool>>,
 }
 
 impl Hub {
@@ -124,6 +126,7 @@ impl Hub {
             parents: Mutex::new(HashMap::new()),
             parents_file: Mutex::new(None),
             agent_program: Mutex::new(None),
+            restart: Mutex::new(None),
         })
     }
 
@@ -566,6 +569,43 @@ impl Hub {
     }
 
     /// Stops `persist`: what follows is remora closing, not the user closing terminals.
+    /// The agents in the middle of a turn: what quitting now would cut off.
+    pub fn in_turn(&self) -> Vec<Arc<Session>> {
+        self.list().into_iter().filter(|s| s.in_turn()).collect()
+    }
+
+    /// Asks remora to restart: at once, or once no agent is in a turn.
+    pub fn request_restart(&self, when_idle: bool) {
+        *self.restart.lock().unwrap() = Some(when_idle);
+        self.wake();
+    }
+
+    /// True once a restart was asked for and may happen now.
+    pub fn restart_due(&self) -> bool {
+        match *self.restart.lock().unwrap() {
+            Some(true) => self.in_turn().is_empty(),
+            Some(false) => true,
+            None => false,
+        }
+    }
+
+    /// Whether a restart waits for agents to finish their turns.
+    pub fn restart_waiting(&self) -> bool {
+        *self.restart.lock().unwrap() == Some(true)
+    }
+
+    /// Stops writing the saved list as terminals end, and writes it down as it is now:
+    /// for a restart, which must find every terminal that runs at this moment.
+    pub fn freeze_and_save(&self) {
+        self.freeze();
+        if let Some(file) = self.save_file.lock().unwrap().clone() {
+            let temp = file.with_extension("json.new");
+            if std::fs::write(&temp, self.saved()).is_ok() {
+                let _ = std::fs::rename(&temp, &file);
+            }
+        }
+    }
+
     pub fn freeze(&self) {
         self.frozen.store(true, Ordering::Relaxed);
     }
@@ -1024,6 +1064,26 @@ mod tests {
         for s in hub.list().iter().chain(next.list().iter()) {
             s.kill();
         }
+    }
+
+    #[test]
+    fn a_restart_when_idle_waits_for_every_turn_to_end() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        let busy = hub.add_scripted("busy", 40, 10);
+        busy.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        assert!(!hub.restart_due());
+        hub.request_restart(true);
+        assert!(hub.restart_waiting());
+        assert!(!hub.restart_due());
+        // Waiting for permission is still the same turn.
+        busy.hook(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#);
+        assert!(!hub.restart_due());
+        busy.hook(r#"{"hook_event_name":"Stop"}"#);
+        assert!(hub.restart_due());
+        // At once, whoever works.
+        busy.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        hub.request_restart(false);
+        assert!(hub.restart_due());
     }
 
     #[test]

@@ -127,7 +127,7 @@ fn label(session: &dyn Tile, state: State) -> String {
     }
 }
 
-fn clip(text: &str, max_chars: usize) -> String {
+pub fn clip(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         text.to_string()
     } else if max_chars == 0 {
@@ -149,6 +149,8 @@ pub struct Ui {
     pub zoom: f32,
     /// True while the overview asks whether to close the selected session.
     pub confirm_close: bool,
+    /// The question while the overview asks whether to quit with agents in a turn.
+    pub confirm_quit: Option<String>,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
@@ -172,6 +174,7 @@ impl Ui {
             scale,
             zoom: 1.0,
             confirm_close: false,
+            confirm_quit: None,
             message: None,
             toggle_key: "ctrl+tab",
             selection: None,
@@ -752,7 +755,9 @@ impl Ui {
                 }
             }
             // Footer: the keys, or the question in progress.
-            let hint = if self.confirm_close {
+            let hint = if let Some(question) = &self.confirm_quit {
+                format!("{question}    y  quit    any other key  no")
+            } else if self.confirm_close {
                 format!(
                     "close \"{}\"?    y  yes    any other key  no",
                     clip(&sessions[self.cursor].title(), 40)
@@ -768,7 +773,7 @@ impl Ui {
                     self.toggle_key
                 )
             };
-            let loud = self.confirm_close || self.message.is_some();
+            let loud = self.confirm_close || self.confirm_quit.is_some() || self.message.is_some();
             let color = if loud { TEXT } else { DIM };
             let room = ((w - 2.0 * margin) / m.cw) as usize;
             r.text(
@@ -878,6 +883,13 @@ impl Ui {
         // Anything but marking and copying moves on: what was marked may no longer be shown.
         if !matches!(cmd, Cmd::Select(..) | Cmd::Copy) {
             self.selection = None;
+        }
+        // The question whether to quit takes the next key, whatever it is.
+        if self.confirm_quit.take().is_some() {
+            return match cmd {
+                Cmd::Yes => Effect::Quit,
+                _ => Effect::None,
+            };
         }
         if self.input.is_some() {
             return self.typed(cmd, items, now);

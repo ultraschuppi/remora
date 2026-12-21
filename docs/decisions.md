@@ -141,3 +141,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     was watching. Now `serve` also ends once every terminal has ended (or is a tile
     without one) and no browser view is open. The window keeps the old rule: it is
     itself someone looking.
+43. **Terminals do not outlive remora (#13 parked); quitting asks instead.** A keeper
+    process holding the ptys would work on all three systems, but costs a frozen IPC
+    protocol, a second thing to secure and ~1500 lines, and restore is still needed for
+    reboots. tmux and the like are Unix-only. What hurt was losing a turn without
+    warning, so: closing the window asks while agents are mid-turn, and `ctl restart`
+    refuses, waits (`--when-idle`) or cuts off (`--yes`). An agent waiting for an answer
+    is mid-turn too. A restart writes the saved list at once, starts the same program
+    with the same arguments (without `--fresh`), and the new one waits up to 15 s for
+    the old one to let go of the state folder.
