@@ -332,7 +332,8 @@ impl App {
                 let text = self.ui.submitted.take().unwrap_or_default();
                 self.follow_new = self.send(&format!("work {} {text}", ids[i]));
             }
-            Effect::None => {}
+            // A browser tab never ends remora; the question is only asked in the window.
+            Effect::None | Effect::Quit => {}
             Effect::Start(agent) => {
                 let kind = if agent { "agent" } else { "new" };
                 self.follow_new = self.send(&format!("{kind} {here}"));

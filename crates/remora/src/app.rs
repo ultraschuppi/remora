@@ -187,6 +187,11 @@ impl ApplicationHandler<()> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // The user said to quit, or a restart they asked for may happen now.
+        if self.ctl.quit || self.ctl.hub.restart_due() {
+            event_loop.exit();
+            return;
+        }
         let hub = &self.ctl.hub;
         if self.ctl.ui.animating(hub.clock.now()) {
             self.redraw();
@@ -232,9 +237,10 @@ impl ApplicationHandler<()> for App {
         self.redraw();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            // Asks first when agents are in a turn; `about_to_wait` closes once allowed.
+            WindowEvent::CloseRequested => self.apply(Cmd::Quit),
             WindowEvent::Focused(focused) => self.focused = focused,
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &mut self.gpu {
@@ -385,10 +391,18 @@ pub fn run(
     let result = event_loop
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
-    hub.freeze();
+    let restart = hub.restart_due();
+    if restart {
+        hub.freeze_and_save();
+    } else {
+        hub.freeze();
+    }
     hub.cleanup();
     if let Some(web) = web {
         web.unregister();
+    }
+    if restart {
+        server::start_successor()?;
     }
     result
 }

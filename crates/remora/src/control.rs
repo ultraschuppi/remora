@@ -24,6 +24,8 @@ pub struct Control {
     /// The terminal the cursor is on, and the one it was on before.
     current: Option<u32>,
     before: Option<u32>,
+    /// Set once the window may close.
+    pub quit: bool,
 }
 
 impl Control {
@@ -35,6 +37,7 @@ impl Control {
             waiting: 0,
             current: None,
             before: None,
+            quit: false,
         }
     }
 
@@ -137,8 +140,24 @@ impl Control {
         self.hub.deserted()
     }
 
+    /// The user asks the window to close. With agents in a turn the overview asks first,
+    /// naming them, since quitting cuts their turns off; otherwise it closes.
+    fn ask_quit(&mut self) {
+        let busy = self.hub.in_turn();
+        if busy.is_empty() {
+            self.quit = true;
+            return;
+        }
+        self.set_mode(Mode::Overview);
+        self.ui.confirm_quit = Some(quit_question(&busy));
+    }
+
     /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
+        // Asked again while the question is up: the user means it.
+        if cmd == Cmd::Quit && self.ui.confirm_quit.is_none() {
+            return self.ask_quit();
+        }
         self.follow();
         let list = self.hub.list();
         let tiles = crate::board::items(&list);
@@ -161,6 +180,7 @@ impl Control {
                 }
             }
             Effect::None => {}
+            Effect::Quit => self.quit = true,
             Effect::Start(agent) => self.new_session(agent),
             Effect::Copy(i, span) => {
                 let text = list[i].with_screen(|s| crate::board::copy_text(s, span));
@@ -190,6 +210,33 @@ impl Control {
     }
 }
 
+/// "quit? 2 agents are mid-turn: a, b. Quitting cuts their turns off."
+pub fn quit_question(busy: &[Arc<Session>]) -> String {
+    format!("quit? {}", busy_text(busy, "Quitting"))
+}
+
+/// "2 agents are mid-turn: a, b. Restarting cuts their turns off." Shared by the window's
+/// question and `remora ctl restart`. An agent waiting for an answer is mid-turn too.
+/// Three names at most, so the keys to answer stay in sight.
+pub fn busy_text(busy: &[Arc<Session>], doing: &str) -> String {
+    let mut names: Vec<String> = busy
+        .iter()
+        .take(3)
+        .map(|s| crate::ui::clip(&s.title(), 24))
+        .collect();
+    if busy.len() > 3 {
+        names.push(format!("{} more", busy.len() - 3));
+    }
+    let (who, them) = match busy.len() {
+        1 => ("1 agent is".to_string(), "its turn"),
+        n => (format!("{n} agents are"), "their turns"),
+    };
+    format!(
+        "{who} mid-turn: {}. {doing} cuts {them} off.",
+        names.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +263,42 @@ mod tests {
                 ctl.apply(cmd, W, H);
             }
         }
+    }
+
+    #[test]
+    fn quitting_asks_first_while_an_agent_is_in_a_turn() {
+        let text = "session busy\n@0 \\e]0;migrate\\x07\n\
+                    ^0 {\"hook_event_name\":\"UserPromptSubmit\"}\n\
+                    session calm\n@0 calm\n\
+                    ^0 {\"hook_event_name\":\"UserPromptSubmit\"}\n\
+                    ^+10 {\"hook_event_name\":\"Stop\"}\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        player.advance(&hub, 100);
+        let mut ctl = Control::new(hub.clone(), Mode::Focus);
+        ctl.sync();
+
+        // From a terminal in focus: back to the overview, with the question.
+        run(&mut ctl, "quit");
+        assert!(!ctl.quit);
+        assert_eq!(ctl.ui.mode, Mode::Overview);
+        let question = ctl.ui.confirm_quit.clone().unwrap();
+        assert_eq!(
+            question,
+            "quit? 1 agent is mid-turn: migrate. Quitting cuts its turn off."
+        );
+        // Any other key: no.
+        run(&mut ctl, "other");
+        assert!(!ctl.quit && ctl.ui.confirm_quit.is_none());
+        // Yes: quit.
+        run(&mut ctl, "quit yes");
+        assert!(ctl.quit);
+
+        // Nobody in a turn: no question.
+        let mut ctl = Control::new(hub.clone(), Mode::Overview);
+        hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
+        run(&mut ctl, "quit");
+        assert!(ctl.quit && ctl.ui.confirm_quit.is_none());
     }
 
     #[test]

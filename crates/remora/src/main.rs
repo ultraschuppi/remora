@@ -67,7 +67,13 @@ remora ctl COMMAND
       overview               zoom the window out
       next                   zoom the window into the next terminal that waits for you
       link [N]               the browser link to the overview, or to terminal N
+      restart [--when-idle | --yes]
+                             start remora again and bring its terminals back. Refuses
+                             while agents are mid-turn, naming them; --when-idle waits
+                             until none is, --yes cuts their turns off
     Nothing here types into a terminal.
+
+remora --version             which remora this is
 
 remora hooks show | install | uninstall [--settings FILE]
     Agents started with `a` report to remora by themselves. To get the same for
@@ -269,13 +275,21 @@ fn run(a: Args) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 hub.reap();
-                if hub.deserted() || hub.done_unwatched() {
+                if hub.deserted() || hub.done_unwatched() || hub.restart_due() {
                     break;
                 }
             }
-            hub.freeze();
+            let restart = hub.restart_due();
+            if restart {
+                hub.freeze_and_save();
+            } else {
+                hub.freeze();
+            }
             web.unregister();
             hub.cleanup();
+            if restart {
+                server::start_successor()?;
+            }
             Ok(())
         }
         _ => {
@@ -345,11 +359,23 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
         }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" => json!({"cmd": word}),
+        "restart" => {
+            let mut body = json!({"cmd": "restart", "when_idle": false, "yes": false});
+            for arg in rest {
+                match arg.as_str() {
+                    "--when-idle" => body["when_idle"] = json!(true),
+                    "--yes" => body["yes"] = json!(true),
+                    other => return Err(format!("unknown option {other}")),
+                }
+            }
+            body
+        }
         "link" if rest.is_empty() => json!({"cmd": "link"}),
         "link" => json!({"cmd": "link", "id": id()?}),
         _ => {
             return Err(
-                "ctl needs list, new, worktree, close, focus, overview, next or link".into(),
+                "ctl needs list, new, worktree, close, focus, overview, next, link or restart"
+                    .into(),
             )
         }
     };
@@ -373,6 +399,8 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 s["badge"]["text"].as_str().unwrap_or("")
             );
         }
+    } else if let Some(said) = answer["said"].as_str() {
+        println!("{said}");
     } else if let Some(link) = answer["link"].as_str() {
         match answer["id"].as_u64() {
             Some(id) => println!("{id}  {link}"),
@@ -407,6 +435,10 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("hook") => {
             hooks::run_hook();
+            return ExitCode::SUCCESS;
+        }
+        Some("--version" | "-V") => {
+            println!("remora {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("ctl") => {
