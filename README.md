@@ -30,7 +30,9 @@ remora remembers which terminals run: the folder of each, and for Claude Code th
 conversation. Started again with no program named, after closing the window, a crash
 or a reboot, it opens a shell or Claude Code in each of those folders, and each agent
 picks up its conversation (`claude --resume`). A shell in which you started Claude Code
-by hand comes back as that agent too.
+by hand comes back as that agent too, also without `remora hooks install`: remora finds
+the `claude` running below the shell and reads its conversation from Claude Code's
+`sessions/<pid>.json`. Quit it, and the shell comes back as a shell.
 
 An agent that was in the middle of a turn when remora stopped comes back marked
 **interrupted**, in red: the conversation is back, but the turn was cut off and does not

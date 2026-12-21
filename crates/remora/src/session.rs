@@ -125,6 +125,9 @@ impl vt100::Callbacks for Titles {
 struct Shared {
     /// Worktrees a command here added, not yet handed to the hub.
     spun_out: Vec<PathBuf>,
+    /// The conversation of a Claude Code found running below this terminal's process,
+    /// started by hand where no hooks report (`Hub::find_agents`).
+    found_agent: Option<String>,
     parser: vt100::Parser<Titles>,
     subs: Vec<Sender<Msg>>,
     exited: bool,
@@ -160,6 +163,8 @@ struct Pty {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// The process started in the terminal, when the system said.
+    pid: Option<u32>,
 }
 
 pub struct Session {
@@ -234,6 +239,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         last_hook: None,
         agent_id: None,
         spun_out: Vec::new(),
+        found_agent: None,
         kind: Kind::Other,
     }))
 }
@@ -294,6 +300,7 @@ impl Session {
             .map_err(|e| format!("cannot start {}: {e}", command[0]))?;
         drop(pair.slave);
         let killer = child.clone_killer();
+        let pid = child.process_id();
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -359,6 +366,7 @@ impl Session {
                 writer,
                 master: Mutex::new(pair.master),
                 killer: Mutex::new(killer),
+                pid,
             }),
         }))
     }
@@ -608,6 +616,16 @@ impl Session {
         std::mem::take(&mut self.shared.lock().unwrap().spun_out)
     }
 
+    /// The process started in the terminal; None for one without a terminal.
+    pub fn pid(&self) -> Option<u32> {
+        self.pty.as_ref().and_then(|p| p.pid)
+    }
+
+    /// Says which conversation of Claude Code runs below this terminal, if any.
+    pub fn set_found_agent(&self, id: Option<String>) {
+        self.shared.lock().unwrap().found_agent = id;
+    }
+
     pub fn saved(&self) -> Option<Saved> {
         if self.dormant || self.pty.is_none() {
             return None;
@@ -615,7 +633,9 @@ impl Session {
         let dir = self.dir()?;
         let s = self.shared.lock().unwrap();
         // A shell in which an agent runs comes back as that agent.
-        let agent = s.kind == Kind::Agent || s.agent_id.is_some();
+        // What the hooks said, else what was found running below the terminal.
+        let resume = s.agent_id.clone().or_else(|| s.found_agent.clone());
+        let agent = s.kind == Kind::Agent || resume.is_some();
         let turn_open = s
             .agent
             .as_ref()
@@ -623,7 +643,7 @@ impl Session {
         (!s.exited && s.kind != Kind::Other).then(|| Saved {
             dir,
             agent,
-            resume: s.agent_id.clone(),
+            resume,
             turn_open,
             model: self
                 .command

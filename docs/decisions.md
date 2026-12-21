@@ -198,3 +198,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     learning underneath and Automatic gives back what they know now. A loop is refused
     in the hub too, not only left out of the list, because the browser can send any
     group.
+49. **A Claude Code started by hand is found by its process, not guessed** (#31). Without
+    hooks remora saw such an agent only in its output and never learned the
+    conversation. Claude Code keeps `sessions/<pid>.json` (in `CLAUDE_CONFIG_DIR` or
+    `~/.claude`) for each running session; remora reads only the file of a process
+    below its own terminal, and only when the file names that same process, every
+    five seconds and right before a restart. No guess from folders or times; the file
+    is not documented, so when it changes this finds nothing and the shell comes back
+    as a shell, as before. `sysinfo` (process part only) gives the process tree on all
+    three systems.
