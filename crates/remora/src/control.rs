@@ -1090,6 +1090,17 @@ worktree spare spike/search
             {"label": "Help", "match": "https://chat.example.com/t/", "prompt": "/thread-helper {url}"},
             {"label": "Analyze", "match": "https://chat.example.com/t/", "prompt": "/analyze {url} {text}", "model": "haiku"},
         ])));
+        // The repository's own launchers come with it, marked with its worktree.
+        std::fs::create_dir_all(here.join(".remora")).unwrap();
+        std::fs::write(
+            here.join(".remora/launchers.json"),
+            r#"[{"label": "Review", "match": "https://chat.example.com/t/", "prompt": "/review {url}"}]"#,
+        )
+        .unwrap();
+        let all = hub.launchers();
+        let labels: Vec<_> = all.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(labels, ["Help", "Analyze", "Review"]);
+        assert_eq!(all[2].repo, Some(crate::hub::group_key(&here)));
         let mut ctl = Control::new(hub, Mode::Overview);
         ctl.sync();
         let newest = |ctl: &Control| ctl.hub.list().iter().map(|s| s.id).max().unwrap();

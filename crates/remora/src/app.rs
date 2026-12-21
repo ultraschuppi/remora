@@ -89,10 +89,10 @@ impl App {
 
     /// Keys that work in both modes. Returns true when the key was used.
     fn shortcut(&mut self, event: &winit::event::KeyEvent) -> bool {
-        // An open line takes every key; the paste key pastes into it.
+        // An open line takes every key; Ctrl+V, Ctrl+Shift+V or Cmd+V paste into it.
         if self.ctl.ui.input.is_some() {
             let paste = matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case("v"))
-                && ((self.mods.control_key() && self.mods.shift_key())
+                && (self.mods.control_key()
                     || (self.mods.super_key() && cfg!(target_os = "macos")));
             if paste {
                 if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {

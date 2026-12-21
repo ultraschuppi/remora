@@ -248,3 +248,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     earlier app's "Helpers" group (a helper stands in the worktree it was started in,
     like any agent), its `modes` (write two launchers), and reading a chat thread for a
     title.
+
+55. **A repository can bring launchers too, and its prompts are shown whole** (#49;
+    widens 54). A team wants the same launchers for its repository, so
+    `.remora/launchers.json` in a worktree on the board counts as well, offered only
+    while that worktree is selected and marked `repo`; the user's own are marked
+    `mine` and come first. A repository's file is someone else's text that becomes an
+    agent's first prompt, so the picked launcher's whole prompt stands under the list,
+    wrapped, never clipped, before Enter starts it. The file is read, never written,
+    and read again only when it changed. A file cannot say where it comes from:
+    `repo` is set by remora.
