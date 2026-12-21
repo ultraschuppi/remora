@@ -1520,6 +1520,31 @@ mod tests {
         assert!(hub.choose_parent("/nowhere", Parent::None).is_err());
     }
 
+    #[test]
+    fn a_claude_started_by_hand_in_a_shell_comes_back_as_that_conversation() {
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let shell = hub.spawn(&[], Some(&dir)).unwrap();
+        let cwd = dir.to_string_lossy().replace('\\', "/");
+        let event = |name: &str| {
+            json!({"hook_event_name": name, "session_id": "hand-1", "cwd": cwd}).to_string()
+        };
+        // `claude` typed in the shell reports through the hooks it found installed.
+        shell.hook(&event("SessionStart"));
+        shell.hook(&event("UserPromptSubmit"));
+        shell.hook(&event("Stop"));
+        let saved = shell.saved().unwrap();
+        assert!(saved.agent, "saved as a shell: {saved:?}");
+        assert_eq!(saved.resume.as_deref(), Some("hand-1"));
+        assert!(hub.saved().contains("hand-1"), "{}", hub.saved());
+        // Quit again, back at the prompt: a plain shell.
+        shell.hook(&event("SessionEnd"));
+        let saved = shell.saved().unwrap();
+        assert!(!saved.agent && saved.resume.is_none(), "{saved:?}");
+        shell.kill();
+        hub.cleanup();
+    }
+
     /// Adds a linked worktree to a repository made by `git::tests::repo`.
     fn add_linked(main: &Path, name: &str) -> PathBuf {
         let dir = main.parent().unwrap().join(format!("shop-{name}"));
