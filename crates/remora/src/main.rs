@@ -36,6 +36,10 @@ remora serve [--port N] [--cols N --rows N] [--scenario FILE | -- COMMAND...]
     No window: run terminals and print the link to the browser view, which shows the
     same overview. Runs until the last terminal is closed.
 
+    The web view listens on 127.0.0.1:47391, or on any free port when that one is
+    taken; a --port that is taken is an error. remora keeps its state in its own
+    folder (REMORA_STATE_DIR to choose another); one remora per folder.
+
 remora shot --out FILE.png [--software] ...
     Render to an image without a window, one of:
       --scenario FILE --at MS [--view overview|focus] [--select N] [--size WxH]
@@ -76,7 +80,9 @@ remora hook
 
 struct Args {
     mode: String,
+    /// The port asked for; None: the default port.
     port: Option<u16>,
+    web: bool,
     cols: u16,
     rows: u16,
     font_px: f32,
@@ -96,7 +102,8 @@ struct Args {
 fn parse() -> Result<Args, String> {
     let mut a = Args {
         mode: "window".into(),
-        port: Some(4791),
+        port: None,
+        web: true,
         cols: 100,
         rows: 30,
         font_px: 16.0,
@@ -130,7 +137,7 @@ fn parse() -> Result<Args, String> {
                 break;
             }
             "--port" => a.port = Some(num("--port", value("--port")?)? as u16),
-            "--no-web" => a.port = None,
+            "--no-web" => a.web = false,
             "--fresh" => a.fresh = true,
             "--cols" => a.cols = num("--cols", value("--cols")?)?.clamp(2, 500) as u16,
             "--rows" => a.rows = num("--rows", value("--rows")?)?.clamp(1, 300) as u16,
@@ -225,9 +232,18 @@ fn run(a: Args) -> Result<(), String> {
     match a.mode.as_str() {
         "shot" => shot(a),
         "serve" => {
+            let scenario = a.scenario.as_deref().map(Scenario::load).transpose()?;
+            // A scenario's terminals are made up: it keeps nothing and leaves the state
+            // folder, and `remora ctl`, to the real remora.
+            let _held = match scenario {
+                None => Some(server::lock_state()?),
+                Some(_) => None,
+            };
             let hub = Hub::with_hooks(Clock::real(), || {});
             hub.resize_all(a.cols, a.rows);
-            match a.scenario.as_deref().map(Scenario::load).transpose()? {
+            // Listen first: a port that is taken stops remora before anything starts.
+            let web = server::start_on(hub.clone(), a.port)?;
+            match scenario {
                 Some(scenario) => scenario.play_live(&hub),
                 None => {
                     // With no program named, pick up what ran when remora was last closed.
@@ -242,11 +258,10 @@ fn run(a: Args) -> Result<(), String> {
                         hub.persist(file);
                     }
                     hub.watch_places();
+                    if let Err(e) = web.register() {
+                        eprintln!("remora: remora ctl will not find this one: {e}");
+                    }
                 }
-            }
-            let web = server::start(hub.clone(), a.port.unwrap_or(4791))?;
-            if let Err(e) = web.register() {
-                eprintln!("remora: remora ctl will not find this one: {e}");
             }
             println!("web view: {}", web.overview_link());
             // Until the last terminal is closed.
@@ -264,7 +279,11 @@ fn run(a: Args) -> Result<(), String> {
         }
         _ => {
             let scenario = a.scenario.as_deref().map(Scenario::load).transpose()?;
-            app::run(&a.command, a.port, scenario, !a.fresh)
+            let _held = match scenario {
+                None => Some(server::lock_state()?),
+                Some(_) => None,
+            };
+            app::run(&a.command, a.web, a.port, scenario, !a.fresh)
         }
     }
 }
