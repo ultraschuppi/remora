@@ -333,8 +333,10 @@ impl ApplicationHandler<()> for App {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
                 };
+                let lines = lines.round() as i32;
+                let cell = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
                 if let Some(session) = self.ctl.selected() {
-                    session.scroll(lines.round() as i32);
+                    session.wheel(lines, cell.unwrap_or((0, 0)));
                 }
                 self.redraw();
             }
