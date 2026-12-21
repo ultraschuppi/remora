@@ -150,3 +150,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     is mid-turn too. A restart writes the saved list at once, starts the same program
     with the same arguments (without `--fresh`), and the new one waits up to 15 s for
     the old one to let go of the state folder.
+44. **Releases are built by CI; the `main` channel only by hand for now.** A tag `v*`
+    builds, tests and publishes a release; the `main` pre-release is rebuilt by a manual
+    run. The repository is private, so CI minutes are billed (macOS counts tenfold), and
+    a build of all three systems on every merge would use the quota up within days.
+    Asset names carry the target, not the version, so `remora update` can find them.

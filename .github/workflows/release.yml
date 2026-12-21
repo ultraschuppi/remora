@@ -1,0 +1,120 @@
+name: release
+# Builds remora for Windows, macOS and Linux with the browser view, and publishes it:
+# - a tag v* makes the release of that version (the `release` channel);
+# - a manual run with channel=main replaces the rolling `main` pre-release (the `main`
+#   channel), but only after the tests pass on all three systems.
+# A manual run with publish=false only builds, to try the workflow.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "main: rolling pre-release of this commit"
+        default: main
+        type: choice
+        options: [main]
+      publish:
+        description: "publish (false: only build and test)"
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+      - run: cargo test -p remora
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: cargo xtask web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web/dist
+
+  build:
+    needs: [test, web]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: remora.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            exe: remora
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            exe: remora
+    runs-on: ${{ matrix.os }}
+    env:
+      # What `remora --version` names besides the version: the channel and the commit.
+      REMORA_BUILD: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'main' }} ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - run: cargo build --release -p remora
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: pkg/remora/web
+      # One folder per system: the program, and beside it the browser view it serves.
+      - name: Package
+        shell: bash
+        run: |
+          cp target/release/${{ matrix.exe }} pkg/remora/
+          cd pkg
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a ../remora-${{ matrix.target }}.zip remora
+          else
+            tar czf ../remora-${{ matrix.target }}.tar.gz remora
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remora-${{ matrix.target }}
+          path: remora-${{ matrix.target }}.*
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: remora-*
+          merge-multiple: true
+      # `remora update` checks every download against this list.
+      - run: cd assets && sha256sum remora-* > SHA256SUMS && cat SHA256SUMS
+      - name: Release of a tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$GITHUB_REF_NAME" assets/* --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Rolling pre-release of main
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          short=$(git rev-parse --short HEAD)
+          gh release delete main --yes --cleanup-tag || true
+          gh release create main assets/* --prerelease --target "$GITHUB_SHA" \
+            --title "main ($short)" --notes "The latest tested build of main, at $GITHUB_SHA."

@@ -153,6 +153,18 @@ The web view needs one more build step:
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
     cargo xtask web
 
+## Releases
+
+`.github/workflows/release.yml` builds remora for Windows (x86_64), macOS (Apple
+silicon) and Linux (x86_64), each as one folder with the program and the browser view
+beside it, plus a `SHA256SUMS` list:
+
+- pushing a tag `vX.Y.Z` publishes the release of that version (the `release` channel);
+- running the workflow by hand replaces the rolling `main` pre-release (the `main`
+  channel), once the tests pass on all three systems.
+
+`remora --version` says the version, and for a build from CI also its channel and commit.
+
 ## From outside
 
     remora ctl list                    # number, state, title, folder

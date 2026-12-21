@@ -438,7 +438,11 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("--version" | "-V") => {
-            println!("remora {}", env!("CARGO_PKG_VERSION"));
+            // A build from CI names its channel and commit, e.g. "main 1a2b3c4".
+            match option_env!("REMORA_BUILD") {
+                Some(build) => println!("remora {} ({build})", env!("CARGO_PKG_VERSION")),
+                None => println!("remora {}", env!("CARGO_PKG_VERSION")),
+            }
             return ExitCode::SUCCESS;
         }
         Some("ctl") => {
