@@ -74,7 +74,7 @@ struct Mirror {
     /// The review thread of its pull request.
     thread: Option<String>,
     group: Group,
-    parser: vt100::Parser,
+    parser: vt100::Parser<crate::board::Links>,
 }
 
 impl Tile for Mirror {
@@ -158,7 +158,9 @@ impl Board {
             let text = |key: &str| item[key].as_str().map(str::to_string);
             let parser = match old.iter().position(|m| m.id == id) {
                 Some(i) => old.swap_remove(i).parser,
-                None => vt100::Parser::new(nz(30), nz(100), 5000),
+                None => {
+                    vt100::Parser::new_with_callbacks(nz(30), nz(100), 5000, Default::default())
+                }
             };
             self.mirrors.push(Mirror {
                 id,
@@ -213,7 +215,8 @@ impl Board {
             }
             FRAME_SCREEN if payload.len() >= 4 => {
                 let (cols, rows) = size(payload);
-                mirror.parser = vt100::Parser::new(nz(rows), nz(cols), 5000);
+                mirror.parser =
+                    vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 5000, Default::default());
                 mirror.parser.process(&payload[4..]);
             }
             _ => {}
@@ -429,7 +432,8 @@ impl App {
             Effect::Scroll(i, pages) => self.scroll(ids[i], pages, true),
             Effect::Link(i, row, col) => {
                 let board = self.board.borrow();
-                let url = crate::board::url_at(board.mirrors[i].parser.screen(), row, col);
+                let p = &board.mirrors[i].parser;
+                let url = crate::board::url_at(p.screen(), p.callbacks(), row, col);
                 if let Some(url) = url {
                     open_link(&url);
                 }
