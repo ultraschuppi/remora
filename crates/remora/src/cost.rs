@@ -34,7 +34,13 @@ fn price(model: &str) -> Option<[f64; 3]> {
 /// The cost of a conversation and its subagents in micro-dollars. `None` when a
 /// transcript cannot be read: a part must never pass for the whole.
 pub fn session_cost(projects: &Path, session_id: &str) -> Option<u64> {
-    let main = transcript(projects, session_id)?;
+    if session_id.is_empty() || session_id.contains(['/', '\\', '.']) {
+        return None;
+    }
+    // No transcript yet: nothing was spent.
+    let Some(main) = transcript(projects, session_id) else {
+        return Some(0);
+    };
     let mut total = cached(&main)?;
     let subs = match std::fs::read_dir(main.with_extension("").join("subagents")) {
         Ok(dir) => dir,
@@ -52,9 +58,6 @@ pub fn session_cost(projects: &Path, session_id: &str) -> Option<u64> {
 
 /// `<projects>/<any folder>/<session_id>.jsonl`.
 fn transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
-    if session_id.is_empty() || session_id.contains(['/', '\\', '.']) {
-        return None;
-    }
     std::fs::read_dir(projects)
         .ok()?
         .filter_map(|e| Some(e.ok()?.path().join(format!("{session_id}.jsonl"))))
@@ -116,15 +119,10 @@ fn transcript_cost(text: &str) -> u64 {
     usd.round() as u64
 }
 
-/// "$1.42", "$123" from 100 dollars on.
-pub fn text(micro: u64) -> String {
-    let usd = (micro as f64 / 10_000.0).round() / 100.0;
-    format!("${:.*}", if usd >= 100.0 { 0 } else { 2 }, usd)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::usd;
 
     fn reply(id: &str, model: &str, input: u64, output: u64) -> String {
         format!(
@@ -151,8 +149,8 @@ mod tests {
         std::fs::write(project.join("s1/subagents/a.jsonl"), sub).unwrap();
 
         assert_eq!(session_cost(&dir, "s1"), Some(10_100_000));
-        assert_eq!(text(10_100_000), "$10.10");
-        assert_eq!(session_cost(&dir, "missing"), None);
+        assert_eq!(usd(10_100_000), "$10.10");
+        assert_eq!(session_cost(&dir, "missing"), Some(0));
         assert_eq!(session_cost(&dir, ".."), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -163,6 +161,6 @@ mod tests {
         assert_eq!(price("claude-opus-4-6"), Some([5.0, 25.0, 0.5]));
         let fast = r#"{"message":{"model":"claude-opus-4-6","usage":{"output_tokens":1000000,"speed":"fast"}}}"#;
         assert_eq!(transcript_cost(fast), 50_000_000);
-        assert_eq!(text(99_995_000), "$100");
+        assert_eq!(usd(99_995_000), "$100");
     }
 }

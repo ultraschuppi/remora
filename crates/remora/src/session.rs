@@ -163,7 +163,7 @@ struct Shared {
     /// Claude Code's own name for the conversation running here, from its hooks.
     agent_id: Option<String>,
     /// What that conversation cost so far, in micro-dollars, as last read.
-    cost: Option<u64>,
+    cost: Option<Option<u64>>,
     /// What was started here, as far as remora can start it again.
     kind: Kind,
 }
@@ -660,14 +660,14 @@ impl Session {
 
     /// What its conversation cost so far, in micro-dollars, when known.
     pub fn set_cost(&self, cost: Option<u64>) {
-        self.shared.lock().unwrap().cost = cost;
+        self.shared.lock().unwrap().cost = Some(cost);
     }
 
     /// "$1.42" while an agent runs here and its cost is known.
-    pub fn cost(&self) -> Option<String> {
+    pub fn cost(&self) -> Option<Option<u64>> {
         let s = self.shared.lock().unwrap();
         s.agent.as_ref().filter(|_| !s.exited)?;
-        s.cost.map(crate::cost::text)
+        s.cost
     }
 
     /// Says which conversation of Claude Code runs below this terminal, if any.
@@ -937,7 +937,7 @@ impl Tile for Arc<Session> {
     fn note(&self) -> Option<String> {
         Session::note(self)
     }
-    fn cost(&self) -> Option<String> {
+    fn cost(&self) -> Option<Option<u64>> {
         Session::cost(self)
     }
     fn group(&self) -> Group {

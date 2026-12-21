@@ -2,8 +2,8 @@
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
 use crate::board::{
-    items, launches, Badge, Cmd, Effect, Item, Launcher, Other, Parent, Span, State, Tile, Tone,
-    MODELS,
+    items, launches, usd, Badge, Cmd, Effect, Item, Launcher, Other, Parent, Span, State, Tile,
+    Tone, MODELS,
 };
 use crate::render::{Renderer, DEFAULT_BG};
 
@@ -220,9 +220,24 @@ fn label(session: &dyn Tile, state: State) -> String {
         _ => word(state).to_string(),
     };
     match session.cost() {
-        Some(cost) => format!("{label} \u{b7} {cost}"),
+        Some(Some(n)) => format!("{label} \u{b7} {}", usd(n)),
+        Some(None) => format!("{label} \u{b7} ?"),
         None => label,
     }
+}
+
+/// The sum of the agents' costs: "$12.50", "$12.50+" when one could not be read (the
+/// sum is then a floor). None without an agent.
+fn group_cost(costs: impl Iterator<Item = Option<Option<u64>>>) -> Option<String> {
+    let costs: Vec<Option<u64>> = costs.flatten().collect();
+    if costs.is_empty() {
+        return None;
+    }
+    let sum = usd(costs.iter().flatten().sum());
+    Some(match costs.contains(&None) {
+        true => format!("{sum}+"),
+        false => sum,
+    })
 }
 
 pub fn clip(text: &str, max_chars: usize) -> String {
@@ -657,7 +672,15 @@ impl Ui {
         let left = left + len(&short);
         let whole = badge.filter(|b| used + b.text.chars().count() <= left);
         if let Some(badge) = whole.or(short) {
-            r.text(x, y, px, tone(badge.tone), &badge.text);
+            x += r.text(x, y, px, tone(badge.tone), &badge.text) + m.cw * 2.0;
+        }
+        // At the right end, what its agents cost together, where that fits.
+        if let Some(sum) = group_cost(tiles.iter().map(|t| t.cost())) {
+            let w = r.text_width(px, sum.chars().count());
+            let at = head.x + head.w - pad - w;
+            if at >= x {
+                r.text(at, y, px, DIM, &sum);
+            }
         }
     }
 
@@ -1798,6 +1821,16 @@ fn here(items: &[Item], cursor: usize) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::board::Group;
+
+    #[test]
+    fn a_worktree_sums_its_agents_and_says_when_the_sum_is_a_floor() {
+        let shell = None;
+        assert_eq!(group_cost([shell].into_iter()), None);
+        let known = [Some(Some(1_500_000)), Some(Some(250_000)), shell];
+        assert_eq!(group_cost(known.into_iter()).as_deref(), Some("$1.75"));
+        let unknown = [Some(Some(1_500_000)), Some(None)];
+        assert_eq!(group_cost(unknown.into_iter()).as_deref(), Some("$1.50+"));
+    }
 
     /// Tiles in board order: (worktree name, depth, terminals; 0 for none).
     fn board(spec: &[(&str, u8, usize)]) -> Vec<Item> {

@@ -286,7 +286,8 @@ fn describe(session: &Session) -> Value {
         "title": session.title(),
         "state": session.state().name(),
         "note": session.note(),
-        "cost": session.cost(),
+        // A number, "?" when unknown, missing without an agent.
+        "cost": session.cost().map(|c| c.map_or(json!("?"), |n| json!(n))),
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),

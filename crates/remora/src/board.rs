@@ -213,13 +213,20 @@ pub fn items<T: Tile>(tiles: &[T]) -> Vec<Item> {
     tiles.iter().map(item).collect()
 }
 
+/// "$1.42" for micro-dollars, "$123" from 100 dollars on.
+pub fn usd(micro: u64) -> String {
+    let usd = (micro as f64 / 10_000.0).round() / 100.0;
+    format!("${:.*}", if usd >= 100.0 { 0 } else { 2 }, usd)
+}
+
 pub trait Tile {
     fn title(&self) -> String;
     fn state(&self) -> State;
     /// A few words on the state: why the agent waits, or the tool it is using.
     fn note(&self) -> Option<String>;
-    /// What the agent cost so far: "$1.42".
-    fn cost(&self) -> Option<String>;
+    /// While an agent runs: what it cost so far in micro-dollars, `Some(None)` when that
+    /// could not be read.
+    fn cost(&self) -> Option<Option<u64>>;
     /// Where it works: folder and branch.
     fn place(&self) -> Option<String>;
     /// The state of what the work there produced: its pull request and checks.
