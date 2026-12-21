@@ -1,0 +1,205 @@
+# Team programs: protocol 1
+
+A team program is a program the user names. It brings remora data that only a team can know,
+without remora holding any team's code or names. remora runs it, shows its answers and never
+trusts them beyond what this text allows. Agreed in #66.
+
+Protocol 1 has two kinds of data:
+
+- **Logins** of the team's command-line tools that are about to end, so that an agent does not
+  fail in the middle of a turn. A person logs in again with one command.
+- **Switches**: a feature switch with a state per stage. remora shows a word on the worktree's
+  heading when one changed since the user last looked, or when a change request waits.
+
+Not in protocol 1: writes of any kind (requests, approvals), metric lines (see "Later" at the
+end), rows under a session.
+
+## Where the program is named
+
+`team-programs.json` in remora's state folder. Only the user's own file counts:
+
+```json
+[{"id": "acme", "command": ["acme", "remora"]}]
+```
+
+- `id`: letters, digits and `-`, unique in the file. remora uses it in what it shows and keeps.
+- `command`: the program and its first arguments. remora adds nothing to it except for a login
+  (see below). It runs with the user's rights, in remora's state folder.
+
+A repository's `.remora/` never names a program: a cloned repository would then run code on the
+user's machine. A repository can say in its README which program to add.
+
+remora reads the file at start and when it changes. A broken file names no programs, and the
+header says once that it could not be read.
+
+## Transport
+
+- remora runs `command` once per call. It writes one JSON object to the program's stdin, then
+  closes stdin. The program writes one JSON object to stdout and exits.
+- Each request has `"protocol": 1` and `"call"`. Each reply has `"protocol"`.
+- A reply counts when the program exits with 0, stdout is one JSON object, and its `protocol` is
+  1. Anything else is a failed call. Every value of a failed call shows as `?`, never the last
+  good value.
+- A reply with another protocol number is said once in the header
+  (`acme speaks protocol 2; remora knows 1`). After that its values show as `?`.
+- remora reads stdout and stderr in full while the program runs, so a program that writes much
+  never blocks on a full pipe. stdout is read up to 1 MiB; a longer reply is a failed call.
+- stderr goes to remora's log, cut to its last 20 lines. It is never shown on the screen.
+- Time limits: `describe` 5 s, `login.status` 10 s, `items` 30 s. remora stops a program that
+  takes longer, and the call has failed.
+- remora passes no secret to the program. The program uses its own credentials.
+- At most one call of each kind runs at a time for each program. A slow call is not started
+  again while it runs. A hanging or crashing program never slows the board down.
+
+## `describe`
+
+At start and when `team-programs.json` changes.
+
+```json
+{"protocol": 1, "call": "describe"}
+```
+
+```json
+{"protocol": 1, "name": "Acme",
+ "logins": [{"id": "acme-sso", "label": "acme sso"}],
+ "items_every_s": 60, "logins_every_s": 300}
+```
+
+- `name`: how remora names the program on the screen.
+- `logins`: the logins remora asks about. `id` is letters, digits, `-` and `.`; `label` is shown.
+  A login id must be unique among all programs. remora uses the first one and says so in the
+  header.
+- `items_every_s` and `logins_every_s`: how often remora asks. remora asks no more often than
+  every 60 s for either. Missing: 60 s for items, 300 s for logins.
+- A program without `describe` (a failed call) is asked again on the next start or file change,
+  and the header says that it failed.
+
+## `login.status`
+
+```json
+{"protocol": 1, "call": "login.status", "login": "acme-sso"}
+```
+
+```json
+{"protocol": 1, "state": "ends", "ends_in_s": 2400}
+```
+
+- `state`: `ok`, `ends` (soon; a person must log in again), `gone` (it ended), `unknown`.
+- `ends_in_s`: with `ends`, the seconds left.
+- The program refreshes a token that refreshes without a person inside this call, and then
+  answers `ok`.
+- remora shows nothing for `ok`. For the others one line in the header, built only from the
+  label and the numbers, for example `acme sso login ends in 40m: remora login acme-sso`. It
+  shows no text of the program here: a status output can hold a token.
+- A failed call shows `acme sso login: ?`.
+
+## Login
+
+`remora login <login id>` starts `command` + `["login", "<login id>"]` in a new terminal of
+remora, so that the user sees a device code or a browser prompt.
+
+- The terminal opens in the user's home folder, belongs to no worktree, stands apart on the
+  board and is shown in focus. It closes when the program exits.
+- remora never starts a login by itself. Only the user's own `remora login` does.
+- The next `login.status` shows the result. remora asks again right after the login program
+  exits.
+
+## `items`
+
+```json
+{"protocol": 1, "call": "items",
+ "worktrees": [
+   {"path": "/home/me/src/shop-wt/new-header", "branch": "new-header",
+    "pr": {"repo": "owner/shop", "number": 7, "state": "merged",
+           "merge_sha": "9b7c…", "merged_at": "2026-12-18T10:00:00Z"}}
+ ]}
+```
+
+- `worktrees`: the worktrees on the board that have a terminal (decision 39). `branch` and `pr`
+  only when remora knows them; `pr.state` is `open`, `draft`, `merged` or `closed`, and
+  `merge_sha` and `merged_at` come only with `merged`.
+- The program keeps which items belong to which worktree, keyed by the worktree's path. A user
+  or an agent adds them with the program's own command inside the worktree (for example
+  `acme remora pin widget.new-header`) and removes them the same way. remora keeps no list of
+  items.
+
+```json
+{"protocol": 1,
+ "items": [ ...one per item... ],
+ "stage_errors": {"staging": "timeout"}}
+```
+
+- `stage_errors`: a stage whose read failed as a whole. Every cell of that stage counts as
+  `unknown`. The text after the stage goes to the log only.
+- Each item has `id` (stable and unique in the program), `worktree` (a `path` from the request),
+  `kind`, `title` and an optional `link`.
+- An item whose `worktree` was not in the request is left out. An item of a kind remora does not
+  know is left out: a later protocol can add kinds.
+
+### Kind `switch`
+
+```json
+{"id": "widget.new-header", "worktree": "/home/me/src/shop-wt/new-header",
+ "kind": "switch", "title": "widget.new-header",
+ "link": "https://acme.example/switches/widget.new-header",
+ "cells": [
+   {"stage": "test",    "state": "on",   "changed_at": "2026-12-10T08:00:00Z"},
+   {"stage": "staging", "state": "some", "changed_at": "2026-12-17T14:00:00Z",
+    "pending": true},
+   {"stage": "live",    "state": "off",  "changed_at": "2026-11-30T09:00:00Z"},
+   {"stage": "extra",   "state": "unknown"}
+ ]}
+```
+
+- `cells` in stage order. `stage` is only a word to show; remora knows no stage names.
+- `state`: `on`, `off`, `some` (on for some users), `missing` (no such switch on that stage),
+  `unknown`.
+- `changed_at`: when that cell last changed (RFC 3339). Without it, a cell never counts as
+  changed.
+- `pending: true`: a change request waits on that stage.
+
+## What remora shows for switches
+
+The program sends data; remora picks the words, so the rule lives in one place.
+
+- **Seen times.** remora keeps a seen time per `<program id>/<item id>@<stage>` in its state
+  folder. The first time it sees a cell, the seen time is that cell's `changed_at`, so a new pin
+  shows nothing new.
+- **Changed.** A cell is changed when its `changed_at` is newer than its seen time.
+- **Looking.** Zooming into a terminal of the item's worktree sets the seen time of every cell of
+  its items to their `changed_at`.
+- **The word.** At most one word per item on the worktree's heading, the most pressing first:
+  1. a change request waits: `widget.new-header: staging request waits`
+  2. a changed cell (the furthest stage first): `widget.new-header: staging some`
+  3. a cell is `unknown`, or the call failed, while the item had a changed cell or a waiting
+     request before: `widget.new-header: ?`
+  4. otherwise nothing.
+- Where the heading has too little room, the item words come after the pull request's badge and
+  are cut first.
+- The item's `link` opens the full picture; the grid of stages stays there.
+- None of it turns a tile red or counts as "needs you" (decision 15). Its words are plain text,
+  in the colour for news.
+
+## Rules for any program
+
+remora enforces these, with tests:
+
+- A failed, late or garbled reply shows `?`. Never the last good value. A stage fails on its own.
+- A hanging or crashing program does not slow the board down.
+- A program cannot reach a terminal, keys or a GitHub write through remora: the protocol has no
+  call for it.
+- The program's text is shown on one line, with control characters removed, cut to 40
+  characters (titles, stage words, labels and names).
+- Only plain `https://` links with a host open, on a key of the user's, as in decision 50.
+- The example program in `examples/team_program.rs` answers every call with made-up data. It is
+  the contract test. Recorded replies of real programs may join the tests, with made-up names.
+
+## Later
+
+- **Protocol 2: metric lines.** For each worktree, a number for the service it changes (errors
+  per minute, a latency). The program says when a number needs a person (an alert word, the
+  program knows the thresholds). After an event of the worktree itself, its pull request merged
+  and deployed or a switch on it changed, the line also shows for a watch window (2 hours, for
+  example): watching the number is then the step that waits on the user. Outside the window
+  only the alert word shows. To be settled in its own ticket once protocol 1 works.
+- A `forget` call, so that a key in remora can unpin an item.
