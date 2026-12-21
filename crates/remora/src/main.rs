@@ -34,7 +34,8 @@ remora [--port N | --no-web] [--fresh] [--scenario FILE] [-- COMMAND...]
 
 remora serve [--port N] [--cols N --rows N] [--scenario FILE | -- COMMAND...]
     No window: run terminals and print the link to the browser view, which shows the
-    same overview. Runs until the last terminal is closed.
+    same overview. Runs until the last terminal is closed, or until every program
+    has ended while no browser view is open.
 
     The web view listens on 127.0.0.1:47391, or on any free port when that one is
     taken; a --port that is taken is an error. remora keeps its state in its own
@@ -264,11 +265,11 @@ fn run(a: Args) -> Result<(), String> {
                 }
             }
             println!("web view: {}", web.overview_link());
-            // Until the last terminal is closed.
+            // Until the last terminal is closed, or nothing runs and no view is open.
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 hub.reap();
-                if hub.deserted() {
+                if hub.deserted() || hub.done_unwatched() {
                     break;
                 }
             }
