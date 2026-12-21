@@ -145,7 +145,7 @@ an edit counts at once; a broken entry is left out:
   digits, `.`, `_` and `-`. The link may go on after it.
 - `prompt` is the first prompt: a skill (`/name ...`) or plain words. It can use `{url}`,
   `{text}` (the words after the link) and the holes.
-- `model` is `opus`, `sonnet`, `haiku` or `default` (Claude Code's own; also when left out).
+- `model` is `opus`, `sonnet`, `haiku`, `fable` or `default` (Claude Code's own; also when left out).
 
 The skills a launcher names stay where they are (your `~/.claude` or a project's
 `.claude`): remora only types their name into the first prompt.
@@ -194,7 +194,7 @@ stand together by folder.
   `git worktree add -b feat/search` off the selected worktree, puts the folder beside
   the repository (`<repository>-wt/feat-search`) and starts Claude Code there with the
   text as its first prompt. Without a prompt it starts a shell. `Tab` in that line picks
-  the model the agent starts with (`default`, `opus`, `sonnet`, `haiku`; `default` is
+  the model the agent starts with (`default`, `opus`, `sonnet`, `haiku`, `fable`; `default` is
   Claude Code's own choice); remora offers the last one picked first, and an agent that
   comes back after a restart keeps its model. `a` (an agent beside the selected
   terminal, or in a worktree without one) opens the same line: `Tab` picks the model,

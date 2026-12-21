@@ -1108,8 +1108,10 @@ worktree spare spike/search
         run(&mut ctl, "down down");
         assert_eq!(model(&ctl), Some("haiku"));
         run(&mut ctl, "down");
+        assert_eq!(model(&ctl), Some("fable"));
+        run(&mut ctl, "down");
         assert_eq!(model(&ctl), None, "round again");
-        run(&mut ctl, "up");
+        run(&mut ctl, "up up");
         assert_eq!(model(&ctl), Some("haiku"));
         // Typing goes on as text; the choice stays.
         run(&mut ctl, "type:+now");
