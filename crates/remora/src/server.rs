@@ -288,6 +288,7 @@ fn describe(session: &Session) -> Value {
                    "branch": session.group().branch, "depth": session.group().depth },
         "badge": session.badge().map(|b| json!({ "text": b.text, "tone": b.tone.name() })),
         "short_badge": session.short_badge().map(|b| b.text),
+        "thread": session.pr().and_then(|p| p.thread),
     })
 }
 

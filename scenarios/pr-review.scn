@@ -1,0 +1,28 @@
+# A team's review state on the badge, from `.remora/pr.json` words. All names are made up.
+#
+# Image:  remora shot --scenario scenarios/pr-review.scn --at 2000 --out pr-review.png
+# `t` opens the selected tile's review thread:  --do "thread"
+
+session header 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/header"}
+branch feat/header
+%0 {"number":41,"state":"open","checks":"passing","ready":true,"thread":"https://chat.example.com/t/41"}
+@0 \e[1m> make the header sticky\e[0m\n\nDone. Review is green.\n
+
+session invoices 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/invoices"}
+branch feat/invoices
+%0 {"number":42,"state":"open","checks":"passing","review":"approved","ready":true,"auto_merge":true,"thread":"https://chat.example.com/t/42"}
+@0 \e[1m> split invoices\e[0m\n\nWaiting for the merge.\n
+
+session search 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+branch feat/search
+%0 {"number":39,"state":"merged","tested":false,"thread":"https://chat.example.com/t/39"}
+@0 \e[1m> index titles\e[0m\n\nMerged.\n
+
+session login 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/login"}
+branch fix/login
+%0 {"number":37,"state":"merged","tested":true}
+@0 \e[1m> fix the login loop\e[0m\n\nTried on test: works.\n

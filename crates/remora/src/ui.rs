@@ -1180,7 +1180,7 @@ impl Ui {
                 "enter shell here   a agent here   L link   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
             } else {
                 format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last   ctrl+shift+s side by side",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   t thread   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last   ctrl+shift+s side by side",
                     self.toggle_key
                 )
             };
@@ -1582,6 +1582,7 @@ impl Ui {
             }
             Cmd::New => return Effect::Start(false),
             _ if n == 0 => return Effect::None,
+            Cmd::Thread => return Effect::Thread(self.cursor),
             _ => {}
         }
         let cursor = self.cursor;

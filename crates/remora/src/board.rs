@@ -323,6 +323,8 @@ pub enum Cmd {
     NewWork,
     /// Open the line that starts an agent from a pasted link, by the user's launchers.
     Launch,
+    /// Open the review thread that the selected tile's pull request links to.
+    Thread,
     /// A character typed into the open line, the last one taken back, the line left.
     Char(char),
     Erase,
@@ -364,6 +366,7 @@ impl Cmd {
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
             "launch" => Cmd::Launch,
+            "thread" => Cmd::Thread,
             "erase" => Cmd::Erase,
             "cancel" => Cmd::Cancel,
             _ => {
@@ -401,6 +404,10 @@ impl Cmd {
     }
 }
 
+/// What `t` says on a tile whose pull request links to no review thread.
+pub const NO_THREAD: &str =
+    "no review thread: its pull request has no line that .remora/pr.json's thread_line names";
+
 /// What a command asks of whoever owns the sessions. Everything else a command does
 /// happens inside the view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -431,6 +438,9 @@ pub enum Effect {
     /// What the worktree of the tile at this index stands under, as the user chose
     /// (`Ui::chosen_parent`).
     Parent(usize),
+    /// Open the review thread of the pull request of the tile at this index. Without one, the
+    /// user gets `NO_THREAD`.
+    Thread(usize),
 }
 
 /// The user's choice of what a worktree stands under.
