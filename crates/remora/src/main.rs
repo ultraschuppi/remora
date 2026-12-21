@@ -82,6 +82,9 @@ remora ctl COMMAND
 remora --version             which remora this is: version, branch and commit
 remora update                pull and build remora's source checkout (through the
                              running remora when there is one)
+remora auto-update on | off  let remora do that by itself: new commits on its branch
+                             are pulled and built, and it restarts once no agent is in
+                             a turn (off unless turned on)
 
 remora hooks show | install | uninstall [--settings FILE]
     Agents started with `a` report to remora by themselves. To get the same for
@@ -515,6 +518,26 @@ fn main() -> ExitCode {
         Some("ctl") => {
             return match ctl_command(&args[1..]) {
                 Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("auto-update") => {
+            let on = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => {
+                    eprintln!("remora: auto-update needs on or off");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match remora_ui::update::set_auto_update(on) {
+                Ok(said) => {
+                    println!("{said}");
+                    ExitCode::SUCCESS
+                }
                 Err(e) => {
                     eprintln!("remora: {e}");
                     ExitCode::FAILURE

@@ -2,6 +2,8 @@
 # is still mid-turn. All names are made up.
 #
 # remora shot --scenario scenarios/update.scn --at 3000 --out update.png
+# Other stages: `update behind N`, `running TEXT`, `failed WHY`, and with auto update
+# `waiting COMMIT` (restarts once idle) and `paused WHY`.
 
 update ready 4f2c9e1
 

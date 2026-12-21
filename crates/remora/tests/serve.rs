@@ -159,3 +159,37 @@ fn a_fresh_start_runs_nothing_and_waits_with_the_start_folders_worktree() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn auto_update_is_off_until_turned_on_and_keeps_other_settings() {
+    let state = std::env::temp_dir()
+        .join("remora-test")
+        .join("auto-update-setting");
+    let _ = std::fs::remove_dir_all(&state);
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("settings.json"), r#"{"other": 1}"#).unwrap();
+    let run = |word: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+            .args(["auto-update", word])
+            .env("REMORA_STATE_DIR", &state)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+        )
+    };
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(state.join("settings.json")).unwrap())
+            .unwrap()
+    };
+    let (ok, said) = run("on");
+    assert!(ok && said.contains("auto update on"), "{said}");
+    assert_eq!(read()["auto_update"], true);
+    assert_eq!(read()["other"], 1, "other settings stay");
+    let (ok, _) = run("off");
+    assert!(ok);
+    assert_eq!(read()["auto_update"], false);
+    assert!(!run("maybe").0);
+}

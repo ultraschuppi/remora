@@ -61,6 +61,15 @@ have not committed, and only moves the branch forward. Once built, the header sa
 `remora 4f2c9e1 is built: remora ctl restart`; that restarts into it (it asks first when
 agents are mid-turn). After the restart remora says once what came in.
 
+`remora auto-update on` lets remora do all of that by itself (`off` again; off unless
+turned on; kept in `settings.json` in its state folder). When the hourly fetch finds new
+commits it pulls and builds, the header says `remora 4f2c9e1 is built: restart when
+idle`, and it restarts once no agent is in a turn, every agent resumed. A failed pull or
+build changes nothing that runs and only says why. A checkout switched to another branch
+(to try a pull request) or with changes not committed pauses it, with the reason in the
+header (`auto update paused: the checkout is on try-pr-12, not main`); it never switches
+a branch.
+
 What is running inside a shell is not brought back, nor its scrollback: the terminals
 themselves end with remora. A terminal you closed is forgotten; a folder that no longer
 exists is skipped; a program named on the command line is not remembered. `--fresh`
