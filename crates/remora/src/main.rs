@@ -24,17 +24,14 @@ remora [--port N | --no-web] [--fresh] [--all-worktrees] [--scenario FILE] [-- C
     brought in with / find. --all-worktrees shows every worktree of the repository.
     With --scenario the terminals are scripted (see scenarios/).
 
-    Ctrl+Tab          overview <-> the selected terminal (also Ctrl+Shift+H)
-    Ctrl+Shift+N      new terminal running your shell
-    Ctrl+Shift+O      open the browser view on the selected terminal
-    Ctrl+Shift+V      paste (macOS: Cmd+V)
+    Every action has one letter: alone on the board, with Ctrl+Shift inside a
+    terminal. The bottom line shows the ones that work there; ? on the board all.
+    h board <-> terminal   j next waiting   f find   b back   s side by side
+    a agent   n shell   w new worktree   l agent from a link   t review thread
+    1-9 worktree           on the board: arrows move, x close, p parent
+    Ctrl+Shift+C / V  copy the marked text (drag to mark) / paste (macOS: Cmd+C / V)
     Shift+PageUp/Down scroll the terminal back and forth
-    Ctrl+Shift+C      copy the marked text (drag to mark), or all the terminal shows
     Ctrl + - 0        text size
-    Ctrl+Shift+A      new terminal running Claude Code, reporting to remora
-    Ctrl+Shift+J      go to the next terminal that waits for you
-    In the overview:  arrows or hjkl move, Enter opens, Tab next waiting,
-                      n shell, a agent, x close, 1-9 jump
 
 remora serve [--port N] [--cols N --rows N] [--scenario FILE | -- COMMAND...]
     No window: run terminals and print the link to the browser view, which shows the

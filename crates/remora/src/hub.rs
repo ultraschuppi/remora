@@ -84,7 +84,7 @@ pub struct Hub {
     /// the user is not busy in remora itself.
     restart: Mutex<Option<bool>>,
     /// The user in remora itself: when they last pressed a key or clicked (clock ms), and
-    /// who has one of remora's own lines (`a`, `w`, `L`, find, parent) open: the window
+    /// who has one of remora's own lines (`a`, `w`, `l`, find, parent) open: the window
     /// as 0, a browser view as its viewer number.
     activity: Mutex<(Option<u64>, std::collections::HashSet<u32>)>,
     /// When the warning before a restart when idle began; None while it has not.
@@ -354,7 +354,7 @@ impl Hub {
         self.others.lock().unwrap().clone()
     }
 
-    /// The launchers for `L`: the user's own (a missing or broken file gives none), then
+    /// The launchers for `l`: the user's own (a missing or broken file gives none), then
     /// those in `.remora/launchers.json` of each worktree on the board, marked with its
     /// group key. Each file is read again only when it changed, since this is asked for
     /// on every frame.

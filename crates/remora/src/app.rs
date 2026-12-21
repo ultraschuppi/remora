@@ -71,12 +71,6 @@ impl App {
         self.fit();
     }
 
-    /// For the commands that start a session: they also work while a terminal is in focus.
-    fn start(&mut self, agent: bool) {
-        self.ctl.new_session(agent);
-        self.fit();
-    }
-
     fn copy(&mut self) {
         self.apply(Cmd::Copy);
         if let Some(text) = self.ctl.copied.take() {
@@ -118,8 +112,6 @@ impl App {
         };
         let focus = self.ctl.ui.mode == Mode::Focus;
         match s.to_lowercase().as_str() {
-            "n" if ctrl_shift => self.start(false),
-            "a" if ctrl_shift => self.start(true),
             "o" if ctrl_shift => {
                 if let Some(link) = self.ctl.browser_link(self.web.as_deref()) {
                     server::open_in_browser(&link);

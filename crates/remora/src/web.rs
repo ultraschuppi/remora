@@ -125,7 +125,7 @@ struct Board {
     update: Option<String>,
     /// The worktrees off the board, for find.
     others: Vec<Other>,
-    /// The user's launchers, for `L`.
+    /// The user's launchers, for `l`.
     launchers: Vec<crate::board::Launcher>,
     /// True once the connection to the host is gone.
     closed: bool,
@@ -542,7 +542,7 @@ impl ApplicationHandler<()> for App {
             self.title = title;
         }
         let pasted = self.pasted.borrow_mut().take();
-        // An open line takes the paste: a link for `L`, say.
+        // An open line takes the paste: a link for `l`, say.
         let pasted = pasted.filter(|text| !self.ui.paste(text));
         if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
             let bytes = paste_bytes(&text, self.bracketed(id));

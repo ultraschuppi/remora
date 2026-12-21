@@ -69,7 +69,7 @@ pub struct Item {
 /// that picked the others before it came still pick them.
 pub const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
-/// A way to start an agent from a pasted link (`L`): the user's own rule, from
+/// A way to start an agent from a pasted link (`l`): the user's own rule, from
 /// `launchers.json` in the state folder. The repository holds none: a team keeps its
 /// skills and prompts there, not in remora.
 #[derive(Clone, Debug, PartialEq)]

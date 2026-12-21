@@ -48,7 +48,7 @@ waiting for an answer) asks first and names them; `y` quits, any other key keeps
 `remora ctl restart` starts remora again and brings the terminals back. It refuses while
 agents are mid-turn, naming them; `--when-idle` waits until none is and you are not busy
 in remora (see below), `--yes` restarts anyway. A line of remora's that is open at a
-restart (`a`, `w`, `L`, find, parent) opens again afterwards with what you had typed.
+restart (`a`, `w`, `l`, find, parent) opens again afterwards with what you had typed.
 
 ## Updating
 
@@ -136,8 +136,8 @@ ends in `+`. Off, no transcript is read.
 
 ## Agents from a link
 
-`L` (Shift+L) on the overview opens a line for a link: a chat thread, a pull request, a
-ticket. Paste it (`Ctrl+V`, on macOS `Cmd+V`) and add words if you want. Below the
+`l` on the board (inside a terminal `Ctrl+Shift+L`) opens a line for a link: a chat
+thread, a pull request, a ticket. Paste it (`Ctrl+V`, on macOS `Cmd+V`) and add words if you want. Below the
 line stand your launchers that take the link, each with the first prompt it would give;
 arrows pick one, and the picked one's prompt stands under the list in full. `Enter`
 starts Claude Code with that prompt and model beside the selected terminal (or in the
@@ -224,17 +224,18 @@ stand together by folder.
   that stands under it. The choice beats every rule and is kept across restarts.
   remora never removes a worktree.
 
-Getting around, in the overview or from inside a terminal:
+Getting around, on the board with the letter, inside a terminal with `Ctrl+Shift` and
+the same letter:
 
-- `1`-`9` (inside a terminal `Ctrl+Shift+1`-`9`) go to a worktree, to whichever terminal
-  presses most there. The same number again goes on to the next terminal of that worktree.
+- `1`-`9` go to a worktree, to whichever terminal presses most there. The same number
+  again goes on to the next terminal of that worktree.
 - `Ctrl+Shift+Left/Right` step through the terminals of the worktree,
   `Ctrl+Shift+Up/Down` through the worktrees.
-- `/` (inside a terminal `Ctrl+Shift+F`) finds a terminal by a few letters of worktree,
-  branch or title, and the worktrees that are not on the board.
-- `Ctrl+Shift+L` goes back to the terminal you were in before.
-- `Ctrl+Shift+S` shows the worktree's terminals side by side (up to three), say a builder
-  and the agent that watches its pull request; again for one. Each gets the width of its
+- `f` finds a terminal by a few letters of worktree, branch or title, and the worktrees
+  that are not on the board.
+- `b` goes back to the terminal you were in before.
+- `s` shows the worktree's terminals side by side (up to three), say a builder and the
+  agent that watches its pull request; in focus again for one. Each gets the width of its
   column, so its program reflows to it. The keys go to the one with the bright line under
   its strip: `Ctrl+Shift+Left/Right` or a click moves them. It is a choice of the moment,
   not saved, and it follows you to the next worktree. The one that takes the keys still
@@ -273,30 +274,45 @@ you.
 
 ## Keys
 
+One rule: every action has one letter. On the board you press the letter; inside a
+terminal, where letters belong to the program, the same letter with `Ctrl+Shift`. The
+bottom line shows the letters that work right there, and `?` on the board shows them all.
+
+| Letter | Does | Where |
+|---|---|---|
+| `h` | board <-> the selected terminal (`Ctrl+Tab` too in the window; `Enter` opens on the board) | both |
+| `j` | the next terminal that waits for you (`Tab` too on the board) | both |
+| `f` | find a terminal by a few letters (`/` too on the board) | both |
+| `b` | back to the terminal you were in before | both |
+| `s` | the worktree's terminals side by side; in focus again: one | both |
+| `a` | an agent beside the selected terminal: a line for its model and first prompt | both |
+| `n` | a shell beside the selected terminal | both |
+| `w` | new worktree, with a first prompt for its agent | both |
+| `l` | an agent from a link, by your launchers | both |
+| `t` | the review thread of the worktree's pull request | both |
+| `1`-`9` | go to that worktree; again: its next terminal | both |
+| `p` | pick what the selected worktree stands under | board |
+| `x` | close the selected terminal (it asks; `y` says yes) | board |
+| `?` | every key | board |
+| arrows | move on the board; with `Ctrl+Shift` in a terminal: left/right the terminals of the worktree, up/down the worktrees | both |
+| `o` with `Ctrl+Shift` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) | both |
+
+The browser keeps `Ctrl+Shift+N`, `T` and `W` for itself, so in the browser view those
+three work only as letters on the board; its bottom line leaves them out.
+
+What a terminal needs keeps its usual keys:
+
 | Key | Does |
 |---|---|
-| `Ctrl+Tab` or `Ctrl+Shift+H` | overview <-> the selected terminal (a browser keeps `Ctrl+Tab` for itself) |
-| `Ctrl+Shift+N` | new terminal with your shell |
-| `Ctrl+Shift+A` | new terminal with Claude Code |
-| `Ctrl+Shift+J` | go to the next terminal that waits for you |
-| `Ctrl+Shift+1`-`9` | go to that worktree; again: its next terminal |
-| `Ctrl+Shift+Left` / `Right` | the previous / next terminal of this worktree |
-| `Ctrl+Shift+Up` / `Down` | the previous / next worktree |
-| `Ctrl+Shift+F` | find a terminal by a few letters |
-| `Ctrl+Shift+L` | back to the terminal you were in before |
-| `Ctrl+Shift+S` | the worktree's terminals side by side, or one again |
-| `Ctrl+Shift+W` | new worktree, with a first prompt for its agent |
-| `Ctrl+Shift+O` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste (in an open line `Ctrl+V` too); an image goes to the program as `Ctrl+V`, which Claude Code reads as an image paste |
-| `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
+| `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
+| `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | drag with the mouse | mark text in the terminal in focus |
 | `Ctrl`+click (macOS `Cmd`+click) on a link | open it in the browser: `http`/`https` only, whole also where the terminal wrapped it |
-| `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
-| `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
-| `Ctrl` with `+` `-` `0` | text size |
+| `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | mouse wheel in a terminal | scrolls back; a program that asks for the mouse (Claude Code's fullscreen view, vim, less) gets it instead, and one on the alternate screen without the mouse gets arrow keys, as in xterm |
-| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `t` review thread of its pull request, `w` new worktree, `p` pick its parent, `x` close, `?` every key |
-| on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
+| `Ctrl` with `+` `-` `0` | text size |
+| on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` off the board |
 
 ## Build and run
 
