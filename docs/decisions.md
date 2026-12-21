@@ -222,3 +222,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     between tiles, no sidebar (they break the grid or cost width). When room is short
     the parent gives way first, as the owner asked, but only down to six characters:
     below that the branch goes first, because `g… › delta` names nothing.
+52. **Auto update is the owner's opt-in, and only ever moves forward on its own branch**
+    (#42; earlier the owner wanted no update shortcut, and updates by hand stay the
+    default). `remora auto-update on` writes `settings.json` in the state folder; the
+    hourly look reads it, so no restart is needed to switch. It pulls only on the
+    branch the running remora was built from and only without uncommitted changes;
+    anything else pauses it with the reason. After a build it asks for the same
+    restart as `ctl restart --when-idle`, so no turn is cut off. A failed build stays a
+    header line; nothing restarts.

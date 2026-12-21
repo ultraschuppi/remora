@@ -94,6 +94,64 @@ pub fn behind(source: &Path, commit: &str) -> Result<usize, String> {
 /// What builds remora in a checkout, telling what it does as it goes.
 pub type Builder<'a> = dyn Fn(&Path, &mut dyn FnMut(&str)) -> Result<(), String> + 'a;
 
+/// A builder that can go to another thread.
+pub type SharedBuilder =
+    std::sync::Arc<dyn Fn(&Path, &mut dyn FnMut(&str)) -> Result<(), String> + Send + Sync>;
+
+/// Why updating by itself would be wrong now, if it would: the checkout is not on the
+/// branch this remora was built from (someone switched it, to try a pull request), or
+/// holds changes not committed. Auto update never switches a branch.
+pub fn auto_blocker(source: &Path, built_branch: &str) -> Option<String> {
+    let branch = match git(source, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+        Ok(branch) => branch,
+        Err(e) => return Some(e),
+    };
+    if branch != built_branch {
+        return Some(format!("the checkout is on {branch}, not {built_branch}"));
+    }
+    match git(source, &["status", "--porcelain", "--untracked-files=no"]) {
+        Ok(changed) if !changed.is_empty() => {
+            Some("the checkout has changes that are not committed".into())
+        }
+        Ok(_) => None,
+        Err(e) => Some(e),
+    }
+}
+
+/// Whether remora updates by itself, from `settings.json` in its state folder. Off when
+/// the file or the entry is missing.
+pub fn auto_update_on() -> bool {
+    let Ok(dir) = crate::server::state_dir() else {
+        return false;
+    };
+    let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("auto_update").and_then(|a| a.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Turns updating by itself on or off; a running remora sees it at its next look.
+pub fn set_auto_update(on: bool) -> Result<String, String> {
+    let dir = crate::server::state_dir()?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join("settings.json");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut settings = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    settings.insert("auto_update".into(), serde_json::Value::Bool(on));
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&file, text + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(match on {
+        true => "auto update on: new commits are pulled, built and run once no agent is \
+                 in a turn"
+            .into(),
+        false => "auto update off".into(),
+    })
+}
+
 /// The titles of the commits from `from` to `to`, newest first: what an update brings.
 pub fn titles(source: &Path, from: &str, to: &str) -> Vec<String> {
     git(source, &["log", "--format=%s", &format!("{from}..{to}")])
@@ -204,11 +262,11 @@ fn move_running_aside(source: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An upstream repository with one commit, and a clone of it.
-    fn repos(name: &str) -> (PathBuf, PathBuf) {
+    pub(crate) fn repos(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join("remora-test").join(name);
         let _ = std::fs::remove_dir_all(&root);
         let (up, clone) = (root.join("up"), root.join("clone"));
@@ -220,7 +278,7 @@ mod tests {
         (up, clone)
     }
 
-    fn commit(dir: &Path, title: &str) {
+    pub(crate) fn commit(dir: &Path, title: &str) {
         std::fs::write(dir.join("file.txt"), title).unwrap();
         git(dir, &["add", "file.txt"]).unwrap();
         let who = [

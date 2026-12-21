@@ -176,7 +176,13 @@ impl Scenario {
                     "running" => Update::Running(text.into()),
                     "ready" => Update::Ready(text.into()),
                     "failed" => Update::Failed(text.into()),
-                    _ => return Err(err("expected `update behind|running|ready|failed`".into())),
+                    "waiting" => Update::Waiting(text.into()),
+                    "paused" => Update::Paused(text.into()),
+                    _ => {
+                        return Err(err(
+                            "expected `update behind|running|ready|failed|waiting|paused`".into(),
+                        ))
+                    }
                 });
                 continue;
             }

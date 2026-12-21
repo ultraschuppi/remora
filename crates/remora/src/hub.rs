@@ -86,6 +86,10 @@ pub enum Update {
     Ready(String),
     /// The update stopped; why.
     Failed(String),
+    /// Built by itself (auto update): restarts into this commit once no agent is in a turn.
+    Waiting(String),
+    /// Auto update is on but must not run now; why.
+    Paused(String),
 }
 
 impl Update {
@@ -97,6 +101,8 @@ impl Update {
             Update::Behind(n) => Some(format!("{n} new commits for remora: remora update")),
             Update::Running(doing) => Some(format!("updating remora: {doing}")),
             Update::Ready(commit) => Some(format!("remora {commit} is built: remora ctl restart")),
+            Update::Waiting(commit) => Some(format!("remora {commit} is built: restart when idle")),
+            Update::Paused(why) => Some(format!("auto update paused: {why}")),
             Update::Failed(why) => Some(format!(
                 "update failed: {}",
                 why.lines().next().unwrap_or("")
@@ -831,13 +837,46 @@ impl Hub {
             let Some(hub) = hub.upgrade() else {
                 return;
             };
-            // An update that runs, is ready or failed says more than a count.
-            if matches!(hub.update(), Update::None | Update::Behind(_)) {
-                hub.set_update(found.map(Update::Behind).unwrap_or(Update::None));
-            }
+            let auto = crate::update::auto_update_on();
+            let builder: crate::update::SharedBuilder = Arc::new(crate::update::cargo_build);
+            hub.look_for_update(found.ok(), auto, &build.branch, builder);
             drop(hub);
             std::thread::sleep(Duration::from_secs(3600));
         });
+    }
+
+    /// What one hourly look found: `behind` commits upstream (None: could not tell). With
+    /// auto update on, new commits are pulled and built at once, and remora restarts
+    /// into them once no agent is in a turn; unless the checkout is not on the branch it
+    /// was built from, or holds changes. Off, the header only counts them.
+    pub fn look_for_update(
+        self: &Arc<Hub>,
+        behind: Option<usize>,
+        auto: bool,
+        built_branch: &str,
+        builder: crate::update::SharedBuilder,
+    ) {
+        let now = self.update();
+        // An update that runs, is ready, waits or failed says more than a count.
+        if !matches!(now, Update::None | Update::Behind(_) | Update::Paused(_)) {
+            return;
+        }
+        let count = behind.unwrap_or(0);
+        if !auto || count == 0 {
+            self.set_update(behind.map(Update::Behind).unwrap_or(Update::None));
+            return;
+        }
+        let source = self.update_source.lock().unwrap().clone();
+        let blocked = match &source {
+            Some(source) => crate::update::auto_blocker(source, built_branch),
+            None => Some("this remora was not built from a git checkout".into()),
+        };
+        match blocked {
+            Some(why) => self.set_update(Update::Paused(why)),
+            None => {
+                let _ = self.start_update_with(builder, true);
+            }
+        }
     }
 
     /// Names the checkout an update pulls and builds.
@@ -848,6 +887,17 @@ impl Hub {
     /// Pulls and builds this remora's checkout in the background; the header follows
     /// along. Returns at once. Refuses while one runs, or without a checkout.
     pub fn start_update(self: &Arc<Hub>) -> Result<(), String> {
+        self.start_update_with(Arc::new(crate::update::cargo_build), false)
+    }
+
+    /// The same with a builder of one's own; `then_restart` asks for a restart once no
+    /// agent is in a turn, after a build that worked (auto update). A failed one changes
+    /// nothing that runs.
+    pub fn start_update_with(
+        self: &Arc<Hub>,
+        builder: crate::update::SharedBuilder,
+        then_restart: bool,
+    ) -> Result<(), String> {
         let Some(source) = self.update_source.lock().unwrap().clone() else {
             return Err("this remora was not built from a git checkout".into());
         };
@@ -867,12 +917,20 @@ impl Hub {
                 }
             };
             let mut say = say;
-            let result = crate::update::update(&source, &crate::update::cargo_build, &mut say);
+            let result = crate::update::update(&source, &*builder, &mut say);
             if let Some(hub) = hub.upgrade() {
-                hub.set_update(match result {
-                    Ok(commit) => Update::Ready(commit[..commit.len().min(7)].to_string()),
-                    Err(why) => Update::Failed(why),
-                });
+                match result {
+                    Ok(commit) => {
+                        let short = commit[..commit.len().min(7)].to_string();
+                        if then_restart {
+                            hub.set_update(Update::Waiting(short));
+                            hub.request_restart(true);
+                        } else {
+                            hub.set_update(Update::Ready(short));
+                        }
+                    }
+                    Err(why) => hub.set_update(Update::Failed(why)),
+                }
             }
         });
         Ok(())
@@ -1614,6 +1672,130 @@ mod tests {
         assert!(!saved.agent && saved.resume.is_none(), "{saved:?}");
         shell.kill();
         hub.cleanup();
+    }
+
+    /// A hub that updates from a clone one commit behind its upstream.
+    fn behind_by_one(name: &str) -> (Arc<Hub>, PathBuf, String) {
+        let (up, clone) = crate::update::tests::repos(name);
+        crate::update::tests::commit(&up, "second");
+        let branch = git_out(&clone, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.set_update_source(&clone);
+        (hub, clone, branch)
+    }
+
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Waits for the update thread to leave `Running`.
+    fn settled(hub: &Hub) -> Update {
+        for _ in 0..200 {
+            match hub.update() {
+                Update::Running(_) => std::thread::sleep(Duration::from_millis(25)),
+                done => return done,
+            }
+        }
+        panic!("the update never ended: {:?}", hub.update());
+    }
+
+    fn builder(works: bool) -> crate::update::SharedBuilder {
+        Arc::new(move |_: &Path, say: &mut dyn FnMut(&str)| {
+            say("building");
+            if works {
+                Ok(())
+            } else {
+                Err("error[E0308]: mismatched types".into())
+            }
+        })
+    }
+
+    #[test]
+    fn auto_update_off_only_counts() {
+        let (hub, clone, branch) = behind_by_one("auto-off");
+        let before = git_out(&clone, &["rev-parse", "HEAD"]);
+        hub.look_for_update(Some(1), false, &branch, builder(true));
+        assert_eq!(hub.update(), Update::Behind(1));
+        assert_eq!(
+            git_out(&clone, &["rev-parse", "HEAD"]),
+            before,
+            "nothing pulled"
+        );
+        assert!(!hub.restart_waiting());
+    }
+
+    #[test]
+    fn auto_update_builds_then_waits_for_every_turn_to_end() {
+        let (hub, clone, branch) = behind_by_one("auto-builds");
+        let agent = hub.add_scripted("agent", 20, 5);
+        agent.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        hub.look_for_update(Some(1), true, &branch, builder(true));
+        let Update::Waiting(commit) = settled(&hub) else {
+            panic!("{:?}", hub.update());
+        };
+        assert!(
+            git_out(&clone, &["rev-parse", "HEAD"]).starts_with(&commit),
+            "pulled"
+        );
+        assert!(
+            hub.update().note().unwrap().contains("restart when idle"),
+            "{:?}",
+            hub.update().note()
+        );
+        assert!(hub.restart_waiting());
+        assert!(!hub.restart_due(), "an agent is in a turn");
+        agent.hook(r#"{"hook_event_name":"Stop"}"#);
+        assert!(hub.restart_due(), "every turn ended");
+        // The next look leaves a waiting update alone.
+        hub.look_for_update(Some(3), true, &branch, builder(true));
+        assert_eq!(hub.update(), Update::Waiting(commit));
+    }
+
+    #[test]
+    fn a_failed_auto_build_changes_nothing_that_runs() {
+        let (hub, _clone, branch) = behind_by_one("auto-fails");
+        hub.look_for_update(Some(1), true, &branch, builder(false));
+        let Update::Failed(why) = settled(&hub) else {
+            panic!("{:?}", hub.update());
+        };
+        assert!(why.contains("mismatched"), "{why}");
+        assert!(!hub.restart_waiting() && !hub.restart_due(), "no restart");
+    }
+
+    #[test]
+    fn auto_update_never_moves_a_checkout_off_its_branch() {
+        let (hub, clone, branch) = behind_by_one("auto-other-branch");
+        git_out(&clone, &["checkout", "-q", "-b", "try-pr-12"]);
+        let before = git_out(&clone, &["rev-parse", "HEAD"]);
+        hub.look_for_update(Some(1), true, &branch, builder(true));
+        let Update::Paused(why) = hub.update() else {
+            panic!("{:?}", hub.update());
+        };
+        assert!(why.contains("try-pr-12"), "{why}");
+        assert_eq!(
+            git_out(&clone, &["rev-parse", "HEAD"]),
+            before,
+            "nothing pulled"
+        );
+        assert_eq!(
+            git_out(&clone, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            "try-pr-12"
+        );
+        assert!(!hub.restart_waiting());
+        // Back on its branch, the next look goes ahead.
+        git_out(&clone, &["checkout", "-q", &branch]);
+        hub.look_for_update(Some(1), true, &branch, builder(true));
+        assert!(
+            matches!(settled(&hub), Update::Waiting(_)),
+            "{:?}",
+            hub.update()
+        );
     }
 
     /// Adds a linked worktree to a repository made by `git::tests::repo`.
