@@ -767,6 +767,15 @@ impl Hub {
         before - list.len()
     }
 
+    /// Sets the grid new sessions start with, and gives each session in the list its own:
+    /// narrower for terminals side by side. `grids` goes with `list`, in its order.
+    pub fn resize_each(&self, full: (u16, u16), list: &[Arc<Session>], grids: &[(u16, u16)]) {
+        *self.grid.lock().unwrap() = full;
+        for (s, (cols, rows)) in list.iter().zip(grids) {
+            s.resize(*cols, *rows);
+        }
+    }
+
     /// The grid every pty session gets: what fits the window when a session is in focus.
     pub fn resize_all(&self, cols: u16, rows: u16) {
         *self.grid.lock().unwrap() = (cols, rows);

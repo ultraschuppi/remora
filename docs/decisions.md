@@ -258,3 +258,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     wrapped, never clipped, before Enter starts it. The file is read, never written,
     and read again only when it changed. A file cannot say where it comes from:
     `repo` is set by remora.
+
+56. **Side by side is a layout of the focus view, not a state of its own** (#53, from the
+    old app's split panes: a multiplexer underneath, two kinds of state for one
+    terminal, title bar buttons with careful click rules, and an overview that could
+    not say which pane belonged where). `Ctrl+Shift+S` shows the selected terminal's
+    worktree in columns, at most three, and nothing is saved: no panes, no hosts, the
+    overview unchanged. Each shown terminal gets its column's grid, so programs
+    reflow; leaving focus gives every terminal the whole window again. The terminal
+    that takes the keys keeps the "N need you" notice, since columns must not hide
+    which session needs you. The browser view does not size ptys, so there the columns
+    are scaled.

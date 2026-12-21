@@ -181,6 +181,13 @@ Getting around, in the overview or from inside a terminal:
 - `/` (inside a terminal `Ctrl+Shift+F`) finds a terminal by a few letters of worktree,
   branch or title, and the worktrees that are not on the board.
 - `Ctrl+Shift+L` goes back to the terminal you were in before.
+- `Ctrl+Shift+S` shows the worktree's terminals side by side (up to three), say a builder
+  and the agent that watches its pull request; again for one. Each gets the width of its
+  column, so its program reflows to it. The keys go to the one with the bright line under
+  its strip: `Ctrl+Shift+Left/Right` or a click moves them. It is a choice of the moment,
+  not saved, and it follows you to the next worktree. The one that takes the keys still
+  says when a terminal elsewhere needs you. In the browser view the columns show the
+  terminals as the window sizes them, scaled down.
 - In a terminal's top strip the lights stand together by worktree; brackets mark the one
   you are in.
 
@@ -225,6 +232,7 @@ you.
 | `Ctrl+Shift+Up` / `Down` | the previous / next worktree |
 | `Ctrl+Shift+F` | find a terminal by a few letters |
 | `Ctrl+Shift+L` | back to the terminal you were in before |
+| `Ctrl+Shift+S` | the worktree's terminals side by side, or one again |
 | `Ctrl+Shift+W` | new worktree, with a first prompt for its agent |
 | `Ctrl+Shift+O` | open the browser view on the selected terminal |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste (in an open line `Ctrl+V` too) |

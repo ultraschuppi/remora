@@ -235,6 +235,9 @@ pub fn clip(text: &str, max_chars: usize) -> String {
 
 pub struct Ui {
     pub mode: Mode,
+    /// In focus, the worktree's terminals side by side (`ctrl+shift+s`). A choice of the
+    /// moment: not saved, and it follows the selected terminal's worktree.
+    pub beside: bool,
     /// Index of the selected session: the tile with the bright border, or the one in focus.
     pub cursor: usize,
     /// Display scale of the window (1.0 on a plain screen, 2.0 on a high-density one).
@@ -294,6 +297,7 @@ impl Ui {
             chosen_parent: None,
             last_model: 0,
             anim: None,
+            beside: false,
         }
     }
 
@@ -346,6 +350,54 @@ impl Ui {
 
     fn strip_h(&self, r: &Renderer) -> f32 {
         (r.metrics(self.label_px()).ch * 1.5).round()
+    }
+
+    /// The terminals in focus: the selected one, or with `beside` its worktree's
+    /// terminals (dormant tiles aside), at most `BESIDE_MAX`, the selected one among them.
+    pub fn shown(&self, items: &[Item]) -> Vec<usize> {
+        let c = self.cursor;
+        if !self.beside || self.mode != Mode::Focus || c >= items.len() {
+            return vec![c];
+        }
+        let key = &items[c].group.key;
+        let all: Vec<usize> = (0..items.len())
+            .filter(|i| items[*i].group.key == *key && items[*i].state != State::Dormant)
+            .collect();
+        if all.len() <= BESIDE_MAX {
+            return all;
+        }
+        let at = all.iter().position(|i| *i == c).unwrap_or(0);
+        let from = at.saturating_sub(1).min(all.len() - BESIDE_MAX);
+        all[from..from + BESIDE_MAX].to_vec()
+    }
+
+    /// The window cut into `n` columns for the terminals side by side.
+    pub fn columns(&self, w: f32, h: f32, n: usize) -> Vec<Rect> {
+        let n = n.max(1);
+        let gap = (6.0 * self.scale).round();
+        let cw = ((w - gap * (n - 1) as f32) / n as f32).floor();
+        (0..n)
+            .map(|k| Rect {
+                x: k as f32 * (cw + gap),
+                y: 0.0,
+                w: cw,
+                h,
+            })
+            .collect()
+    }
+
+    /// The grid of each session: its column's when it stands beside others in focus, the
+    /// whole window's otherwise.
+    pub fn grids(&self, r: &Renderer, w: f32, h: f32, items: &[Item]) -> Vec<(u16, u16)> {
+        let full = self.grid(r, w, h);
+        let mut grids = vec![full; items.len()];
+        let shown = self.shown(items);
+        if shown.len() > 1 {
+            for (k, col) in self.columns(w, h, shown.len()).iter().enumerate() {
+                grids[shown[k]] = self.grid(r, col.w, col.h);
+            }
+        }
+        grids
     }
 
     /// The grid a session gets when it is in focus in a window of this size.
@@ -901,10 +953,28 @@ impl Ui {
             }
         }
         let dots_len: usize = dots.iter().map(|(text, _)| text.chars().count()).sum();
-        let right_chars = if z >= 1.0 {
-            scrolled.chars().count() + notice.chars().count() + dots_len
+        let focus_chars = scrolled.chars().count() + notice.chars().count() + dots_len;
+        // In focus the right end says what goes on elsewhere; in a column beside others
+        // only when that takes at most half the strip, else the state, as on a tile.
+        let wide = z >= 1.0 && r.text_width(px, focus_chars) <= rect.w * 0.5;
+        // Beside others, the one that takes the keys still says when another waits.
+        let cols = ((rect.w - 2.0 * pad) / m.cw).max(0.0) as usize;
+        let short = match waiting {
+            0 => String::new(),
+            1 => "1 needs you   ".to_string(),
+            n => format!("{n} need you   "),
+        };
+        let notice = match (wide, z >= 1.0 && selected) {
+            (true, _) => notice,
+            // Where the long one leaves the title too little room, the short one.
+            (false, true) if notice.chars().count() + label.chars().count() + 16 > cols => short,
+            (false, true) => notice,
+            (false, false) => String::new(),
+        };
+        let right_chars = if wide {
+            focus_chars
         } else {
-            label.chars().count()
+            notice.chars().count() + label.chars().count()
         };
         let right_w = r.text_width(px, right_chars);
         let room = ((rect.x + rect.w - pad - right_w - m.cw - x) / m.cw)
@@ -937,18 +1007,19 @@ impl Ui {
             }
         }
         if let Some(badge) = badge.filter(|_| z >= 1.0) {
-            if room >= used + badge.text.chars().count() {
+            if room > used + badge.text.chars().count() {
                 r.text(x, ty, px, tone(badge.tone), &badge.text);
             }
         }
         let mut rx = rect.x + rect.w - pad - right_w;
-        if z >= 1.0 {
+        if wide {
             rx += r.text(rx, ty, px, TEXT, &scrolled);
             rx += r.text(rx, ty, px, NEED, &notice);
             for (text, color) in &dots {
                 rx += r.text(rx, ty, px, *color, text);
             }
-        } else if room > 0 {
+        } else if room > 0 || !notice.is_empty() {
+            rx += r.text(rx, ty, px, NEED, &notice);
             let color = if state == State::NeedsYou { NEED } else { DIM };
             r.text(rx, ty, px, color, &label);
         }
@@ -1086,8 +1157,9 @@ impl Ui {
                     "w new worktree with an agent  \u{b7}  a agent here  \u{b7}  n shell here";
                 r.text(x, (bottom + m.ch * 1.5).round(), px, DIM, text);
             }
+            let shown = self.shown(&list);
             for (i, session) in sessions.iter().enumerate() {
-                let hidden = states[i] == State::Dormant || (i == self.cursor && z != 0.0);
+                let hidden = states[i] == State::Dormant || (shown.contains(&i) && z != 0.0);
                 if !hidden {
                     let selected = i == self.cursor;
                     self.card(r, plan.rects[i], session, selected, 0.0, &list, i);
@@ -1108,7 +1180,7 @@ impl Ui {
                 "enter shell here   a agent here   L link   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
             } else {
                 format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last   ctrl+shift+s side by side",
                     self.toggle_key
                 )
             };
@@ -1124,8 +1196,29 @@ impl Ui {
             );
         }
         if z > 0.0 && states[self.cursor] != State::Dormant {
-            let rect = plan.rects[self.cursor].lerp(full, z);
-            self.card(r, rect, &sessions[self.cursor], true, z, &list, self.cursor);
+            let shown = self.shown(&list);
+            let cols = self.columns(w, h, shown.len());
+            // The selected one last: the cell under the mouse is its.
+            let mut order: Vec<usize> = (0..shown.len()).collect();
+            order.sort_by_key(|k| shown[*k] == self.cursor);
+            for k in order {
+                let i = shown[k];
+                let to = if shown.len() > 1 { cols[k] } else { full };
+                let rect = plan.rects[i].lerp(to, z);
+                let selected = i == self.cursor;
+                self.card(r, rect, &sessions[i], selected, z, &list, i);
+                if shown.len() > 1 {
+                    let line = (2.0 * self.scale).round();
+                    let y = rect.y + self.strip_h(r) - line;
+                    if selected {
+                        // The one that takes the keys: a bright line under its strip.
+                        r.rect(rect.x, y, rect.w, line, SELECTED, z);
+                    } else {
+                        // The others step back a little.
+                        r.rect(rect.x, rect.y, rect.w, rect.h, DEFAULT_BG, 0.3 * z);
+                    }
+                }
+            }
         }
         if let Some(input) = &self.input {
             self.line(r, input, sessions, &list);
@@ -1336,6 +1429,13 @@ impl Ui {
                 self.go(mode, n, now);
                 return Effect::None;
             }
+            Cmd::Beside => {
+                self.beside = !self.beside;
+                if self.beside && self.shown(items).len() < 2 {
+                    self.message = Some("one terminal in this worktree: nothing beside it".into());
+                }
+                return Effect::None;
+            }
             Cmd::Find => {
                 self.input = Some(Input {
                     find: true,
@@ -1415,6 +1515,18 @@ impl Ui {
         }
         if self.mode == Mode::Focus && self.cursor < n {
             match cmd {
+                // A click on another terminal beside this one makes it the one that types.
+                Cmd::Click(x, y) => {
+                    let shown = self.shown(items);
+                    let at = self
+                        .columns(w, h, shown.len())
+                        .iter()
+                        .position(|c| c.contains(x, y));
+                    if let Some(k) = at {
+                        self.cursor = shown[k];
+                    }
+                    return Effect::None;
+                }
                 Cmd::Select(r1, c1, r2, c2) => {
                     // In reading order, whichever way it was dragged.
                     let (a, b) = ((r1, c1), (r2, c2));
@@ -1642,6 +1754,9 @@ fn fits(words: &[String], hay: &str) -> bool {
     words.iter().all(|word| hay.contains(word.as_str()))
 }
 
+/// The most terminals side by side: more would be too narrow to read.
+const BESIDE_MAX: usize = 3;
+
 /// A prompt in lines of at most `cols` characters, nothing left out: its own line breaks
 /// kept, other control characters shown as spaces.
 fn wrap_whole(text: &str, cols: usize) -> Vec<String> {
@@ -1818,6 +1933,56 @@ mod tests {
             right > w * 0.85 || bottom > h * 0.85,
             "fills the window one way: right {right}, bottom {bottom}"
         );
+    }
+
+    #[test]
+    fn side_by_side_shows_the_worktrees_terminals_and_follows_the_selected_one() {
+        // shop: one terminal; billing: four; docs: a tile without a terminal.
+        let items = board(&[("shop", 0, 1), ("billing", 0, 4), ("docs", 0, 0)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.cursor = 2;
+        ui.beside = true;
+        assert_eq!(ui.shown(&items), [2], "only in focus");
+        ui.mode = Mode::Focus;
+        assert_eq!(
+            ui.shown(&items),
+            [1, 2, 3],
+            "at most three, the selected one among them"
+        );
+        ui.cursor = 4;
+        assert_eq!(ui.shown(&items), [2, 3, 4]);
+        ui.cursor = 0;
+        assert_eq!(ui.shown(&items), [0], "alone in its worktree");
+        ui.beside = false;
+        ui.cursor = 2;
+        assert_eq!(ui.shown(&items), [2], "off: only the selected one");
+
+        // The columns fill the window with a gap between them.
+        let cols = ui.columns(1200.0, 800.0, 3);
+        assert_eq!(cols.len(), 3);
+        assert!(cols[2].x + cols[2].w <= 1200.0 && cols[2].x + cols[2].w > 1190.0);
+        assert!(cols[0].x + cols[0].w < cols[1].x, "a gap");
+        assert!(cols.iter().all(|c| c.h == 800.0));
+    }
+
+    #[test]
+    fn a_click_beside_makes_that_terminal_the_one_that_types() {
+        let items = board(&[("billing", 0, 2)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.beside = true;
+        ui.cursor = 0;
+        assert_eq!(
+            ui.apply(Cmd::Click(900.0, 400.0), &items, 1200.0, 800.0, 0),
+            Effect::None
+        );
+        assert_eq!(ui.cursor, 1);
+        assert_eq!(ui.mode, Mode::Focus);
+        ui.apply(Cmd::Beside, &items, 1200.0, 800.0, 0);
+        assert!(!ui.beside, "the same key again: one terminal");
+        let alone = board(&[("shop", 0, 1)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.apply(Cmd::Beside, &alone, 1200.0, 800.0, 0);
+        assert!(ui.message.as_deref().unwrap().contains("nothing beside it"));
     }
 
     #[test]
