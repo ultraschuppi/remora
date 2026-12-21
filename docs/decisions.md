@@ -215,3 +215,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
     window hands it as one argument to `rundll32 url.dll,FileProtocolHandler`, `open`
     or `xdg-open`; the browser view calls `window.open(url, "_blank", "noopener")`.
     OSC 8 links are not kept by the terminal parser, so they do not open yet.
+51. **The tree shows as families, the parent in the heading** (#41). A `└` for every depth
+    could not tell a child from a grandchild, and families mixed on one line. Now each
+    family with children keeps its lines and gets a band; roots without children still
+    share lines. A heading under another reads `parent › name`; no indent, no lines
+    between tiles, no sidebar (they break the grid or cost width). When room is short
+    the parent gives way first, as the owner asked, but only down to six characters:
+    below that the branch goes first, because `g… › delta` names nothing.

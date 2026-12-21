@@ -88,7 +88,75 @@ struct Plan {
     rects: Vec<Rect>,
     /// One per worktree: its first tile, how many it has, and where its heading goes.
     heads: Vec<(usize, usize, Rect)>,
+    /// Behind each family with children (a worktree and all under it): one band, so a
+    /// family that wraps over lines still reads as one.
+    bands: Vec<Rect>,
 }
+
+/// The name of the worktree each tile's worktree stands under; None at the top. From
+/// the board order, in which a worktree follows the one it stands under.
+pub fn parent_names(items: &[Item]) -> Vec<Option<String>> {
+    let mut stack: Vec<(u8, String)> = Vec::new();
+    let mut out = Vec::with_capacity(items.len());
+    let (mut key, mut parent): (Option<&str>, Option<String>) = (None, None);
+    for item in items {
+        let group = &item.group;
+        if key != Some(group.key.as_str()) {
+            while stack.last().is_some_and(|(depth, _)| *depth >= group.depth) {
+                stack.pop();
+            }
+            parent = match group.depth {
+                0 => None,
+                _ => stack.last().map(|(_, name)| name.clone()),
+            };
+            stack.push((group.depth, group.name.clone()));
+            key = Some(group.key.as_str());
+        }
+        out.push(parent.clone());
+    }
+    out
+}
+
+/// `parent › name`, or the name alone at the top.
+pub fn full_name(name: &str, parent: Option<&str>) -> String {
+    match parent {
+        Some(parent) => format!("{parent} \u{203a} {name}"),
+        None => name.to_string(),
+    }
+}
+
+/// What a heading has room for, in characters: the parent (clipped, or not at all), the
+/// name, and whether the rest (branch, then pull request, `rest` long) fits after it.
+/// The name comes first. When room is short the parent gives way first, but only down
+/// to a stub one can still read (`PARENT_STUB`); below that the rest goes, then the
+/// parent shrinks further.
+fn heading_fit(
+    room: usize,
+    name: &str,
+    parent: Option<&str>,
+    rest: usize,
+) -> (Option<String>, String, bool) {
+    let name = clip(name, room);
+    let used = name.chars().count() + 2;
+    let Some(parent) = parent else {
+        return (None, name, used + rest <= room);
+    };
+    let len = parent.chars().count();
+    // ` › ` after the parent.
+    let room_for = |rest: usize| room.saturating_sub(used + rest + 3);
+    let stub = len.min(PARENT_STUB);
+    let (keep, with_rest) = if room_for(rest) >= stub {
+        (len.min(room_for(rest)), true)
+    } else {
+        (len.min(room_for(0)), false)
+    };
+    // One letter and the ellipsis at least, or the whole of a short name.
+    let parent = (keep >= 2 || (keep > 0 && keep == len)).then(|| clip(parent, keep));
+    (parent, name, with_rest)
+}
+
+/// The shortest a parent name is clipped to before the branch gives way.
+const PARENT_STUB: usize = 6;
 
 /// The line the user types into.
 #[derive(Clone, Debug, PartialEq)]
@@ -295,6 +363,18 @@ impl Ui {
                 _ => runs.push((i, 1)),
             }
         }
+        // Families: a worktree at the top and everything after it that stands deeper.
+        let mut family = Vec::with_capacity(runs.len());
+        for (k, run) in runs.iter().enumerate() {
+            let top = k == 0 || items[run.0].group.depth == 0;
+            family.push(if top { k } else { family[k - 1] });
+        }
+        let has_children = |f: usize| {
+            runs.iter()
+                .enumerate()
+                .any(|(k, r)| family[k] == f && items[r.0].group.depth > 0)
+        };
+        let band_pad = (6.0 * s).round();
         let tiles_in = |&(first, len): &(usize, usize)| {
             let bare = items[first..first + len]
                 .iter()
@@ -327,9 +407,17 @@ impl Ui {
                         (bw, head_h + rows * (th + gap) - gap)
                     }
                 };
-                if x > 0.0 && x + bw > aw + 0.5 {
+                // A family with children keeps its lines to itself.
+                let starts = family[number] == number;
+                let apart_family = starts
+                    && number > 0
+                    && (has_children(number) || has_children(family[number - 1]));
+                if x > 0.0 && (x + bw > aw + 0.5 || apart_family) {
                     x = 0.0;
                     y += line_h + below;
+                    if apart_family {
+                        y += 2.0 * band_pad;
+                    }
                     line_h = 0.0;
                 }
                 let block = Rect {
@@ -382,7 +470,33 @@ impl Ui {
                 };
             }
         });
-        Plan { rects, heads }
+        // One band behind each family with children, around all its blocks.
+        let mut bands = Vec::new();
+        for f in (0..runs.len()).filter(|f| family[*f] == *f && has_children(*f)) {
+            let parts = (0..runs.len()).filter(|k| family[*k] == f).flat_map(|k| {
+                let (first, len) = runs[k];
+                let head = heads[k].2;
+                std::iter::once(head).chain(rects[first..first + len].iter().copied())
+            });
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for r in parts {
+                x0 = x0.min(r.x);
+                y0 = y0.min(r.y);
+                x1 = x1.max(r.x + r.w);
+                y1 = y1.max(r.y + r.h);
+            }
+            bands.push(Rect {
+                x: x0 - band_pad,
+                y: y0 - band_pad,
+                w: x1 - x0 + 2.0 * band_pad,
+                h: y1 - y0 + 2.0 * band_pad,
+            });
+        }
+        Plan {
+            rects,
+            heads,
+            bands,
+        }
     }
 
     /// The tile under a point of the overview.
@@ -400,6 +514,7 @@ impl Ui {
         head: Rect,
         tiles: &[T],
         selected: bool,
+        parent: Option<&str>,
     ) {
         let s = self.scale;
         let px = (13.0 * s).round();
@@ -428,17 +543,20 @@ impl Ui {
         if number <= 9 {
             x += r.text(x, y, px, DIM, &number.to_string()) + m.cw;
         }
-        if group.depth > 0 {
-            x += r.text(x, y, px, DIM, "\u{2514}") + m.cw;
-        }
         x += r.text(x, y, px, light(state), mark(state)) + m.cw;
-        // What fits of name, branch and pull request; the branch gives way first.
-        let room = ((head.x + head.w - pad - x) / m.cw).max(0.0) as usize;
+        // What fits of parent, name, branch and pull request: the name first, the parent
+        // gives way before the rest, and of the rest the branch before the pull request.
+        let mut room = ((head.x + head.w - pad - x) / m.cw).max(0.0) as usize;
         let branch = group.branch.clone().filter(|b| *b != group.name);
         let badge = tiles[0].badge();
         let badge_len = badge.as_ref().map_or(0, |b| b.text.chars().count() + 2);
-        // The name is what one looks for; pull request and branch follow as room allows.
-        let name = clip(&group.name, room);
+        let rest = branch.as_ref().map_or(0, |b| b.chars().count() + 2) + badge_len;
+        // The branch and pull request take what is left, as before.
+        let (parent, name, _) = heading_fit(room, &group.name, parent, rest);
+        if let Some(parent) = parent {
+            x += r.text(x, y, px, DIM, &format!("{parent} \u{203a} "));
+            room = room.saturating_sub(parent.chars().count() + 3);
+        }
         let name_color = if bare { DIM } else { TEXT };
         let mut used = name.chars().count() + 2;
         let _ = selected;
@@ -563,6 +681,7 @@ impl Ui {
             );
             return;
         }
+        let parents = parent_names(list);
         let pick = input.pick.min(rows.saturating_sub(1));
         for (row, found) in found.iter().take(8).enumerate() {
             if row == pick {
@@ -590,7 +709,8 @@ impl Ui {
             let mut x = bx + pad;
             x += r.text(x, y, px, light(state), mark(state)) + m.cw;
             let group = &list[*i].group;
-            x += r.text(x, y, px, TEXT, &clip(&group.name, 28)) + m.cw * 2.0;
+            let named = full_name(&group.name, parents[*i].as_deref());
+            x += r.text(x, y, px, TEXT, &clip(&named, 28)) + m.cw * 2.0;
             let title = if state == State::Dormant {
                 "no terminal".to_string()
             } else {
@@ -717,9 +837,12 @@ impl Ui {
         x += r.text(x, ty, px, TEXT, &title) + m.cw * 2.0;
         // Where it works and how its pull request stands, as far as there is room.
         let mut used = title.chars().count() + 2;
+        // Where it works; under another worktree, that one first: `parent › place`.
+        let parent = parent_names(others).swap_remove(index);
         if let Some(place) = session
             .place()
             .filter(|p| z >= 1.0 && !title.contains(p.as_str()))
+            .map(|p| full_name(&p, parent.as_deref()))
         {
             if room >= used + reserve + place.chars().count() {
                 x += r.text(x, ty, px, DIM, &place) + m.cw * 2.0;
@@ -852,10 +975,21 @@ impl Ui {
                 let x = w - margin - note.chars().count() as f32 * m.cw;
                 r.text(x, y, px, DIM, &note);
             }
+            let parents = parent_names(&list);
+            for band in &plan.bands {
+                r.rect(band.x, band.y, band.w, band.h, STRIP, 0.55);
+            }
             for (number, (first, len, head)) in plan.heads.iter().enumerate() {
                 let tiles = &sessions[*first..first + len];
                 let selected = (*first..first + len).contains(&self.cursor);
-                self.heading(r, number + 1, *head, tiles, selected);
+                self.heading(
+                    r,
+                    number + 1,
+                    *head,
+                    tiles,
+                    selected,
+                    parents[*first].as_deref(),
+                );
             }
             // Nothing runs: one line on how to start, under the board.
             if states.iter().all(|s| *s == State::Dormant) {
@@ -1365,4 +1499,160 @@ fn words(text: &str) -> Vec<String> {
 fn fits(words: &[String], hay: &str) -> bool {
     let hay = hay.to_lowercase();
     words.iter().all(|word| hay.contains(word.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::Group;
+
+    /// Tiles in board order: (worktree name, depth, terminals; 0 for none).
+    fn board(spec: &[(&str, u8, usize)]) -> Vec<Item> {
+        let mut items = Vec::new();
+        for (name, depth, tiles) in spec {
+            let group = Group {
+                key: format!("/src/{name}"),
+                name: name.to_string(),
+                branch: Some(format!("feat/{name}")),
+                depth: *depth,
+            };
+            let (state, count) = match tiles {
+                0 => (State::Dormant, 1),
+                n => (State::Idle, *n),
+            };
+            for _ in 0..count {
+                items.push(Item {
+                    state,
+                    title: "shell".into(),
+                    group: group.clone(),
+                });
+            }
+        }
+        items
+    }
+
+    const NESTED: [(&str, u8, usize); 11] = [
+        ("shop", 0, 1),
+        ("api", 1, 1),
+        ("web", 1, 2),
+        ("alpha", 0, 1),
+        ("beta", 1, 1),
+        ("gamma", 2, 1),
+        ("delta", 3, 1),
+        ("epsilon", 4, 0),
+        ("docs", 0, 1),
+        ("notes", 0, 0),
+        ("release", 0, 0),
+    ];
+
+    #[test]
+    fn a_heading_names_the_worktree_it_stands_under() {
+        let items = board(&NESTED);
+        let parents = parent_names(&items);
+        let of = |name: &str| {
+            let i = items.iter().position(|i| i.group.name == name).unwrap();
+            parents[i].clone()
+        };
+        assert_eq!(of("shop"), None);
+        assert_eq!(of("api").as_deref(), Some("shop"));
+        assert_eq!(
+            of("web").as_deref(),
+            Some("shop"),
+            "a second child, not a grandchild"
+        );
+        assert_eq!(
+            of("gamma").as_deref(),
+            Some("beta"),
+            "depth 2 names its parent"
+        );
+        assert_eq!(of("epsilon").as_deref(), Some("delta"));
+        assert_eq!(of("docs"), None);
+        assert_eq!(full_name("gamma", Some("beta")), "beta \u{203a} gamma");
+    }
+
+    #[test]
+    fn a_family_never_shares_a_line_with_another() {
+        let items = board(&NESTED);
+        let ui = Ui::new(Mode::Overview, 1.0);
+        // The family of each worktree: the one at the top it comes under.
+        let mut top = String::new();
+        let family: Vec<(String, bool)> = items
+            .iter()
+            .map(|i| {
+                if i.group.depth == 0 {
+                    top = i.group.name.clone();
+                }
+                let children = items
+                    .iter()
+                    .any(|j| j.group.depth > 0 && j.group.key != i.group.key)
+                    && NESTED
+                        .iter()
+                        .skip_while(|(n, _, _)| *n != top)
+                        .skip(1)
+                        .take_while(|(_, d, _)| *d > 0)
+                        .count()
+                        > 0;
+                (top.clone(), children)
+            })
+            .collect();
+        for (w, h) in [
+            (1280.0, 800.0),
+            (900.0, 700.0),
+            (1900.0, 1000.0),
+            (640.0, 900.0),
+        ] {
+            let plan = ui.plan(&items, w, h);
+            for (a, (fa, _, ha)) in plan.heads.iter().enumerate() {
+                for (fb, _, hb) in plan.heads.iter().skip(a + 1) {
+                    let (one, two) = (&family[*fa], &family[*fb]);
+                    let same_line = (ha.y - hb.y).abs() < 1.0;
+                    if same_line && one.0 != two.0 {
+                        assert!(
+                            !one.1 && !two.1,
+                            "{w}x{h}: {} and {} share a line",
+                            items[*fa].group.name,
+                            items[*fb].group.name
+                        );
+                    }
+                }
+            }
+            // One band per family with children, around all of it.
+            assert_eq!(plan.bands.len(), 2, "{w}x{h}");
+            for (first, len, head) in &plan.heads {
+                let fam = &family[*first];
+                let inside = plan.bands.iter().any(|b| {
+                    b.contains(head.x + 1.0, head.y + 1.0)
+                        && plan.rects[*first..first + len]
+                            .iter()
+                            .all(|r| b.contains(r.x + 1.0, r.y + 1.0))
+                });
+                assert_eq!(inside, fam.1, "{w}x{h}: {}", items[*first].group.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_parent_gives_way_before_the_name_and_down_to_a_stub_before_the_branch() {
+        // Plenty of room: all of it.
+        let (parent, name, rest) = heading_fit(40, "gamma", Some("beta"), 11);
+        assert_eq!(
+            (parent.as_deref(), name.as_str(), rest),
+            (Some("beta"), "gamma", true)
+        );
+        // Short: the parent is clipped first, the branch stays.
+        let (parent, _, rest) = heading_fit(30, "gamma", Some("a-long-parent-name"), 11);
+        assert_eq!((parent.as_deref(), rest), (Some("a-long-p\u{2026}"), true));
+        // Shorter: below a readable stub the branch goes, and the parent keeps its room.
+        let (parent, _, rest) = heading_fit(20, "gamma", Some("a-long-parent-name"), 11);
+        assert_eq!(
+            (parent.as_deref(), rest),
+            (Some("a-long-pa\u{2026}"), false)
+        );
+        // Very short: the name stays whole, the parent shrinks to nothing.
+        let (parent, name, _) = heading_fit(7, "gamma", Some("a-long-parent-name"), 11);
+        assert_eq!((parent, name.as_str()), (None, "gamma"));
+        // Never room for the name: the name is what is clipped, after the parent is gone.
+        let (parent, name, _) = heading_fit(4, "gamma", Some("beta"), 0);
+        assert_eq!((parent, name.as_str()), (None, "gam\u{2026}"));
+    }
 }
