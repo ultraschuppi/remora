@@ -479,25 +479,35 @@ pub fn url_at(screen: &vt100::Screen, links: &Links, row: u16, col: u16) -> Opti
 #[derive(Default)]
 pub struct Links {
     open: Option<(String, (u16, u16))>,
-    /// Row, first column, column after the last, url.
-    spans: Vec<(u16, u16, u16, String)>,
+    /// Row, first column, column after the last, url, and the text it marked.
+    spans: Vec<(u16, u16, u16, String, String)>,
 }
 
-// ponytail: spans keep screen coordinates, so text that scrolls away leaves a stale
-// span. `at` checks the cells still hold text; a redraw over the span replaces it.
+/// The text of a row's cells from column `a` up to `b`.
+fn cells(screen: &vt100::Screen, row: u16, a: u16, b: u16) -> String {
+    (a..b)
+        .filter_map(|c| screen.cell(row, c))
+        .map(|c| c.contents())
+        .collect()
+}
+
+// Spans keep screen coordinates, so text that scrolls on leaves them behind: a span
+// opens only while its cells still hold the very text it marked, so that a click on
+// other text there never opens a link that is no longer shown.
 const MAX_SPANS: usize = 64;
 
 impl Links {
     fn at(&self, screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
-        let (_, _, _, url) = self
+        let (_, a, b, url, text) = self
             .spans
             .iter()
             .rev()
-            .find(|(r, a, b, _)| *r == row && (*a..*b).contains(&col))?;
+            .find(|(r, a, b, _, _)| *r == row && (*a..*b).contains(&col))?;
         let blank = screen
             .cell(row, col)
             .is_none_or(|c| c.contents().trim().is_empty());
-        (!blank && allowed_url(url)).then(|| url.clone())
+        let same = cells(screen, row, *a, *b) == *text;
+        (!blank && same && allowed_url(url)).then(|| url.clone())
     }
 }
 
@@ -511,8 +521,9 @@ impl vt100::Callbacks for Links {
         if let Some((url, (row, start))) = self.open.take() {
             if here.0 == row && here.1 > start {
                 self.spans
-                    .retain(|(r, a, b, _)| !(*r == row && *a < here.1 && start < *b));
-                self.spans.push((row, start, here.1, url));
+                    .retain(|(r, a, b, _, _)| !(*r == row && *a < here.1 && start < *b));
+                let text = cells(screen, row, start, here.1);
+                self.spans.push((row, start, here.1, url, text));
                 if self.spans.len() > MAX_SPANS {
                     self.spans.remove(0);
                 }
@@ -697,6 +708,9 @@ mod tests {
         assert_eq!(at(5), url, "last letter");
         assert_eq!(at(0), None, "before");
         assert_eq!(at(7), None, "after");
+        // The text scrolls on and other text takes its cells: that is no link.
+        p.process(b"\r\x1b[2Kx other text here");
+        assert_eq!(url_at(p.screen(), p.callbacks(), 0, 3), None);
     }
 
     #[test]
