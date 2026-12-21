@@ -10,6 +10,9 @@ are kept as inspiration, not as requirements.
   **red** when an agent waits for you (a question, a permission, a plan to approve),
   yellow while it works, blue when it finished and you have not looked yet, grey when
   idle or ended. `Tab` (anywhere: `Ctrl+Shift+J`) zooms into the next one that waits.
+- **The bottom line** names the keys that work right there, on every screen: the board,
+  a terminal in focus, side by side, an open line, a question. Where the window is
+  narrow the least needed give way, whole; `?` on the board lists every key.
 - **Focus:** `Enter` or a click zooms a tile to the full window; `Ctrl+Tab` zooms back out.
   The strip at the top keeps the lights of all other terminals in sight.
 - **Browser view:** the same overview and focus in a browser, on 127.0.0.1 only, with the
@@ -277,7 +280,7 @@ you.
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
 | mouse wheel in a terminal | scrolls back; a program that asks for the mouse (Claude Code's fullscreen view, vim, less) gets it instead, and one on the alternate screen without the mouse gets arrow keys, as in xterm |
-| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `t` review thread of its pull request, `w` new worktree, `p` pick its parent, `x` close |
+| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `t` review thread of its pull request, `w` new worktree, `p` pick its parent, `x` close, `?` every key |
 | on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
 
 ## Build and run

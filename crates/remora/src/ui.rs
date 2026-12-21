@@ -253,8 +253,128 @@ pub fn clip(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// One key of the bottom line: what to press and what it does there. When the line is
+/// too short, the highest `rank` gives way first. A `chord` is pressed with Ctrl+Shift;
+/// the line names that once, before the first chord.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hint {
+    pub key: String,
+    pub does: String,
+    pub rank: u8,
+    pub chord: bool,
+}
+
+fn hint(key: impl Into<String>, does: impl Into<String>, rank: u8) -> Hint {
+    Hint {
+        key: key.into(),
+        does: does.into(),
+        rank,
+        chord: false,
+    }
+}
+
+fn chord(key: impl Into<String>, does: impl Into<String>, rank: u8) -> Hint {
+    Hint {
+        chord: true,
+        ..hint(key, does, rank)
+    }
+}
+
+/// What the line names before the first chord.
+const CHORD: &str = "ctrl+shift +";
+
+/// The bottom line: a question or news first, if there is one, then the keys that work
+/// right here, in the order they are shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bottom {
+    pub lead: String,
+    /// True for a question or news: read, not skimmed.
+    pub loud: bool,
+    pub hints: Vec<Hint>,
+}
+
+/// How many characters the line takes: the lead, then each key and what it does, three
+/// spaces apart, and the chord's name once before the first chord.
+pub fn line_width(lead: &str, hints: &[Hint]) -> usize {
+    let lead = lead.chars().count();
+    let mut n = lead;
+    let mut chorded = false;
+    for (k, h) in hints.iter().enumerate() {
+        if k > 0 || lead > 0 {
+            n += 3;
+        }
+        if h.chord && !chorded {
+            n += CHORD.chars().count() + 2;
+            chorded = true;
+        }
+        n += h.key.chars().count();
+        if !h.does.is_empty() {
+            n += 1 + h.does.chars().count();
+        }
+    }
+    n
+}
+
+/// The keys that fit in `room` characters after the lead, in their order: whole keys
+/// give way, highest rank first and the last of equal rank first, never a key cut short.
+pub fn fit_hints(lead: &str, hints: &[Hint], room: usize) -> Vec<Hint> {
+    let mut kept: Vec<Hint> = hints.to_vec();
+    while !kept.is_empty() && line_width(lead, &kept) > room {
+        let worst = kept
+            .iter()
+            .enumerate()
+            .max_by_key(|(k, h)| (h.rank, *k))
+            .map(|(k, _)| k)
+            .unwrap_or(0);
+        kept.remove(worst);
+    }
+    kept
+}
+
+/// The keys of an open line: every other key is text.
+fn line_keys(input: &Input) -> Vec<Hint> {
+    let paste = hint("ctrl+v", "paste", 2);
+    let cancel = hint("esc", "cancel", 0);
+    if input.find {
+        return vec![
+            hint("up/down", "pick", 1),
+            hint("enter", "go there", 0),
+            cancel,
+            paste,
+        ];
+    }
+    if input.parent {
+        return vec![
+            hint("up/down", "pick", 0),
+            hint("enter", "choose", 0),
+            cancel,
+        ];
+    }
+    if input.launch {
+        return vec![
+            hint("ctrl+v", "paste a link", 0),
+            hint("up/down", "pick a launcher", 1),
+            hint("enter", "start", 0),
+            cancel,
+        ];
+    }
+    let model = input.model_name().unwrap_or("default");
+    let enter = match input.agent {
+        true => "start it",
+        false => "make it",
+    };
+    vec![
+        hint("enter", enter, 0),
+        hint("tab", format!("model: {model}"), 1),
+        cancel,
+        paste,
+    ]
+}
+
 pub struct Ui {
     pub mode: Mode,
+    /// True while the list of all keys is open (`?`): any key closes it.
+    pub keys: bool,
     /// In focus, the worktree's terminals side by side (`ctrl+shift+s`). A choice of the
     /// moment: not saved, and it follows the selected terminal's worktree.
     pub beside: bool,
@@ -301,6 +421,7 @@ impl Ui {
     pub fn new(mode: Mode, scale: f32) -> Ui {
         Ui {
             mode,
+            keys: false,
             cursor: 0,
             scale,
             zoom: 1.0,
@@ -409,15 +530,21 @@ impl Ui {
             .collect()
     }
 
+    /// The height of the bottom line in focus; the terminals get the rest of the window.
+    pub fn foot_h(&self) -> f32 {
+        (28.0 * self.scale).round()
+    }
+
     /// The grid of each session: its column's when it stands beside others in focus, the
-    /// whole window's otherwise.
+    /// whole window's otherwise, less the bottom line either way.
     pub fn grids(&self, r: &Renderer, w: f32, h: f32, items: &[Item]) -> Vec<(u16, u16)> {
         let full = self.grid(r, w, h);
         let mut grids = vec![full; items.len()];
         let shown = self.shown(items);
         if shown.len() > 1 {
-            for (k, col) in self.columns(w, h, shown.len()).iter().enumerate() {
-                grids[shown[k]] = self.grid(r, col.w, col.h);
+            let stage = h - self.foot_h();
+            for (k, col) in self.columns(w, stage, shown.len()).iter().enumerate() {
+                grids[shown[k]] = self.card_grid(r, col.w, col.h);
             }
         }
         grids
@@ -425,6 +552,11 @@ impl Ui {
 
     /// The grid a session gets when it is in focus in a window of this size.
     pub fn grid(&self, r: &Renderer, w: f32, h: f32) -> (u16, u16) {
+        self.card_grid(r, w, h - self.foot_h())
+    }
+
+    /// The grid of a card this size in focus: less its strip and inset.
+    fn card_grid(&self, r: &Renderer, w: f32, h: f32) -> (u16, u16) {
         let inset = self.inset();
         r.grid_for(
             self.base_px(),
@@ -955,15 +1087,11 @@ impl Ui {
             0 => String::new(),
             n => format!("{n} lines back \u{b7} shift+pgdn   "),
         };
-        // In focus, what the user should read once stands first, until the next key.
-        let scrolled = match self.message.as_ref().filter(|_| selected && z >= 1.0) {
-            Some(message) => format!("{message}   {scrolled}"),
-            None => scrolled,
-        };
+        // The key that goes there stands in the bottom line.
         let notice = match waiting {
             0 => String::new(),
-            1 => "1 needs you \u{b7} ctrl+shift+j   ".to_string(),
-            n => format!("{n} need you \u{b7} ctrl+shift+j   "),
+            1 => "1 needs you   ".to_string(),
+            n => format!("{n} need you   "),
         };
         // Every terminal as a light, standing together by worktree; this one's in brackets.
         let mut dots: Vec<(&str, [u8; 3])> = Vec::new();
@@ -994,18 +1122,9 @@ impl Ui {
         // only when that takes at most half the strip, else the state, as on a tile.
         let wide = z >= 1.0 && r.text_width(px, focus_chars) <= rect.w * 0.5;
         // Beside others, the one that takes the keys still says when another waits.
-        let cols = ((rect.w - 2.0 * pad) / m.cw).max(0.0) as usize;
-        let short = match waiting {
-            0 => String::new(),
-            1 => "1 needs you   ".to_string(),
-            n => format!("{n} need you   "),
-        };
-        let notice = match (wide, z >= 1.0 && selected) {
-            (true, _) => notice,
-            // Where the long one leaves the title too little room, the short one.
-            (false, true) if notice.chars().count() + label.chars().count() + 16 > cols => short,
-            (false, true) => notice,
-            (false, false) => String::new(),
+        let notice = match wide || (z >= 1.0 && selected) {
+            true => notice,
+            false => String::new(),
         };
         let right_chars = if wide {
             focus_chars
@@ -1125,6 +1244,10 @@ impl Ui {
             let text = "no terminals    n  shell    a  agent    w  new worktree";
             let tw = r.text_width(px, text.chars().count());
             r.text((w - tw) / 2.0, (h - m.ch) / 2.0, px, DIM, text);
+            self.draw_bottom(r, &list);
+            if self.keys {
+                self.draw_keys(r, &list);
+            }
             if let Some(input) = &self.input {
                 self.line(r, input, sessions, &list);
             }
@@ -1133,11 +1256,12 @@ impl Ui {
         self.cursor = self.cursor.min(sessions.len() - 1);
         let states: Vec<State> = list.iter().map(|i| i.state).collect();
         let plan = self.plan(&list, w, h);
+        // In focus the terminals get the window less the bottom line.
         let full = Rect {
             x: 0.0,
             y: 0.0,
             w,
-            h,
+            h: h - self.foot_h(),
         };
 
         if z < 1.0 {
@@ -1201,40 +1325,10 @@ impl Ui {
                     self.card(r, plan.rects[i], session, selected, 0.0, &list, i);
                 }
             }
-            // Footer: the keys, or the question in progress.
-            let hint = if let Some(question) = &self.confirm_quit {
-                format!("{question}    y  quit    any other key  no")
-            } else if self.confirm_close {
-                format!(
-                    "close \"{}\"?    y  yes    any other key  no",
-                    clip(&sessions[self.cursor].title(), 40)
-                )
-            } else if let Some(message) = &self.message {
-                message.clone()
-            } else if states[self.cursor] == State::Dormant {
-                // A worktree nobody is in: what can be started there.
-                "enter shell here   a agent here   L link   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
-            } else {
-                format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   t thread   w new worktree   p parent   x close{}      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last   ctrl+shift+s side by side",
-                    if self.browser_key { "   ctrl+shift+o browser" } else { "" },
-                    self.toggle_key
-                )
-            };
-            let loud = self.confirm_close || self.confirm_quit.is_some() || self.message.is_some();
-            let color = if loud { TEXT } else { DIM };
-            let room = ((w - 2.0 * margin) / m.cw) as usize;
-            r.text(
-                margin,
-                h - (36.0 * s + m.ch) / 2.0,
-                px,
-                color,
-                &clip(&hint, room),
-            );
         }
         if z > 0.0 && states[self.cursor] != State::Dormant {
             let shown = self.shown(&list);
-            let cols = self.columns(w, h, shown.len());
+            let cols = self.columns(w, full.h, shown.len());
             // The selected one last: the cell under the mouse is its.
             let mut order: Vec<usize> = (0..shown.len()).collect();
             order.sort_by_key(|k| shown[*k] == self.cursor);
@@ -1257,13 +1351,263 @@ impl Ui {
                 }
             }
         }
+        self.draw_bottom(r, &list);
+        if self.keys {
+            self.draw_keys(r, &list);
+        }
         if let Some(input) = &self.input {
             self.line(r, input, sessions, &list);
+        }
+    }
+
+    /// The bottom line, on every screen: on the board in the band under the tiles, in
+    /// focus in the row the terminals leave free.
+    fn draw_bottom(&self, r: &mut Renderer, list: &[Item]) {
+        let (w, h) = r.size();
+        let s = self.scale;
+        let px = (13.0 * s).round();
+        let m = r.metrics(px);
+        let margin = (18.0 * s).round();
+        let band = match self.mode {
+            Mode::Focus => self.foot_h(),
+            Mode::Overview => 36.0 * s,
+        };
+        r.rect(0.0, h - band, w, band, BACKDROP, 1.0);
+        let y = (h - (band + m.ch) / 2.0).round();
+        let bottom = self.bottom(list);
+        let room = ((w - 2.0 * margin) / m.cw).max(0.0) as usize;
+        let lead = clip(&bottom.lead, room);
+        let hints = fit_hints(&lead, &bottom.hints, room);
+        let mut x = margin;
+        if !lead.is_empty() {
+            let color = if bottom.loud { TEXT } else { DIM };
+            x += r.text(x, y, px, color, &lead);
+        }
+        let mut chorded = false;
+        for (k, hint) in hints.iter().enumerate() {
+            if k > 0 || !lead.is_empty() {
+                x += m.cw * 3.0;
+            }
+            if hint.chord && !chorded {
+                x += r.text(x, y, px, DIM, CHORD) + m.cw * 2.0;
+                chorded = true;
+            }
+            x += r.text(x, y, px, TEXT, &hint.key);
+            if !hint.does.is_empty() {
+                x += m.cw;
+                x += r.text(x, y, px, DIM, &hint.does);
+            }
+        }
+    }
+
+    /// Every key there is, on the board and in a terminal, in a box over the window.
+    fn draw_keys(&self, r: &mut Renderer, list: &[Item]) {
+        let (w, h) = r.size();
+        let s = self.scale;
+        let px = (14.0 * s).round();
+        let m = r.metrics(px);
+        let pad = (12.0 * s).round();
+        let board = self.board_keys(list, true);
+        let focus = self.focus_keys(list, true);
+        let key_w = |keys: &[Hint], prefix: usize| {
+            keys.iter()
+                .map(|k| k.key.chars().count() + if k.chord { prefix } else { 0 })
+                .max()
+                .unwrap_or(0)
+        };
+        let prefix = "ctrl+shift+".chars().count();
+        let (kb, kf) = (key_w(&board, prefix), key_w(&focus, prefix));
+        let rows = board.len().max(focus.len()) + 2;
+        let col = 38.0 * m.cw;
+        let bw = (2.0 * col + 3.0 * pad).min(w - 4.0 * pad);
+        let bh = rows as f32 * (m.ch * 1.35) + 2.0 * pad;
+        let (bx, by) = (((w - bw) / 2.0).round(), ((h - bh) / 2.0).max(pad).round());
+        let b = (2.0 * s).round();
+        r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
+        r.rect(bx, by, bw, bh, STRIP, 1.0);
+        let columns = [
+            ("on the board", &board, kb, bx + pad),
+            ("in a terminal", &focus, kf, bx + 2.0 * pad + col),
+        ];
+        for (title, keys, kw, x) in columns {
+            let mut y = by + pad;
+            r.text(x, y, px, DIM, title);
+            y += m.ch * 2.0;
+            for k in keys.iter() {
+                let key = match k.chord {
+                    true => format!("ctrl+shift+{}", k.key),
+                    false => k.key.clone(),
+                };
+                r.text(x, y, px, TEXT, &key);
+                let room = ((col / m.cw) as usize).saturating_sub(kw + 2);
+                r.text(x + (kw + 2) as f32 * m.cw, y, px, DIM, &clip(&k.does, room));
+                y += m.ch * 1.35;
+            }
         }
     }
 }
 
 impl Ui {
+    /// What the bottom line says now: the question or news, then the keys that work here,
+    /// most needed first. Only keys that would do something on the selection are named.
+    pub fn bottom(&self, items: &[Item]) -> Bottom {
+        let quiet = |hints| Bottom {
+            lead: String::new(),
+            loud: false,
+            hints,
+        };
+        if let Some(question) = &self.confirm_quit {
+            return Bottom {
+                lead: question.clone(),
+                loud: true,
+                hints: vec![hint("y", "quit", 0), hint("any other key", "no", 0)],
+            };
+        }
+        if self.keys {
+            return quiet(vec![hint("any key", "closes", 0)]);
+        }
+        if let Some(input) = &self.input {
+            // What went wrong ("no launcher takes this link") stands first; the line stays.
+            return Bottom {
+                lead: self.message.clone().unwrap_or_default(),
+                loud: self.message.is_some(),
+                hints: line_keys(input),
+            };
+        }
+        if self.confirm_close {
+            let title = items.get(self.cursor).map_or("", |i| i.title.as_str());
+            return Bottom {
+                lead: format!("close \"{}\"?", clip(title, 40)),
+                loud: true,
+                hints: vec![hint("y", "yes", 0), hint("any other key", "no", 0)],
+            };
+        }
+        let hints = match self.mode {
+            Mode::Focus => self.focus_keys(items, false),
+            Mode::Overview => self.board_keys(items, false),
+        };
+        match &self.message {
+            Some(message) => Bottom {
+                lead: message.clone(),
+                loud: true,
+                hints,
+            },
+            None => quiet(hints),
+        }
+    }
+
+    /// The keys of the board for the selected tile; with `all`, every key the board has.
+    fn board_keys(&self, items: &[Item], all: bool) -> Vec<Hint> {
+        let c = self.cursor.min(items.len().saturating_sub(1));
+        let waiting = items
+            .iter()
+            .enumerate()
+            .filter(|(i, it)| *i != c && it.state == State::NeedsYou)
+            .count();
+        let next = match waiting {
+            0 => "next waiting".to_string(),
+            n => format!("next waiting \u{b7} {n}"),
+        };
+        let groups = (0..items.len())
+            .filter(|i| *i == 0 || items[*i].group.key != items[i - 1].group.key)
+            .count();
+        let bare = !all && items.get(c).is_some_and(|i| i.state == State::Dormant);
+        let in_worktree = all || items.get(c).is_some_and(|i| !i.group.key.is_empty());
+        let mut keys = Vec::new();
+        if items.is_empty() && !all {
+            // Nothing on the board yet: only what starts something.
+            keys.push(hint("w", "new worktree with an agent", 0));
+            keys.push(hint("a", "agent here", 0));
+            keys.push(hint("n", "shell here", 0));
+        } else if bare {
+            // A worktree nobody is in: what can be started there.
+            keys.push(hint("enter", "shell here", 0));
+            keys.push(hint("a", "agent here", 0));
+            keys.push(hint("tab", next, 1));
+            keys.push(hint("w", "new worktree off it", 1));
+            keys.push(hint("L", "link", 2));
+            keys.push(hint("x", "off the board", 2));
+            keys.push(hint("/", "find", 1));
+            keys.push(hint("p", "parent", 3));
+        } else {
+            keys.push(hint("enter", "open", 0));
+            keys.push(hint("tab", next, 0));
+            keys.push(hint("/", "find", 1));
+            if all || groups > 1 {
+                keys.push(hint("1-9", "worktree", 2));
+            }
+            keys.push(hint("n", "shell", 1));
+            keys.push(hint("a", "agent", 1));
+            keys.push(hint("L", "link", 2));
+            keys.push(hint("w", "new worktree", 1));
+            keys.push(hint("t", "thread", 4));
+            if in_worktree {
+                keys.push(hint("p", "parent", 4));
+            }
+            keys.push(hint("x", "close", 2));
+            if self.browser_key || all {
+                keys.push(chord("o", "browser view", 4));
+            }
+        }
+        if !all {
+            keys.push(hint("?", "all keys", 0));
+        }
+        keys
+    }
+
+    /// The keys inside a terminal in focus; with `all`, every one there is. The browser
+    /// view leaves out what the browser keeps for itself (Ctrl+Shift+N, T and W).
+    fn focus_keys(&self, items: &[Item], all: bool) -> Vec<Hint> {
+        let web = self.toggle_key != "ctrl+tab";
+        let c = self.cursor.min(items.len().saturating_sub(1));
+        let waiting = items
+            .iter()
+            .enumerate()
+            .filter(|(i, it)| *i != c && it.state == State::NeedsYou)
+            .count();
+        let next = match waiting {
+            0 => "next waiting".to_string(),
+            n => format!("next waiting \u{b7} {n}"),
+        };
+        let here = items.get(c).map(|i| i.group.key.as_str());
+        let terminals = items
+            .iter()
+            .filter(|i| Some(i.group.key.as_str()) == here && i.state != State::Dormant)
+            .count();
+        let groups = (0..items.len())
+            .filter(|i| *i == 0 || items[*i].group.key != items[i - 1].group.key)
+            .count();
+        let mut keys = vec![hint("shift+pgup", "scroll back", 3)];
+        keys.push(chord("h", "board", 0));
+        keys.push(chord("j", next, 0));
+        if all || terminals > 1 {
+            keys.push(chord("left/right", "terminal", 1));
+            let beside = match (all, self.beside) {
+                (true, _) => "side by side, or one",
+                (false, true) => "one at a time",
+                (false, false) => "side by side",
+            };
+            keys.push(chord("s", beside, 1));
+        }
+        if all || groups > 1 {
+            keys.push(chord("up/down", "worktree", 2));
+            keys.push(chord("1-9", "worktree", 3));
+        }
+        keys.push(chord("f", "find", 1));
+        keys.push(chord("l", "last", 2));
+        if all || !web {
+            keys.push(chord("a", "agent", 2));
+            keys.push(chord("n", "shell", 2));
+            keys.push(chord("w", "worktree", 2));
+            keys.push(chord("c", "copy", 3));
+            keys.push(chord("v", "paste", 3));
+        }
+        if all || (self.browser_key && !web) {
+            keys.push(chord("o", "browser view", 4));
+        }
+        keys
+    }
+
     /// Changes the mode. With no session there is nothing to focus.
     pub fn go(&mut self, mode: Mode, sessions: usize, now: u64) {
         let mode = if sessions == 0 { Mode::Overview } else { mode };
@@ -1434,6 +1778,10 @@ impl Ui {
         if !matches!(cmd, Cmd::Select(..) | Cmd::Copy) {
             self.selection = None;
         }
+        // The list of all keys is read, then any key closes it and does nothing else.
+        if std::mem::take(&mut self.keys) {
+            return Effect::None;
+        }
         // The question whether to quit takes the next key, whatever it is.
         if self.confirm_quit.take().is_some() {
             return match cmd {
@@ -1518,6 +1866,10 @@ impl Ui {
                 return Effect::None;
             }
             Cmd::Back => return Effect::Back,
+            Cmd::Keys => {
+                self.keys = true;
+                return Effect::None;
+            }
             Cmd::Sibling(step) if n > 0 => {
                 // Round and round inside the worktree.
                 self.cursor = self.beside(step, items);
@@ -1556,7 +1908,7 @@ impl Ui {
                 Cmd::Click(x, y) => {
                     let shown = self.shown(items);
                     let at = self
-                        .columns(w, h, shown.len())
+                        .columns(w, h - self.foot_h(), shown.len())
                         .iter()
                         .position(|c| c.contains(x, y));
                     if let Some(k) = at {
@@ -2069,5 +2421,187 @@ mod tests {
         // Never room for the name: the name is what is clipped, after the parent is gone.
         let (parent, name, _) = heading_fit(4, "gamma", Some("beta"), 0);
         assert_eq!((parent, name.as_str()), (None, "gam\u{2026}"));
+    }
+
+    fn keys_of(hints: &[Hint]) -> Vec<&str> {
+        hints.iter().map(|h| h.key.as_str()).collect()
+    }
+
+    #[test]
+    fn a_short_line_drops_whole_keys_the_least_needed_first_and_keeps_their_order() {
+        let hints = vec![
+            hint("enter", "open", 0),
+            hint("t", "thread", 4),
+            hint("/", "find", 1),
+            hint("p", "parent", 4),
+            hint("?", "all keys", 0),
+        ];
+        let all = line_width("", &hints);
+        assert_eq!(
+            all,
+            "enter open   t thread   / find   p parent   ? all keys".len()
+        );
+        assert_eq!(fit_hints("", &hints, all), hints, "room for all: all");
+        // One short: the last of the least needed goes first.
+        assert_eq!(
+            keys_of(&fit_hints("", &hints, all - 1)),
+            ["enter", "t", "/", "?"]
+        );
+        assert_eq!(keys_of(&fit_hints("", &hints, 32)), ["enter", "/", "?"]);
+        assert_eq!(keys_of(&fit_hints("", &hints, 31)), ["enter", "?"]);
+        for room in 0..all {
+            let kept = fit_hints("", &hints, room);
+            assert!(line_width("", &kept) <= room, "never wider than the room");
+        }
+        // A lead takes its room first, and three spaces before the keys.
+        let lead = "nothing is waiting for you";
+        assert_eq!(
+            keys_of(&fit_hints(lead, &hints, lead.len() + 3 + 10)),
+            ["enter"]
+        );
+    }
+
+    #[test]
+    fn chords_name_ctrl_shift_once() {
+        let hints = vec![
+            hint("shift+pgup", "back", 3),
+            chord("h", "board", 0),
+            chord("j", "next", 0),
+        ];
+        assert_eq!(
+            line_width("", &hints),
+            "shift+pgup back   ctrl+shift +  h board   j next".len()
+        );
+        assert_eq!(line_width("", &hints[..1]), "shift+pgup back".len());
+    }
+
+    #[test]
+    fn the_board_line_names_what_works_on_the_selected_tile() {
+        let mut items = board(&[("shop", 0, 1), ("billing", 0, 2), ("docs", 0, 0)]);
+        items[2].state = State::NeedsYou;
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        let line = ui.bottom(&items);
+        assert!(!line.loud && line.lead.is_empty());
+        let keys = keys_of(&line.hints);
+        assert_eq!(keys[..2], ["enter", "tab"]);
+        assert_eq!(line.hints[1].does, "next waiting \u{b7} 1", "how many wait");
+        assert_eq!(keys.last(), Some(&"?"), "the list of all keys, always");
+        assert!(
+            keys.contains(&"1-9"),
+            "three worktrees: numbers go somewhere"
+        );
+        assert!(!keys.contains(&"o"), "no browser view to open");
+
+        // A worktree nobody is in: what can be started there.
+        ui.cursor = 3;
+        let line = ui.bottom(&items);
+        assert_eq!(line.hints[0], hint("enter", "shell here", 0));
+        assert!(!keys_of(&line.hints).contains(&"t"));
+
+        // A question takes the lead, loud, with its answers.
+        ui.cursor = 0;
+        ui.confirm_close = true;
+        let line = ui.bottom(&items);
+        assert!(line.loud && line.lead.starts_with("close \"shell\""));
+        assert_eq!(keys_of(&line.hints), ["y", "any other key"]);
+
+        // News stands first; the keys follow as far as they fit.
+        ui.confirm_close = false;
+        ui.message = Some("nothing is waiting for you".into());
+        let line = ui.bottom(&items);
+        assert!(line.loud && line.lead == "nothing is waiting for you");
+        assert_eq!(keys_of(&line.hints)[0], "enter");
+    }
+
+    #[test]
+    fn in_focus_the_line_names_the_chords_that_go_somewhere_from_here() {
+        let items = board(&[("shop", 0, 1), ("billing", 0, 2)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.browser_key = true;
+        let line = ui.bottom(&items);
+        let keys = keys_of(&line.hints);
+        assert!(line
+            .hints
+            .iter()
+            .filter(|h| h.key != "shift+pgup")
+            .all(|h| h.chord));
+        for key in ["h", "j", "f", "l", "a", "n", "w", "c", "v", "o", "1-9"] {
+            assert!(keys.contains(&key), "{key} in {keys:?}");
+        }
+        // Alone in its worktree: nothing to step to, nothing to put beside it.
+        assert!(!keys.contains(&"s") && !keys.contains(&"left/right"));
+        ui.cursor = 1;
+        let keys = keys_of(&ui.focus_keys(&items, false)).join(" ");
+        assert!(keys.contains("left/right") && keys.contains(" s "));
+        ui.beside = true;
+        let line = ui.bottom(&items);
+        assert!(line.hints.iter().any(|h| h.does == "one at a time"));
+
+        // The browser keeps Ctrl+Shift+N and W for itself, and has no browser view to open.
+        ui.toggle_key = "ctrl+shift+h";
+        let keys = keys_of(&ui.bottom(&items).hints).join(" ");
+        for key in [" n ", " w ", " a ", " o "] {
+            assert!(!keys.contains(key), "{key} in {keys}");
+        }
+    }
+
+    #[test]
+    fn an_open_line_names_its_own_keys() {
+        let items = board(&[("shop", 0, 1)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.apply(Cmd::NewWork, &items, 1200.0, 800.0, 0);
+        let line = ui.bottom(&items);
+        assert_eq!(keys_of(&line.hints), ["enter", "tab", "esc", "ctrl+v"]);
+        assert_eq!(line.hints[1].does, "model: default");
+        ui.apply(Cmd::Down, &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.bottom(&items).hints[1].does, "model: opus");
+        ui.apply(Cmd::Cancel, &items, 1200.0, 800.0, 0);
+        ui.apply(Cmd::Find, &items, 1200.0, 800.0, 0);
+        assert_eq!(
+            keys_of(&ui.bottom(&items).hints),
+            ["up/down", "enter", "esc", "ctrl+v"]
+        );
+    }
+
+    #[test]
+    fn all_keys_open_on_question_mark_and_any_key_closes_them_doing_nothing_else() {
+        let items = board(&[("shop", 0, 1), ("billing", 0, 1)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.apply(Cmd::Keys, &items, 1200.0, 800.0, 0);
+        assert!(ui.keys);
+        assert_eq!(keys_of(&ui.bottom(&items).hints), ["any key"]);
+        ui.apply(Cmd::Right, &items, 1200.0, 800.0, 0);
+        assert!(!ui.keys);
+        assert_eq!(ui.cursor, 0, "the key only closed the list");
+        // The list holds every key, of the board and of a terminal.
+        let board_keys = keys_of(&ui.board_keys(&items, true)).join(" ");
+        let focus_keys = keys_of(&ui.focus_keys(&items, true)).join(" ");
+        assert!(board_keys.contains("enter") && board_keys.contains(" o"));
+        for key in ["h", "j", "s", "f", "l", "a", "n", "w", "c", "v", "o"] {
+            assert!(
+                focus_keys.split(' ').any(|k| k == key),
+                "{key} in {focus_keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_focus_the_bottom_line_gets_its_row_and_the_columns_the_rest() {
+        let items = board(&[("billing", 0, 2)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.beside = true;
+        // A click in the bottom line is in no column.
+        let foot = ui.foot_h();
+        assert!(foot > 0.0);
+        ui.apply(
+            Cmd::Click(900.0, 800.0 - foot / 2.0),
+            &items,
+            1200.0,
+            800.0,
+            0,
+        );
+        assert_eq!(ui.cursor, 0);
+        ui.apply(Cmd::Click(900.0, 400.0), &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.cursor, 1, "above it, the right column");
     }
 }

@@ -296,3 +296,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
     and Haiku 5.5's long-prompt price. A reply of a model with no price makes the whole
     cost unknown (`?`), never zero: a sum without it would pass for the whole. A new
     model needs a row in `cost.rs`.
+
+60. **The keys live in one place: a line at the bottom of every screen** (the owner lost
+    track of the old app's keys and asked for every relevant key in the bottom line).
+    The board, a terminal in focus, side by side, an open line and a question each name
+    the keys that work there and on the selection, and only those (no `1-9` with one
+    worktree, no side by side alone in a worktree). A line too short for all drops whole
+    keys, the least needed first, never a key cut in half; `?` on the board lists every
+    key until the next key. In focus the terminals give up one row for it. Chords are
+    written `ctrl+shift +` once, then their letters. The browser view leaves out the
+    chords the browser keeps (`N`, `T`, `W`). News that stood in the focus strip moved
+    there too, and the strip's "needs you" no longer repeats the key. Agreed next: one
+    letter per action, the same on the board and with Ctrl+Shift in a terminal; then
+    ordering and joining a worktree's terminals instead of the side-by-side toggle.
