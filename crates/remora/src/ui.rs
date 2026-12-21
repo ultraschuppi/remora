@@ -445,14 +445,21 @@ impl Ui {
         };
         // The widest tiles with which everything is in sight.
         let total: usize = runs.iter().map(tiles_in).sum();
-        let mut tw = (w * 0.5).min(aw);
-        for across in 1..=total.max(1) {
-            tw = ((aw + gap) / across as f32 - gap).min(w * 0.5);
-            if lay(tw, &mut |_, _, _| {}) <= ah {
-                break;
+        // Height only grows with the width, so halve the range. Trying only `aw / across`
+        // misses the space between blocks and can leave a whole column empty.
+        let (mut lo, mut hi) = (40.0 * s, (w * 0.5).min(aw).max(40.0 * s));
+        if total == 0 || lay(hi, &mut |_, _, _| {}) <= ah {
+            lo = hi;
+        }
+        while hi - lo > 1.0 {
+            let mid = (lo + hi) * 0.5;
+            if lay(mid, &mut |_, _, _| {}) <= ah {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-        let tw = tw.floor().max(40.0 * s);
+        let tw = lo.floor().max(40.0 * s);
         let nowhere = Rect {
             x: 0.0,
             y: 0.0,
@@ -1737,6 +1744,31 @@ mod tests {
                 assert_eq!(inside, fam.1, "{w}x{h}: {}", items[*first].group.name);
             }
         }
+    }
+
+    #[test]
+    fn a_wide_window_leaves_no_empty_column() {
+        // A chain of worktrees on an ultrawide screen: three blocks fit on a line once the
+        // space between blocks is counted, so no fourth of the width stays empty.
+        let chain = [
+            ("one", 0, 1),
+            ("two", 1, 1),
+            ("three", 2, 1),
+            ("four", 3, 1),
+            ("five", 4, 1),
+            ("six", 5, 2),
+        ];
+        let items = board(&chain);
+        let ui = Ui::new(Mode::Overview, 1.0);
+        let (w, h) = (3360.0, 1440.0);
+        let plan = ui.plan(&items, w, h);
+        let right = plan.rects.iter().map(|r| r.x + r.w).fold(0.0, f32::max);
+        let bottom = plan.rects.iter().map(|r| r.y + r.h).fold(0.0, f32::max);
+        assert!(bottom <= h, "everything in sight: {bottom}");
+        assert!(
+            right > w * 0.85 || bottom > h * 0.85,
+            "fills the window one way: right {right}, bottom {bottom}"
+        );
     }
 
     #[test]
