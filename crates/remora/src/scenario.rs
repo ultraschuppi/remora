@@ -16,6 +16,8 @@
 //! %+500 {"number":12,"state":"open","checks":"passing","review":"approved"}
 //!                           the pull request of its branch, as a lookup would find it
 //! !+0 interrupted           the session was restored with its last turn cut off
+//! !+0 cost 1.42             what the agent cost so far, in dollars (`cost unknown`: it
+//!                           could not be read); shown as with `remora costs on`
 //! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
 //!                           request as above)
 //! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
@@ -47,6 +49,8 @@ pub enum Event {
     Pr(Option<Pr>),
     /// Restored by remora with its last turn cut off.
     Interrupted,
+    /// What the agent cost so far, in micro-dollars.
+    Cost(Option<u64>),
     End,
 }
 
@@ -114,6 +118,7 @@ fn apply(session: &Session, event: &Event) {
         Event::Hook(json) => session.hook(json),
         Event::Pr(pr) => session.set_pr(pr.clone()),
         Event::Interrupted => session.mark_interrupted(),
+        Event::Cost(micro) => session.set_cost(*micro),
         Event::End => session.end(),
     }
 }
@@ -234,7 +239,18 @@ impl Scenario {
                 '^' => Event::Hook(text.trim().to_string()),
                 '%' => Event::Pr(Some(pr_from(text).map_err(err)?)),
                 '!' if text.trim() == "interrupted" => Event::Interrupted,
-                '!' => return Err(err("expected `!TIME interrupted`".into())),
+                '!' => match text.trim().strip_prefix("cost ") {
+                    Some("unknown") => Event::Cost(None),
+                    Some(usd) => match usd.parse::<f64>() {
+                        Ok(usd) => Event::Cost(Some((usd * 1e6).round() as u64)),
+                        Err(_) => return Err(err("expected `!TIME cost 1.42`".into())),
+                    },
+                    None => {
+                        return Err(err(
+                            "expected `!TIME interrupted` or `!TIME cost 1.42`".into()
+                        ))
+                    }
+                },
                 _ => Event::End,
             };
             let last = script.events.last().map(|e| e.0).unwrap_or(0);

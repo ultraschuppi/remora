@@ -86,6 +86,9 @@ remora update                pull and build remora's source checkout (through th
 remora auto-update on | off  let remora do that by itself: new commits on its branch
                              are pulled and built, and it restarts once no agent is in
                              a turn (off unless turned on)
+remora costs on | off        show on each agent's tile an estimate of what its
+                             conversation cost so far, at list prices (~$1.42; off
+                             unless turned on)
 
 remora hooks show | install | uninstall [--settings FILE]
     Agents started with `a` report to remora by themselves. To get the same for
@@ -537,6 +540,26 @@ fn main() -> ExitCode {
                 }
             };
             return match remora_ui::update::set_auto_update(on) {
+                Ok(said) => {
+                    println!("{said}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("costs") => {
+            let on = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => {
+                    eprintln!("remora: costs needs on or off");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return match remora_ui::update::set_costs(on) {
                 Ok(said) => {
                     println!("{said}");
                     ExitCode::SUCCESS

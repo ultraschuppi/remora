@@ -1,0 +1,34 @@
+# What each agent cost so far, with `remora costs on`: an estimate at list prices, on its
+# tile and summed on its worktree's heading. "?" says a cost could not be read (a model
+# with no price, say), and the sum then ends in "+". All names are made up.
+#
+# remora shot --scenario scenarios/costs.scn --at 3000 --out costs.png
+
+session auth-fix
+@0 \e]0;auth-fix: token refresh race\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/auth-fix"}
+!0 cost 3.18
+@0 \e[1m> fix the race in the token refresh\e[0m\n\n
+^+400 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Bash cargo test auth\n
+
+session auth-review
+@0 \e]0;auth-review: read the fix\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/auth-fix"}
+!0 cost 0.42
+@0 \e[1m> review the refresh fix\e[0m\n\n
+@+800 Looks right.\n
+^+100 {"hook_event_name":"Stop"}
+
+session flaky-test
+@0 \e]0;flaky-test: checkout spec\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/flaky-test"}
+!0 cost 12.75
+@0 \e[1m> find out why the checkout spec fails one run in ten\e[0m\n\n
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}
+
+session spike
+@0 \e]0;spike: new model\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/spike"}
+!0 cost unknown
+@0 \e[1m> try the search index\e[0m\n\n

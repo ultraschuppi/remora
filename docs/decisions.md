@@ -288,3 +288,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     names those words, so remora holds no team's names and needs no chat sign-in. `t`
     opens the thread link; the badge gains `reviewed`, `merge: click`, `auto-merge`,
     `tested` and `not tested`. Comments are fetched only when `done_comment` is set.
+
+59. **What an agent cost is an opt-in estimate** (#60). It does not answer "which
+    session needs me?", lengthens the state label, and on a subscription the list price
+    is not what the user pays; so it is off until `remora costs on`, and always written
+    `~$`. Prices are the pricing page's, with one-hour cache writes at twice the input
+    and Haiku 5.5's long-prompt price. A reply of a model with no price makes the whole
+    cost unknown (`?`), never zero: a sum without it would pass for the whole. A new
+    model needs a row in `cost.rs`.
