@@ -75,7 +75,10 @@ impl Hub {
             self.load_parents(dir.join("worktrees.json"));
         }
         let weak = Arc::downgrade(self);
-        std::thread::spawn(move || watch_worktrees(weak));
+        let home = self.home.clone();
+        std::thread::spawn(move || watch_worktrees(weak, home));
+        let weak = Arc::downgrade(self);
+        std::thread::spawn(move || watch_prs(weak, git::fetch_pr));
     }
 
     /// True when no terminal is left: only tiles that offer to start one, or nothing.
@@ -631,43 +634,88 @@ fn tail_hooks(hub: Weak<Hub>) {
     }
 }
 
-/// Keeps the tiles in line with the worktrees on disk, and looks up their pull requests,
-/// until the hub is gone.
-fn watch_worktrees(hub: Weak<Hub>) {
-    let mut looked_up: HashMap<PathBuf, (std::time::Instant, Option<String>)> = HashMap::new();
+/// Keeps the tiles in line with the worktrees on disk, until the hub is gone.
+fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
     loop {
         let Some(hub) = hub.upgrade() else {
             return;
         };
-        let changed = hub.sync_worktrees();
-        // Pull requests change slowly and asking costs a network call, so not too often.
-        // A branch switch asks again at once.
-        let mut asked = false;
-        for session in hub.list() {
-            let Some(dir) = session.worktree() else {
-                continue;
-            };
-            let branch = git::branch_of(&dir);
-            let fresh = looked_up
-                .get(&dir)
-                .is_some_and(|(at, b)| *b == branch && at.elapsed() < Duration::from_secs(90));
-            if !fresh {
-                looked_up.insert(dir.clone(), (std::time::Instant::now(), branch.clone()));
-                // When gh cannot say, the tile says nothing rather than something old.
-                let pr = branch.and_then(|_| git::fetch_pr(&dir)).flatten();
-                for other in hub.list() {
-                    if other.worktree().as_deref() == Some(dir.as_path()) {
-                        other.set_pr(pr.clone());
-                    }
-                }
-                asked = true;
-            }
-        }
-        if changed || asked {
+        if hub.sync_worktrees_from(home.as_deref()) {
             hub.wake();
         }
         drop(hub);
         std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// How long a pull request that was looked up counts as known.
+const PR_FRESH: Duration = Duration::from_secs(90);
+
+/// Which worktrees need their pull request looked up. Only worktrees with a live
+/// terminal are asked about: a tile without one shows no badge, so asking would only
+/// spend the user's GitHub quota.
+#[derive(Default)]
+struct PrLookups {
+    /// When each worktree was last asked about, and on which branch.
+    asked: HashMap<PathBuf, (std::time::Instant, Option<String>)>,
+}
+
+impl PrLookups {
+    /// The worktrees to ask about now: those with a live terminal that were never asked
+    /// about, whose branch changed, or whose answer is old. Forgets worktrees whose
+    /// terminals are gone, so a terminal that opens there later is asked about at once.
+    fn due(&mut self, sessions: &[Arc<Session>]) -> Vec<(PathBuf, Option<String>)> {
+        let mut live: Vec<PathBuf> = Vec::new();
+        for s in sessions.iter().filter(|s| !s.dormant && !s.exited()) {
+            if let Some(dir) = s.worktree() {
+                if !live.contains(&dir) {
+                    live.push(dir);
+                }
+            }
+        }
+        self.asked.retain(|dir, _| live.contains(dir));
+        let mut due = Vec::new();
+        for dir in live {
+            let branch = git::branch_of(&dir);
+            let fresh = self
+                .asked
+                .get(&dir)
+                .is_some_and(|(at, b)| *b == branch && at.elapsed() < PR_FRESH);
+            if !fresh {
+                let now = std::time::Instant::now();
+                self.asked.insert(dir.clone(), (now, branch.clone()));
+                due.push((dir, branch));
+            }
+        }
+        due
+    }
+}
+
+/// Looks up the pull requests of the worktrees with a live terminal, until the hub is
+/// gone. Runs apart from `watch_worktrees`, so slow `gh` calls never hold up new tiles.
+fn watch_prs(hub: Weak<Hub>, fetch: impl Fn(&Path) -> Option<Option<git::Pr>>) {
+    let mut lookups = PrLookups::default();
+    loop {
+        let Some(sessions) = hub.upgrade().map(|hub| hub.list()) else {
+            return;
+        };
+        let due = lookups.due(&sessions);
+        drop(sessions);
+        for (dir, branch) in due {
+            // When gh cannot say, the tile says nothing rather than something old.
+            let pr = branch.and_then(|_| fetch(&dir)).flatten();
+            let Some(hub) = hub.upgrade() else {
+                return;
+            };
+            for s in hub.list() {
+                if s.worktree().as_deref() == Some(dir.as_path()) {
+                    s.set_pr(pr.clone());
+                }
+            }
+            hub.wake();
+        }
+        // Often enough that a new terminal or a branch switch gets its badge at once.
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -798,6 +846,106 @@ mod tests {
         hub.reap();
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(dormant(&hub), ["shop-fix"]);
+    }
+
+    /// Adds a linked worktree to a repository made by `git::tests::repo`.
+    fn add_linked(main: &Path, name: &str) -> PathBuf {
+        let dir = main.parent().unwrap().join(format!("shop-{name}"));
+        let wt = main.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(wt.join("HEAD"), format!("ref: refs/heads/feat/{name}\n")).unwrap();
+        std::fs::write(
+            wt.join("gitdir"),
+            format!("{}\n", dir.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(dir.join(".git"), format!("gitdir: {}\n", wt.display())).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pull_requests_are_looked_up_only_where_a_terminal_lives() {
+        let (main, linked) = git::tests::repo("hub-pr-lookups");
+        for i in 0..40 {
+            add_linked(&main, &format!("w{i}"));
+        }
+        let hub = Hub::new(Clock::real(), || {});
+        hub.sync_worktrees_from(Some(&main));
+        assert_eq!(hub.list().len(), 42);
+        let mut lookups = PrLookups::default();
+        // Only tiles without a terminal: nobody is asked about.
+        assert!(lookups.due(&hub.list()).is_empty());
+
+        // A shell opens in one worktree: that one is asked about at once, and only once.
+        let tile = hub
+            .list()
+            .iter()
+            .position(|s| s.name == "shop-fix")
+            .unwrap();
+        let shell = hub.wake_dormant(hub.list()[tile].id, false).unwrap();
+        hub.reap();
+        let due = lookups.due(&hub.list());
+        assert_eq!(due.len(), 1);
+        assert!(git::same_dir(&due[0].0, &linked));
+        assert_eq!(due[0].1.as_deref(), Some("feat/fix-auth"));
+        assert!(lookups.due(&hub.list()).is_empty());
+
+        // Its branch changes: asked again at once.
+        let head = main.join(".git/worktrees/fix/HEAD");
+        std::fs::write(&head, "ref: refs/heads/feat/other\n").unwrap();
+        assert_eq!(lookups.due(&hub.list()).len(), 1);
+
+        // The shell ends: forgotten, so a terminal opening there later is asked at once.
+        shell.kill();
+        wait_for("the shell ended", || shell.exited());
+        assert!(lookups.due(&hub.list()).is_empty());
+        assert!(lookups.asked.is_empty());
+    }
+
+    #[test]
+    fn a_new_worktree_gets_its_tile_while_pull_requests_are_looked_up() {
+        let (main, _) = git::tests::repo("hub-pr-slow");
+        let hub = Hub::new(Clock::real(), || {});
+        hub.sync_worktrees_from(Some(&main));
+        let tile = hub
+            .list()
+            .iter()
+            .position(|s| s.name == "shop-fix")
+            .unwrap();
+        let _shell = hub.wake_dormant(hub.list()[tile].id, false).unwrap();
+        hub.reap();
+
+        // gh hangs for as long as this test runs.
+        let asked = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let (_hold, hang) = std::sync::mpsc::channel::<()>();
+        let hang = Mutex::new(hang);
+        let log = asked.clone();
+        let weak = Arc::downgrade(&hub);
+        std::thread::spawn(move || {
+            watch_prs(weak, move |dir| {
+                log.lock().unwrap().push(dir.to_path_buf());
+                let _ = hang.lock().unwrap().recv();
+                None
+            })
+        });
+        let weak = Arc::downgrade(&hub);
+        let home = Some(main.clone());
+        std::thread::spawn(move || watch_worktrees(weak, home));
+        wait_for("gh was asked", || !asked.lock().unwrap().is_empty());
+
+        let new = add_linked(&main, "late");
+        let start = std::time::Instant::now();
+        let has_tile = |hub: &Hub| {
+            let list = hub.list();
+            list.iter().any(|s| s.dormant && s.name == "shop-late")
+        };
+        wait_for("the new worktree's tile", || has_tile(&hub));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // gh was asked about the worktree with the shell, and nothing else.
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(!asked.iter().any(|d| git::same_dir(d, &new)));
     }
 
     #[test]

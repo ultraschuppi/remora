@@ -119,3 +119,7 @@ Calls made by agents while building remora, newest last. One short entry each: w
     going from one terminal to its neighbour never needs the overview.
 38. **While the line is open, every key is text.** Find and new worktree use one line
     drawn by the renderer; nothing typed there reaches a terminal or a shortcut.
+39. **Pull requests are looked up only where a terminal lives.** A repository can have
+    hundreds of worktrees, and every `gh` call spends the user's GitHub quota. A tile
+    without a terminal shows no badge. The lookups run apart from the worktree watcher,
+    so slow `gh` calls never hold up new tiles.

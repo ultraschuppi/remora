@@ -83,8 +83,10 @@ Getting around, in the overview or from inside a terminal:
 
 The pull request belongs to the worktree and stands once, in its heading:
 `#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`, `#7 merged`.
-remora asks the `gh` command for it, about every 90 seconds per worktree, and at once
-after a branch switch. Without `gh`, without a sign-in or without network the heading
+remora asks the `gh` command for it only for worktrees with a live terminal: about every
+90 seconds per worktree, and at once when a terminal opens there or the branch switches.
+A worktree without a terminal shows no badge and costs no `gh` call. The lookups run on
+their own thread, so a new worktree gets its tile within seconds even while `gh` is slow. Without `gh`, without a sign-in or without network the heading
 simply says nothing. A failing check is orange, not red: red stays reserved for "an
 agent waits for you".
 
