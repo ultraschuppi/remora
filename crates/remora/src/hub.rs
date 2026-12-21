@@ -764,6 +764,10 @@ impl Hub {
                 drop(own);
                 self.save_own();
             }
+            // A worktree with a parent counts as own again at the next start (load_own).
+            if self.parents.lock().unwrap().remove(&key).is_some() {
+                self.save_parents();
+            }
         }
         // The user closed it: forget it at once, not only after it has been gone a while.
         if let Some(file) = self.save_file.lock().unwrap().as_ref() {
@@ -1681,6 +1685,35 @@ mod tests {
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(hub.list().len(), 42);
         assert!(hub.others().is_empty());
+    }
+
+    #[test]
+    fn a_closed_tile_with_a_parent_stays_gone_after_a_restart() {
+        let (main, _) = git::tests::repo("hub-closed-child");
+        let child = add_linked(&main, "child");
+        let dir = main.parent().unwrap();
+        let (parents_file, own_file) = (dir.join("worktrees.json"), dir.join("own-worktrees.json"));
+        let _ = std::fs::remove_file(&parents_file);
+        let _ = std::fs::remove_file(&own_file);
+        let start = || {
+            let hub = Hub::new(Clock::real(), || {});
+            hub.load_parents(parents_file.clone());
+            hub.load_own(own_file.clone());
+            hub.sync_worktrees_from(Some(&main));
+            hub
+        };
+        let has_child = |hub: &Hub| hub.list().iter().any(|s| s.name == "shop-child");
+
+        // Made off the main worktree: it has a parent, so it counts as remora's own.
+        let hub = start();
+        hub.set_parent(&child, &main);
+        let hub = start();
+        assert!(has_child(&hub));
+
+        let tile = hub.list().into_iter().find(|s| s.name == "shop-child");
+        hub.close(&tile.unwrap());
+        let hub = start();
+        assert!(!has_child(&hub), "the parent must not bring it back");
     }
 
     #[test]
