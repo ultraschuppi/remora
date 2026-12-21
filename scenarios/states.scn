@@ -17,6 +17,12 @@ session permission 60x12
 @+0 \e[33m●\e[0m Run rm -r build/old\n\n  \e[1;33mAllow this command?\e[0m\n
 ^+100 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
 
+session cut-off 60x12
+@0 \e]0;agent: turn cut off when remora stopped\x07
+@0 \e[1m> migrate the orders table\e[0m\n\n\e[2m(conversation resumed)\e[0m\n\n\e[1m> \e[0m
+!+0 interrupted
+^+0 {"hook_event_name":"SessionStart","cwd":"/home/me/src/shop"}
+
 session works 60x12
 @0 \e]0;agent: works\x07
 ^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}

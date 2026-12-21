@@ -129,3 +129,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
     47391, and holds a lock on `lock` in the folder for as long as it runs (the system
     lets go after a crash too). Scenario runs take no lock and do not register, so a demo
     never takes `remora ctl` away from the real app.
+41. **A cut-off turn comes back as "interrupted", and looking does not clear it.** The
+    saved list notes whether a turn was open (`turn_open`). A restored agent with an open
+    turn counts as needing the user until the agent reports a new turn. Looking at it is
+    not enough: the work was not done, and a resumed conversation does not go on by
+    itself. The mark is saved again, so a second restart before the user goes on keeps
+    it. Keeping terminals alive across restarts (a separate process) is the real fix;
+    see the follow-up ticket.

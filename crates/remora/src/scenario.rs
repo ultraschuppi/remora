@@ -15,6 +15,7 @@
 //! $+500                     the program ends
 //! %+500 {"number":12,"state":"open","checks":"passing","review":"approved"}
 //!                           the pull request of its branch, as a lookup would find it
+//! !+0 interrupted           the session was restored with its last turn cut off
 //! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
 //!                           request as above)
 //! ```
@@ -35,6 +36,8 @@ pub enum Event {
     /// The JSON an agent hook passes on.
     Hook(String),
     Pr(Option<Pr>),
+    /// Restored by remora with its last turn cut off.
+    Interrupted,
     End,
 }
 
@@ -93,6 +96,7 @@ fn apply(session: &Session, event: &Event) {
         Event::Output(bytes) => session.feed(bytes),
         Event::Hook(json) => session.hook(json),
         Event::Pr(pr) => session.set_pr(pr.clone()),
+        Event::Interrupted => session.mark_interrupted(),
         Event::End => session.end(),
     }
 }
@@ -156,7 +160,7 @@ impl Scenario {
                 continue;
             }
             let kind = line.chars().next().unwrap_or(' ');
-            if !"@^$%".contains(kind) {
+            if !"@^$%!".contains(kind) {
                 return Err(err(
                     "expected `session NAME`, `@TIME TEXT`, `^TIME JSON` or `$TIME`".into(),
                 ));
@@ -170,6 +174,8 @@ impl Scenario {
                 '@' => Event::Output(unescape(text).map_err(err)?),
                 '^' => Event::Hook(text.trim().to_string()),
                 '%' => Event::Pr(Some(pr_from(text).map_err(err)?)),
+                '!' if text.trim() == "interrupted" => Event::Interrupted,
+                '!' => return Err(err("expected `!TIME interrupted`".into())),
                 _ => Event::End,
             };
             let last = script.events.last().map(|e| e.0).unwrap_or(0);

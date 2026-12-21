@@ -359,7 +359,17 @@ impl Hub {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let settings = dir.join("claude-settings.json");
         let text = hooks::fragment(&exe.to_string_lossy()).to_string();
-        std::fs::write(&settings, text).map_err(|e| format!("{}: {e}", settings.display()))?;
+        {
+            // Every hub of this process shares the file. Two writing at once can fail on
+            // Windows, and one being read must not be rewritten under it: write it once,
+            // one at a time.
+            static WRITING: Mutex<()> = Mutex::new(());
+            let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            if std::fs::read_to_string(&settings).ok().as_deref() != Some(text.as_str()) {
+                std::fs::write(&settings, &text)
+                    .map_err(|e| format!("{}: {e}", settings.display()))?;
+            }
+        }
         command.push("--settings".into());
         command.push(settings.to_string_lossy().to_string());
         if let Some(id) = resume {
@@ -464,7 +474,10 @@ impl Hub {
             .iter()
             .filter(|s| s.id != id)
             .filter_map(|s| s.saved())
-            .map(|s| json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume }))
+            .map(|s| {
+                json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume,
+                        "turn_open": s.turn_open })
+            })
             .collect();
         json!({ "sessions": list }).to_string()
     }
@@ -494,7 +507,10 @@ impl Hub {
                 .flatten();
             // Without Claude Code on this machine the folder at least gets its shell back.
             let resume = item["resume"].as_str();
-            if resumed.is_some() {
+            if let Some(agent) = resumed {
+                if item["turn_open"].as_bool() == Some(true) {
+                    agent.mark_interrupted();
+                }
                 started += 1;
             } else if let Ok(shell) = self.spawn(&[], Some(&dir)) {
                 if agent {
@@ -1000,6 +1016,73 @@ mod tests {
         for s in hub.list().iter().chain(next.list().iter()) {
             s.kill();
         }
+    }
+
+    /// A stand-in for Claude Code that takes any arguments and runs until killed.
+    fn lasting_agent() -> Vec<String> {
+        let words: &[&str] = if cfg!(windows) {
+            &["cmd", "/k", "rem"]
+        } else {
+            &["sh", "-c", "sleep 600", "agent"]
+        };
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn a_turn_cut_off_by_remora_stopping_comes_back_interrupted() {
+        use crate::session::INTERRUPTED;
+        let root = std::env::temp_dir().join("remora-test").join("interrupted");
+        let _ = std::fs::remove_dir_all(&root);
+        let (busy, done) = (root.join("busy"), root.join("done"));
+        for dir in [&busy, &done] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = root.join("sessions.json");
+
+        // One agent is in the middle of a turn, the other finished its turn.
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        hub.set_agent_program(Some(lasting_agent()));
+        let working = hub.spawn_agent_resuming(Some(&busy), None).unwrap();
+        working.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"turn-1"}"#);
+        let idle = hub.spawn_agent_resuming(Some(&done), None).unwrap();
+        idle.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"turn-2"}"#);
+        idle.hook(r#"{"hook_event_name":"Stop"}"#);
+        hub.persist(file.clone());
+        wait_for("the running turn was written down", || {
+            std::fs::read_to_string(&file).is_ok_and(|t| t.contains("turn-1"))
+        });
+
+        // remora is killed: no freeze, no goodbye. Its terminals go with it.
+        let text = std::fs::read_to_string(&file).unwrap();
+        for s in hub.list() {
+            s.kill();
+        }
+        drop(hub);
+
+        let next = Hub::with_hooks(Clock::real(), || {});
+        next.set_agent_program(Some(lasting_agent()));
+        assert_eq!(next.restore(&text), 2);
+        let (cut, calm) = (next.list()[0].clone(), next.list()[1].clone());
+        assert_eq!(cut.state(), State::NeedsYou);
+        assert_eq!(cut.note().as_deref(), Some(INTERRUPTED));
+        assert_eq!(calm.state(), State::Idle);
+        // Looking at it does not finish the turn.
+        cut.set_watched(1, true);
+        assert_eq!(cut.state(), State::NeedsYou);
+        // Stopped again before anyone went on: still interrupted next time.
+        assert!(cut.saved().unwrap().turn_open);
+        assert!(!calm.saved().unwrap().turn_open);
+        // Claude Code starting up again says nothing about the turn.
+        cut.hook(r#"{"hook_event_name":"SessionStart","session_id":"turn-1"}"#);
+        assert_eq!(cut.state(), State::NeedsYou);
+        // The user goes on: a new turn, the mark is gone.
+        cut.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"turn-1"}"#);
+        assert_eq!(cut.state(), State::Working);
+        assert_eq!(cut.note(), None);
+        for s in next.list() {
+            s.kill();
+        }
+        next.cleanup();
     }
 
     #[test]
