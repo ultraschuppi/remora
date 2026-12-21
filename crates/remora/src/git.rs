@@ -92,6 +92,9 @@ pub struct Pr {
     /// Merged, and a comment starts with `PrRules::done_comment`. None: not asked for, or
     /// not merged.
     pub tested: Option<bool>,
+    /// Merged, and how far its deploy stages got (`PrRules::deploys`). None: not asked
+    /// for, or not merged.
+    pub deployed: Option<crate::deploy::Deployed>,
 }
 
 /// What a repository says about its pull requests, in `.remora/pr.json` of the worktree:
@@ -102,6 +105,8 @@ pub struct PrRules {
     pub thread_line: Option<String>,
     pub ready_label: Option<String>,
     pub done_comment: Option<String>,
+    /// The deploy stages, first to last.
+    pub deploys: Vec<crate::deploy::Stage>,
 }
 
 impl PrRules {
@@ -116,6 +121,7 @@ impl PrRules {
             thread_line: text("thread_line"),
             ready_label: text("ready_label"),
             done_comment: text("done_comment"),
+            deploys: crate::deploy::parse(&v["deploys"]),
         }
     }
 
@@ -142,6 +148,9 @@ impl PrRules {
         // Every comment on every lookup: so only when a repository asks for it.
         if self.done_comment.is_some() {
             fields.push_str(",comments");
+        }
+        if !self.deploys.is_empty() {
+            fields.push_str(",url,mergeCommit");
         }
         fields
     }
@@ -171,6 +180,7 @@ impl Pr {
             ready: v["ready"].as_bool().unwrap_or(false),
             auto_merge: v["auto_merge"].as_bool().unwrap_or(false),
             tested: v["tested"].as_bool(),
+            deployed: crate::deploy::Deployed::from_short(&v["deployed"]),
         })
     }
 
@@ -250,6 +260,8 @@ impl Pr {
                         .flatten()
                         .any(|c| c["body"].as_str().is_some_and(|b| b.starts_with(start)))
                 }),
+            // Filled in by `fetch_pr`, which asks GitHub Actions.
+            deployed: None,
         })
     }
 
@@ -290,6 +302,15 @@ impl Pr {
                 tone = Tone::Bad;
             }
         }
+        if let Some(d) = self.deployed.as_ref().filter(|_| self.state == "merged") {
+            if let Some(words) = d.words() {
+                text.push_str(&format!(" \u{b7} {words}"));
+            }
+            // All the way: the work is out.
+            if d.last {
+                tone = Tone::Good;
+            }
+        }
         match self.tested {
             Some(true) => {
                 text.push_str(" \u{b7} tested");
@@ -319,8 +340,14 @@ impl Pr {
     pub fn short_badge(&self) -> Badge {
         let full = self.badge();
         let open = matches!(self.state.as_str(), "open" | "draft");
+        let deployed = self
+            .deployed
+            .as_ref()
+            .filter(|_| self.state == "merged")
+            .and_then(|d| d.short());
         let word = match () {
             _ if self.tested == Some(false) => Some("not tested"),
+            _ if deployed.is_some() => deployed.as_deref(),
             _ if self.tested == Some(true) => Some("tested"),
             _ if !open => Some(self.state.as_str()),
             _ if self.conflict => Some("conflict"),
@@ -365,10 +392,62 @@ pub fn fetch_pr(dir: &Path) -> Option<Option<Pr>> {
     let out = gh.output().ok()?;
     if out.status.success() {
         let value: Value = serde_json::from_slice(&out.stdout).ok()?;
-        return Some(Pr::from_gh_by(&value, &rules));
+        let mut pr = Pr::from_gh_by(&value, &rules);
+        if let Some(pr) = pr.as_mut().filter(|pr| pr.state == "merged") {
+            pr.deployed = deployed_of(dir, &value, &rules);
+        }
+        return Some(pr);
     }
     let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
     said.contains("no pull requests found").then_some(None)
+}
+
+/// How far a merged pull request got on the repository's deploy stages, from
+/// `gh pr view` fields `url` and `mergeCommit`.
+fn deployed_of(dir: &Path, v: &Value, rules: &PrRules) -> Option<crate::deploy::Deployed> {
+    use crate::deploy::{Api, Cache};
+    use std::sync::{Mutex, OnceLock};
+    if rules.deploys.is_empty() {
+        return None;
+    }
+    // https://HOST/OWNER/NAME/pull/N
+    let url = v["url"].as_str()?.strip_prefix("https://")?;
+    let mut parts = url.split('/');
+    let host = parts.next()?.to_string();
+    let repo = format!("{}/{}", parts.next()?, parts.next()?);
+    let merge = v["mergeCommit"]["oid"].as_str()?;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let mut api = |path: &str| {
+        let mut gh = std::process::Command::new("gh");
+        gh.args(["api", "--hostname", &host, path])
+            .current_dir(dir)
+            .env("GH_PROMPT_DISABLED", "1")
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            gh.creation_flags(0x0800_0000);
+        }
+        match gh.output() {
+            Ok(out) if out.status.success() => serde_json::from_slice(&out.stdout)
+                .map(Api::Json)
+                .unwrap_or(Api::Failed),
+            Ok(out) if String::from_utf8_lossy(&out.stderr).contains("HTTP 404") => Api::NotFound,
+            _ => Api::Failed,
+        }
+    };
+    Some(crate::deploy::deployed(
+        &rules.deploys,
+        &repo,
+        merge,
+        &mut cache,
+        now,
+        &mut api,
+    ))
 }
 
 /// Makes a worktree at `dir` with a new branch, off what `base` has checked out. The one
@@ -441,6 +520,67 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&linked).unwrap();
         assert_eq!(worktrees(&main), vec![main]);
         assert!(worktrees(Path::new("/no/such/folder")).is_empty());
+    }
+
+    #[test]
+    fn a_merged_pull_request_says_how_far_its_deploy_got() {
+        let rules = PrRules::parse(&json!({"deploys": [
+            {"stage": "test", "workflow": "deploy-test.yaml"},
+            {"stage": "live", "workflow": "release-live.yaml"}]}));
+        assert_eq!(rules.deploys.len(), 2);
+        assert!(rules.fields().ends_with(",url,mergeCommit"));
+        assert!(!PrRules::default().fields().contains("mergeCommit"));
+        let pr = |deployed: Value, tested: Value| {
+            Pr::from_short(&json!({"number": 39, "state": "merged",
+                                   "deployed": deployed, "tested": tested}))
+            .unwrap()
+        };
+        let none = pr(json!({"none": true}), Value::Null);
+        assert_eq!(
+            none.badge(),
+            Badge {
+                text: "#39 merged \u{b7} not deployed".into(),
+                tone: Tone::Dim
+            }
+        );
+        assert_eq!(none.short_badge().text, "#39 not deployed");
+        let test = pr(json!({"on": "test", "unknown": "live"}), Value::Null);
+        assert_eq!(test.badge().text, "#39 merged \u{b7} on test \u{b7} live ?");
+        assert_eq!(test.short_badge().text, "#39 on test");
+        let live = pr(json!({"on": "live", "last": true}), Value::Null);
+        assert_eq!(
+            live.badge(),
+            Badge {
+                text: "#39 merged \u{b7} on live".into(),
+                tone: Tone::Good
+            }
+        );
+        assert_eq!(
+            live.short_badge(),
+            Badge {
+                text: "#39 on live".into(),
+                tone: Tone::Good
+            }
+        );
+        // "Not tested" asks for a person and comes first where room is short.
+        let untried = pr(json!({"on": "live", "last": true}), json!(false));
+        assert_eq!(
+            untried.badge().text,
+            "#39 merged \u{b7} on live \u{b7} not tested"
+        );
+        assert_eq!(
+            untried.short_badge(),
+            Badge {
+                text: "#39 not tested".into(),
+                tone: Tone::Wait
+            }
+        );
+        // Not asked for, or not known yet: the badge is as before.
+        assert_eq!(pr(Value::Null, Value::Null).badge().text, "#39 merged");
+        assert_eq!(pr(json!({}), Value::Null).badge().text, "#39 merged");
+        // An open pull request has no deploy words, whatever it carries.
+        let open = Pr::from_short(&json!({"number": 40, "deployed": {"none": true}})).unwrap();
+        assert_eq!(open.badge().text, "#40");
     }
 
     #[test]

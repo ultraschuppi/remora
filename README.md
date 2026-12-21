@@ -105,6 +105,21 @@ the badge says what GitHub says and nothing more:
   auto-merge is off; `auto-merge` once it is on.
 - `done_comment`: a comment that starts with it says the merged change was tried after
   the merge. A merged pull request then says `tested`, or `not tested` (yellow).
+- `deploys`: the deploy stages, first to last, each with the GitHub Actions workflow that
+  deploys to it:
+
+      "deploys": [{"stage": "test", "workflow": "deploy-test.yaml"},
+                  {"stage": "staging", "workflow": "release-staging.yaml"},
+                  {"stage": "live", "workflow": "release-live.yaml"}]
+
+  A merged pull request then says how far it got: `merged · not deployed` until the
+  first stage has it, then `merged · on test`, `on staging`, and `on live` (green) once
+  the last stage has it. A successful run of a stage's workflow means that the run's own
+  commit is on that stage, so the workflow must deploy the commit it runs on (not a ref
+  given to it). The furthest stage that has the merge wins. A stage whose read failed says
+  `live ?`, never the last answer. remora reads each workflow's newest green run every
+  three minutes at most, asks GitHub once per merge and run whether the run holds the
+  merge, and stops asking once the last stage has it.
 
 remora only reads these, with `gh`, and writes nothing.
 
