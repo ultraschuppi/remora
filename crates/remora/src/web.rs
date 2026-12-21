@@ -588,9 +588,23 @@ impl ApplicationHandler<()> for App {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
                 };
+                let lines = lines.round() as i32;
+                let cell = self.ui.cell_at(self.mouse.0, self.mouse.1);
                 if let Some(id) = self.selected {
                     self.ui.selection = None;
-                    self.scroll(id, lines.round() as i32, false);
+                    let to_program = self
+                        .board
+                        .borrow()
+                        .mirrors
+                        .iter()
+                        .find(|m| m.id == id)
+                        .and_then(|m| {
+                            keys::wheel(m.parser.screen(), lines, cell.unwrap_or((0, 0)))
+                        });
+                    match to_program {
+                        Some(bytes) => self.input(id, &bytes),
+                        None => self.scroll(id, lines, false),
+                    }
                 }
                 self.redraw();
             }

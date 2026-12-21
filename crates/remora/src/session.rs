@@ -479,6 +479,15 @@ impl Session {
             .set_scrollback((now + delta).max(0) as usize);
     }
 
+    /// A wheel turn of `lines` over `cell`: goes to the program when it wants the wheel
+    /// (see `keys::wheel`), else scrolls the view.
+    pub fn wheel(&self, lines: i32, cell: (u16, u16)) {
+        match self.with_screen(|s| crate::keys::wheel(s, lines, cell)) {
+            Some(bytes) => self.write(&bytes),
+            None => self.scroll(lines),
+        }
+    }
+
     pub fn exited(&self) -> bool {
         self.shared.lock().unwrap().exited
     }

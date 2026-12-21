@@ -5,6 +5,47 @@ use winit::event::KeyEvent;
 use crate::board::Cmd;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+/// Bytes for a wheel turn of `lines` (positive: back in time) over `cell` (row, column),
+/// or `None` when the view should scroll its own scrollback. A program that asks for the
+/// mouse (Claude Code's fullscreen view, vim, less) gets wheel events; a program on the
+/// alternate screen without the mouse gets arrow keys, as xterm does. That screen has no
+/// scrollback to scroll.
+pub fn wheel(screen: &vt100::Screen, lines: i32, cell: (u16, u16)) -> Option<Vec<u8>> {
+    use vt100::{MouseProtocolEncoding, MouseProtocolMode};
+    if lines == 0 {
+        return None;
+    }
+    let up = lines > 0;
+    if screen.mouse_protocol_mode() != MouseProtocolMode::None {
+        // One event for each notch: the caller counts three lines a notch.
+        let notches = (lines.unsigned_abs() as usize).div_ceil(3);
+        let button = if up { 64u32 } else { 65 };
+        let (row, col) = (cell.0 as u32 + 1, cell.1 as u32 + 1);
+        let event = match screen.mouse_protocol_encoding() {
+            MouseProtocolEncoding::Sgr => format!("\x1b[<{button};{col};{row}M").into_bytes(),
+            MouseProtocolEncoding::Utf8 => {
+                let c = |v: u32| char::from_u32(32 + v).unwrap_or(' ');
+                format!("\x1b[M{}{}{}", c(button), c(col), c(row)).into_bytes()
+            }
+            MouseProtocolEncoding::Default => {
+                let b = |v: u32| (32 + v).min(255) as u8;
+                vec![0x1b, b'[', b'M', b(button), b(col), b(row)]
+            }
+        };
+        return Some(event.repeat(notches));
+    }
+    if screen.alternate_screen() {
+        let c = if up { 'A' } else { 'B' };
+        let arrow = if screen.application_cursor() {
+            format!("\x1bO{c}")
+        } else {
+            format!("\x1b[{c}")
+        };
+        return Some(arrow.repeat(lines.unsigned_abs() as usize).into_bytes());
+    }
+    None
+}
+
 /// Bytes for one key press, or `None` when the key sends nothing (a bare modifier, say).
 pub fn encode(ev: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<Vec<u8>> {
     let ctrl = mods.control_key();
@@ -180,4 +221,46 @@ fn digit(key: winit::keyboard::PhysicalKey) -> Option<usize> {
         KeyCode::Digit9,
     ];
     keys.iter().position(|k| *k == code).map(|i| i + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel;
+
+    fn screen(setup: &[u8]) -> vt100::Parser {
+        let n = |v| std::num::NonZeroU16::new(v).unwrap();
+        let mut p = vt100::Parser::new(n(10), n(20), 100);
+        p.process(setup);
+        p
+    }
+
+    #[test]
+    fn wheel_scrolls_the_scrollback_of_a_plain_screen() {
+        let p = screen(b"");
+        assert_eq!(wheel(p.screen(), 3, (0, 0)), None);
+    }
+
+    #[test]
+    fn wheel_goes_to_a_program_that_asks_for_the_mouse() {
+        // SGR reporting, as Claude Code's fullscreen view asks for it.
+        let p = screen(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        let up = wheel(p.screen(), 6, (2, 4)).unwrap();
+        assert_eq!(up, b"\x1b[<64;5;3M\x1b[<64;5;3M");
+        let down = wheel(p.screen(), -1, (0, 0)).unwrap();
+        assert_eq!(down, b"\x1b[<65;1;1M");
+    }
+
+    #[test]
+    fn wheel_uses_the_old_mouse_encoding_without_sgr() {
+        let p = screen(b"\x1b[?1000h");
+        assert_eq!(wheel(p.screen(), 3, (0, 0)).unwrap(), b"\x1b[M`!!");
+    }
+
+    #[test]
+    fn wheel_sends_arrows_on_an_alternate_screen_without_the_mouse() {
+        let p = screen(b"\x1b[?1049h");
+        assert_eq!(wheel(p.screen(), 2, (0, 0)).unwrap(), b"\x1b[A\x1b[A");
+        let p = screen(b"\x1b[?1049h\x1b[?1h");
+        assert_eq!(wheel(p.screen(), -1, (0, 0)).unwrap(), b"\x1bOB");
+    }
 }
