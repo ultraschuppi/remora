@@ -896,6 +896,19 @@ worktree spare spike/search
     }
 
     #[test]
+    fn pasted_text_goes_into_the_open_line_as_one_line() {
+        let mut ctl = work();
+        run(&mut ctl, "find");
+        for cmd in Cmd::typing(" https://x.slack.com/archives/C1/p2\nmore\n") {
+            ctl.apply(cmd, W, H);
+        }
+        assert_eq!(
+            ctl.ui.input.as_ref().unwrap().text,
+            "https://x.slack.com/archives/C1/p2 more"
+        );
+    }
+
+    #[test]
     fn a_few_letters_find_a_terminal_by_worktree_branch_or_title() {
         let mut ctl = work();
         run(&mut ctl, "find type:bill");

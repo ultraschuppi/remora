@@ -86,6 +86,18 @@ impl App {
     fn shortcut(&mut self, event: &winit::event::KeyEvent) -> bool {
         // An open line takes every key.
         if self.ctl.ui.input.is_some() {
+            // Paste into the open line: Ctrl+V, Ctrl+Shift+V or (macOS) Cmd+V.
+            let paste = matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case("v"))
+                && (self.mods.control_key()
+                    || (self.mods.super_key() && cfg!(target_os = "macos")));
+            if paste {
+                if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                    for cmd in Cmd::typing(&text) {
+                        self.apply(cmd);
+                    }
+                }
+                return true;
+            }
             self.apply(keys::line_cmd(&event.logical_key));
             return true;
         }

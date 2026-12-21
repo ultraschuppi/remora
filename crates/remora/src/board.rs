@@ -198,6 +198,13 @@ pub enum Cmd {
 }
 
 impl Cmd {
+    /// Pasted text as the keys that type it into a line: one line, control characters
+    /// (newlines, tabs) become spaces.
+    pub fn typing(text: &str) -> Vec<Cmd> {
+        let clean = |c: char| if c.is_control() { ' ' } else { c };
+        text.trim().chars().map(|c| Cmd::Char(clean(c))).collect()
+    }
+
     /// One word of a command script as the commands it stands for: `type:fix+auth` is
     /// one character each, with `+` for a space.
     pub fn parse_steps(word: &str) -> Result<Vec<Cmd>, String> {
