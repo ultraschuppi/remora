@@ -169,6 +169,7 @@ pub fn overview_cmd(key: &Key) -> Cmd {
             "y" => Cmd::Yes,
             "p" => Cmd::Parent,
             "t" => Cmd::Thread,
+            "?" => Cmd::Keys,
             d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
                 Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
             }

@@ -336,6 +336,8 @@ pub enum Cmd {
     Launch,
     /// Open the review thread that the selected tile's pull request links to.
     Thread,
+    /// Show every key there is, on the board and in a terminal, until the next key.
+    Keys,
     /// A character typed into the open line, the last one taken back, the line left.
     Char(char),
     Erase,
@@ -378,6 +380,7 @@ impl Cmd {
             "new-work" => Cmd::NewWork,
             "launch" => Cmd::Launch,
             "thread" => Cmd::Thread,
+            "keys" => Cmd::Keys,
             "erase" => Cmd::Erase,
             "cancel" => Cmd::Cancel,
             _ => {
