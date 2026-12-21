@@ -324,6 +324,7 @@ impl ApplicationHandler<()> for App {
 /// sessions are scripted and the window starts in the overview.
 pub fn run(
     command: &[String],
+    with_web: bool,
     port: Option<u16>,
     scenario: Option<Scenario>,
     restore: bool,
@@ -335,24 +336,29 @@ pub fn run(
     let hub = Hub::with_hooks(Clock::real(), move || {
         let _ = proxy.send_event(());
     });
-    let web = match port {
-        Some(port) => match server::start(hub.clone(), port) {
+    let web = match with_web {
+        // A port asked for that is taken stops remora; the default falls back to any.
+        true => match server::start_on(hub.clone(), port) {
             Ok(web) => {
                 println!(
                     "web view on 127.0.0.1:{}   (Ctrl+Shift+O opens the selected terminal)",
                     web.port
                 );
-                if let Err(e) = web.register() {
-                    eprintln!("remora: remora ctl will not find this window: {e}");
+                // A scenario's terminals are made up: `remora ctl` stays with the real one.
+                if scenario.is_none() {
+                    if let Err(e) = web.register() {
+                        eprintln!("remora: remora ctl will not find this window: {e}");
+                    }
                 }
                 Some(web)
             }
+            Err(e) if port.is_some() => return Err(e),
             Err(e) => {
                 eprintln!("remora: no web view: {e}");
                 None
             }
         },
-        None => None,
+        false => None,
     };
     let mode = if scenario.is_some() {
         Mode::Overview

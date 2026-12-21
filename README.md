@@ -153,9 +153,17 @@ The web view needs one more build step:
     remora ctl close 3
     remora ctl link                    # the browser link
 
-`remora ctl` talks to the remora that was started last, through the local listener. The
+`remora ctl` talks to the remora of its state folder, through the local listener. The
 key for it is in a file only you can read (`instance.json` in remora's state folder).
 `remora serve` runs terminals without a window, for the browser view and `ctl` alone.
+
+The state folder is `remora-terminals` in the system's place for app state
+(`%LOCALAPPDATA%`, `~/Library/Application Support`, `$XDG_STATE_HOME` or
+`~/.local/state`); `REMORA_STATE_DIR` picks another. One remora runs per state folder: a
+second one stops with a message and writes nothing. To run two side by side, give the
+second its own `REMORA_STATE_DIR`. The listener uses port 47391, or any free port when
+that is taken; a `--port` that is taken is an error. A scenario run keeps nothing and
+leaves the state folder and `remora ctl` to the real remora.
 
 ## Looking at it without a window
 

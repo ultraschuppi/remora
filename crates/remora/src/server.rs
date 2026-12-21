@@ -65,11 +65,24 @@ impl Web {
     }
 }
 
-/// Starts the listener for all sessions of the hub.
+/// The port remora listens on unless told otherwise. Chosen to be used by no other tool,
+/// an earlier one with the same name included (it used 4791).
+pub const DEFAULT_PORT: u16 = 47391;
+
+/// Starts the listener on the port asked for, or on `DEFAULT_PORT` when none was asked
+/// for. A port asked for that is taken is an error; when the default is taken, any free
+/// port will do: `remora ctl` finds it in the state folder, and the link names it.
+pub fn start_on(hub: Arc<Hub>, port: Option<u16>) -> Result<Arc<Web>, String> {
+    match port {
+        Some(port) => start(hub, port),
+        None => start(hub.clone(), DEFAULT_PORT).or_else(|_| start(hub, 0)),
+    }
+}
+
+/// Starts the listener for all sessions of the hub, on exactly this port (0: any).
 pub fn start(hub: Arc<Hub>, port: u16) -> Result<Arc<Web>, String> {
     let listener = TcpListener::bind(("127.0.0.1", port))
-        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-        .map_err(|e| format!("cannot listen on 127.0.0.1: {e}"))?;
+        .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let key = new_key()?;
     let web = Arc::new(Web {
@@ -494,6 +507,10 @@ fn ctl(hub: &Hub, web: &Web, body: &Value) -> Result<Value, String> {
     }
 }
 
+/// The name of remora's own state folder. Not plain "remora": an earlier tool with the
+/// same name keeps its state there, and the two must never share files.
+const STATE_NAME: &str = "remora-terminals";
+
 /// The folder for what remora keeps between runs.
 pub fn state_dir() -> Result<PathBuf, String> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
@@ -502,18 +519,59 @@ pub fn state_dir() -> Result<PathBuf, String> {
     } else if cfg!(windows) {
         var("LOCALAPPDATA")
             .ok_or("LOCALAPPDATA is not set")?
-            .join("remora")
+            .join(STATE_NAME)
     } else if cfg!(target_os = "macos") {
         var("HOME")
             .ok_or("HOME is not set")?
-            .join("Library/Application Support/remora")
+            .join("Library/Application Support")
+            .join(STATE_NAME)
     } else {
         var("XDG_STATE_HOME")
             .or_else(|| var("HOME").map(|h| h.join(".local/state")))
             .ok_or("HOME is not set")?
-            .join("remora")
+            .join(STATE_NAME)
     };
     Ok(dir)
+}
+
+/// Holds the state folder for this run: as long as it lives, no other remora uses the
+/// folder. The system lets go of it when the process ends, also after a crash.
+pub struct StateLock {
+    _file: std::fs::File,
+}
+
+/// Takes the state folder for this run, or says which remora has it. Writes nothing in a
+/// folder another remora holds.
+pub fn lock_state() -> Result<StateLock, String> {
+    lock_state_in(&state_dir()?)
+}
+
+pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(StateLock { _file: file }),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let pid = std::fs::read_to_string(dir.join("instance.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|v| v["pid"].as_u64())
+                .map(|pid| format!(" (process {pid})"))
+                .unwrap_or_default();
+            Err(format!(
+                "another remora{pid} is running with the state folder {}. \
+                 Close it, or give this one its own folder with REMORA_STATE_DIR.",
+                dir.display()
+            ))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// Where remora notes which listener is running, for `remora ctl`.
@@ -598,5 +656,50 @@ pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> 
         Ok(value)
     } else {
         Err(value["error"].as_str().unwrap_or("refused").to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_remora_on_the_same_state_folder_stops_and_changes_nothing() {
+        let root = std::env::temp_dir().join("remora-test").join("state-lock");
+        let _ = std::fs::remove_dir_all(&root);
+        let one = root.join("one");
+        let held = lock_state_in(&one).unwrap();
+        let note = r#"{"port":1234,"key":"k","pid":4242}"#;
+        std::fs::write(one.join("instance.json"), note).unwrap();
+        let before: Vec<_> = std::fs::read_dir(&one).unwrap().flatten().collect();
+
+        let refused = lock_state_in(&one).err().unwrap();
+        assert!(refused.contains("process 4242"), "{refused}");
+        assert!(refused.contains("REMORA_STATE_DIR"), "{refused}");
+        let after: Vec<_> = std::fs::read_dir(&one).unwrap().flatten().collect();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(
+            std::fs::read_to_string(one.join("instance.json")).unwrap(),
+            note
+        );
+
+        // Another folder runs side by side.
+        let two = lock_state_in(&root.join("two")).unwrap();
+        // Once the first is gone, its folder is free again.
+        drop(held);
+        let again = lock_state_in(&one).unwrap();
+        drop((two, again));
+    }
+
+    #[test]
+    fn a_port_asked_for_that_is_taken_is_an_error_and_the_default_falls_back() {
+        let hub = Hub::new(crate::session::Clock::real(), || {});
+        let taken = start(hub.clone(), 0).unwrap();
+        let refused = start_on(hub.clone(), Some(taken.port)).err().unwrap();
+        assert!(refused.contains(&taken.port.to_string()), "{refused}");
+        // Whether or not the default port is free here, the default always listens.
+        let default = start_on(hub.clone(), None).unwrap();
+        let other = start_on(hub, None).unwrap();
+        assert_ne!(default.port, other.port);
     }
 }

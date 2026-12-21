@@ -123,3 +123,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     hundreds of worktrees, and every `gh` call spends the user's GitHub quota. A tile
     without a terminal shows no badge. The lookups run apart from the worktree watcher,
     so slow `gh` calls never hold up new tiles.
+40. **Own state folder and port, one remora per folder.** An earlier tool with the same
+    name used `remora` and port 4791; sharing its files would let each overwrite the
+    other's `instance.json` and `sessions.json`. remora uses `remora-terminals` and port
+    47391, and holds a lock on `lock` in the folder for as long as it runs (the system
+    lets go after a crash too). Scenario runs take no lock and do not register, so a demo
+    never takes `remora ctl` away from the real app.
