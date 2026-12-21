@@ -310,10 +310,11 @@ pub const FRAME_SCREEN: u8 = 2;
 /// either side ends.
 ///
 /// To the browser: a text message with the list of sessions (and the header's `update`
-/// note) whenever it changed, and binary
+/// note, and the worktrees off the board) whenever it changed, and binary
 /// frames per session (its screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
-/// `agent`, `start ID shell|agent` (in a dormant tile), `close ID` and `watch ID` (0 for none).
+/// `agent`, `start ID shell|agent` (in a dormant tile), `bring KEY` (a worktree off the
+/// board), `close ID` and `watch ID` (0 for none).
 /// The worktree of a session, for starting something beside it.
 fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
     hub.get(id?)?.group_dir()
@@ -330,6 +331,10 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
             "update": hub.update().note(),
+            "others": crate::control::others(hub)
+                .iter()
+                .map(|o| json!({ "name": o.name, "branch": o.branch, "key": o.key }))
+                .collect::<Vec<_>>(),
         })
         .to_string();
         if list != last_list {
@@ -396,6 +401,13 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                             .err()
                     }
                     ("start", Some(id)) => hub.wake_dormant(id, kind == "agent").err(),
+                    // `bring KEY`: a worktree off the board onto it (KEY may hold spaces).
+                    ("bring", _) => {
+                        let key = text.split_once(' ').map_or("", |(_, k)| k);
+                        hub.bring_in(key)
+                            .is_none()
+                            .then(|| "that worktree is gone".to_string())
+                    }
                     ("close", Some(id)) => {
                         if let Some(session) = hub.get(id) {
                             hub.close(&session);

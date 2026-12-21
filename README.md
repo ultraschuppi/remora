@@ -84,9 +84,17 @@ stand together by folder.
 - **A worktree that came from another** follows it and is marked with `└`. remora knows
   this for worktrees it made itself, and for a worktree whose folder lies inside another.
   It does not guess from branch names or history.
+- **Only remora's own worktrees are on the board:** the one remora started in and its
+  repository's main worktree, those remora made (`w`), those a terminal of remora's
+  worked in, and those you brought in. The others (other tools, older work, hundreds
+  perhaps) are only counted in the header: `297 other worktrees: / to find`. `/` finds
+  them by folder or branch, marked `not on the board`; `Enter` puts one on the board.
+  remora keeps the list in its state folder, so the board is the same after a restart.
+  `--all-worktrees` puts every worktree of the repository on the board.
 - **A worktree nobody is in** is its heading alone, with a hollow light. `Enter` starts a
-  shell there, `a` Claude Code, `x` hides it until remora is restarted. Worktrees added
-  or removed while remora runs appear and disappear within a few seconds.
+  shell there, `a` Claude Code, `x` takes it off the board (the worktree stays; `/` brings
+  it back). Worktrees added or removed while remora runs appear and disappear within a
+  few seconds.
 - **`n` and `a` start beside the selected terminal**, in its worktree.
 - **`w` makes a new worktree.** A line opens; type a branch name and, after a space, what
   the agent should do first: `feat/search add a search box`. remora runs
@@ -103,7 +111,7 @@ Getting around, in the overview or from inside a terminal:
 - `Ctrl+Shift+Left/Right` step through the terminals of the worktree,
   `Ctrl+Shift+Up/Down` through the worktrees.
 - `/` (inside a terminal `Ctrl+Shift+F`) finds a terminal by a few letters of worktree,
-  branch or title.
+  branch or title, and the worktrees that are not on the board.
 - `Ctrl+Shift+L` goes back to the terminal you were in before.
 - In a terminal's top strip the lights stand together by worktree; brackets mark the one
   you are in.

@@ -18,6 +18,8 @@
 //! !+0 interrupted           the session was restored with its last turn cut off
 //! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
 //!                           request as above)
+//! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
+//!                           its branch); find offers it
 //! update behind 3           what remora knows about a newer remora of itself: `behind N`
 //!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`
 //! ```
@@ -59,6 +61,8 @@ pub struct Scenario {
     pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
     /// Worktrees that came from another: child, parent.
     pub nested: Vec<(String, String)>,
+    /// Worktrees off the board: name, branch.
+    pub others: Vec<(String, Option<String>)>,
     /// Where updating remora itself stands, when the scenario says.
     pub update: Option<crate::hub::Update>,
 }
@@ -111,6 +115,7 @@ impl Scenario {
         let mut worktrees = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
+        let mut others = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let err = |what: String| format!("line {}: {what}", n + 1);
             if line.trim().is_empty() || line.starts_with('#') {
@@ -151,6 +156,12 @@ impl Scenario {
                     }
                     _ => return Err(err("expected `under CHILD PARENT`".into())),
                 }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("other ") {
+                let mut words = rest.split_whitespace();
+                let name = words.next().unwrap_or("").to_string();
+                others.push((name, words.next().map(str::to_string)));
                 continue;
             }
             if let Some(rest) = line.strip_prefix("update ") {
@@ -225,6 +236,7 @@ impl Scenario {
             worktrees,
             nested,
             update,
+            others,
         })
     }
 
@@ -253,6 +265,12 @@ impl Scenario {
             let dir = std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
             hub.add_dormant(&dir, branch.as_deref()).set_pr(pr.clone());
         }
+        hub.set_others(
+            self.others
+                .iter()
+                .map(|(name, branch)| (folder(name), branch.clone()))
+                .collect(),
+        );
         if let Some(update) = &self.update {
             hub.set_update(update.clone());
         }

@@ -19,7 +19,8 @@ use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
 
 use crate::board::{
-    copy_text, items, paste_bytes, window_title, Badge, Cmd, Effect, Group, Item, State, Tile, Tone,
+    copy_text, items, paste_bytes, window_title, Badge, Cmd, Effect, Group, Item, Other, State,
+    Tile, Tone,
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
@@ -100,6 +101,8 @@ struct Board {
     message: Option<String>,
     /// The host's news about remora itself, for the header.
     update: Option<String>,
+    /// The worktrees off the board, for find.
+    others: Vec<Other>,
     /// True once the connection to the host is gone.
     closed: bool,
 }
@@ -116,6 +119,16 @@ impl Board {
             return;
         };
         self.update = value["update"].as_str().map(str::to_string);
+        self.others = value["others"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| Other {
+                name: o["name"].as_str().unwrap_or("").to_string(),
+                branch: o["branch"].as_str().map(str::to_string),
+                key: o["key"].as_str().unwrap_or("").to_string(),
+            })
+            .collect();
         let mut old = std::mem::take(&mut self.mirrors);
         for item in list {
             let Some(id) = item["id"].as_u64().map(|id| id as u32) else {
@@ -196,6 +209,8 @@ struct App {
     selected: Option<u32>,
     /// A session to zoom into as soon as the host lists it: the one named in the link.
     wanted: Option<u32>,
+    /// A worktree just brought onto the board: its tile is selected once it arrives.
+    wanted_key: Option<String>,
     /// True after asking the host for a new session: zoom into it when it shows up.
     follow_new: bool,
     newest: u32,
@@ -273,6 +288,15 @@ impl App {
         }
         // News about remora itself: in the header while it holds, said once when it comes
         // (not while an update runs), as in the window.
+        self.ui.others = self.board.borrow().others.clone();
+        if let Some(key) = self.wanted_key.clone() {
+            let board = self.board.borrow();
+            if let Some(i) = board.mirrors.iter().position(|m| m.group.key == key) {
+                self.ui.cursor = i;
+                self.selected = Some(board.mirrors[i].id);
+                self.wanted_key = None;
+            }
+        }
         let update = self.board.borrow().update.clone();
         if update != self.ui.update {
             if let Some(news) = update.as_ref().filter(|n| !n.starts_with("updating")) {
@@ -366,6 +390,14 @@ impl App {
             }
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
+            }
+            Effect::BringIn(j) => {
+                if let Some(other) = self.ui.others.get(j) {
+                    let key = other.key.clone();
+                    if self.send(&format!("bring {key}")) {
+                        self.wanted_key = Some(key);
+                    }
+                }
             }
         }
         let now = ids.get(self.ui.cursor).copied();
@@ -651,6 +683,7 @@ pub fn start() -> Result<(), JsValue> {
         start: js_sys::Date::now(),
         selected: None,
         wanted: field("s=").parse().ok(),
+        wanted_key: None,
         follow_new: false,
         newest: 0,
         watching: 0,

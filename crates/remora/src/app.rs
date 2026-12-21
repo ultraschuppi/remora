@@ -340,6 +340,7 @@ pub fn run(
     port: Option<u16>,
     scenario: Option<Scenario>,
     restore: bool,
+    all_worktrees: bool,
 ) -> Result<(), String> {
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -348,6 +349,7 @@ pub fn run(
     let hub = Hub::with_hooks(Clock::real(), move || {
         let _ = proxy.send_event(());
     });
+    hub.set_all_worktrees(all_worktrees);
     let web = match with_web {
         // A port asked for that is taken stops remora; the default falls back to any.
         true => match server::start_on(hub.clone(), port) {

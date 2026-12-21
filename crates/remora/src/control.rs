@@ -158,6 +158,7 @@ impl Control {
     /// once in the footer when it comes, so it is not missed.
     pub fn refresh(&mut self) {
         use crate::hub::Update;
+        self.ui.others = others(&self.hub);
         let update = self.hub.update();
         let note = update.note();
         if note != self.ui.update {
@@ -174,6 +175,8 @@ impl Control {
         if cmd == Cmd::Quit && self.ui.confirm_quit.is_none() {
             return self.ask_quit();
         }
+        // What find offers off the board, as it is now, not as last drawn.
+        self.ui.others = others(&self.hub);
         self.follow();
         let list = self.hub.list();
         let tiles = crate::board::items(&list);
@@ -215,6 +218,16 @@ impl Control {
                 }
                 Err(e) => self.ui.message = Some(e),
             },
+            Effect::BringIn(j) => {
+                let key = self.ui.others.get(j).map(|o| o.key.clone());
+                if let Some(tile) = key.and_then(|key| self.hub.bring_in(&key)) {
+                    let list = self.hub.list();
+                    if let Some(i) = list.iter().position(|s| s.id == tile.id) {
+                        self.ui.cursor = i;
+                    }
+                }
+                self.refresh();
+            }
             Effect::Close(i) => {
                 self.hub.close(&list[i]);
                 // A scripted session is gone at once; a program takes a moment and
@@ -224,6 +237,21 @@ impl Control {
         }
         self.sync();
     }
+}
+
+/// The worktrees off the board, as find shows them.
+pub fn others(hub: &Hub) -> Vec<crate::board::Other> {
+    hub.others()
+        .into_iter()
+        .map(|(dir, branch)| crate::board::Other {
+            name: dir
+                .file_name()
+                .map_or_else(|| dir.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned(),
+            branch,
+            key: crate::hub::group_key(&dir),
+        })
+        .collect()
 }
 
 /// "quit? 2 agents are mid-turn: a, b. Quitting cuts their turns off."
@@ -871,6 +899,31 @@ worktree spare spike/search
         assert_eq!(at(&ctl), "billing-agent");
         run(&mut ctl, "find type:spare cancel");
         assert_eq!(at(&ctl), "billing-agent");
+    }
+
+    #[test]
+    fn find_offers_worktrees_off_the_board_and_opening_one_brings_it_in() {
+        let mut ctl = work();
+        let dir = |name: &str| std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
+        ctl.hub.set_others(vec![
+            (dir("spike-cache"), Some("spike/cache".into())),
+            (dir("agent-a1f3"), None),
+        ]);
+        let before = ctl.hub.list().len();
+        // Nothing typed: only the board, never a list of hundreds.
+        let tiles = crate::board::items(&ctl.hub.list());
+        let others = others(&ctl.hub);
+        let on_board = crate::ui::find_all(&tiles, &others, "").len();
+        assert_eq!(on_board, tiles.len());
+        // Found by folder or branch.
+        let found = crate::ui::find_all(&tiles, &others, "cache");
+        assert_eq!(found, [crate::ui::Found::Other(0)]);
+        run(&mut ctl, "find type:cache open");
+        let list = ctl.hub.list();
+        assert_eq!(list.len(), before + 1);
+        assert_eq!(list[ctl.ui.cursor].name, "spike-cache");
+        assert_eq!(ctl.ui.mode, Mode::Overview);
+        assert_eq!(ctl.ui.others.len(), 1);
     }
 
     #[test]
