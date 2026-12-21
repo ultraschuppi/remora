@@ -382,11 +382,68 @@ pub fn processes() -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// The model a Claude Code was started with, from its own arguments: `--model X` or
+/// `--model=X`. Only a plain name (letters, digits, `.`, `_`, `-`, `[`, `]`) counts. On
+/// Windows a process's arguments can come as its whole command line in one piece: then it
+/// is split at spaces (never otherwise, so a prompt that names `--model` is not read).
+pub fn model_in(args: &[String]) -> Option<String> {
+    let split: Vec<String>;
+    let args = match args {
+        [line] if line.contains(' ') => {
+            split = line.split_whitespace().map(str::to_string).collect();
+            &split[..]
+        }
+        _ => args,
+    };
+    let given = args
+        .iter()
+        .enumerate()
+        .find_map(|(i, a)| match a.strip_prefix("--model") {
+            Some("") => args.get(i + 1).cloned(),
+            Some(rest) => rest.strip_prefix('=').map(str::to_string),
+            None => None,
+        })?;
+    let plain = !given.is_empty()
+        && given.len() <= 64
+        && given
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c));
+    plain.then_some(given)
+}
+
+/// The arguments a running process was started with (empty when they cannot be read).
+pub fn args_of(pid: u32) -> Vec<String> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    system
+        .process(pid)
+        .map(|p| {
+            p.cmd()
+                .iter()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The conversation of a Claude Code running as `top` or below it, from the file Claude
 /// Code keeps for each running session, `sessions/PID.json` in its folder. Only that
 /// file of a process below `top` is read, and only when it names the same process: no
 /// guess from folders or times. None when there is no such Claude Code.
 pub fn conversation_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Option<String> {
+    claude_below(top, procs, sessions).map(|(_, id)| id)
+}
+
+/// The same, with the Claude Code process itself: (its pid, its conversation).
+pub fn claude_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Option<(u32, String)> {
     let mut level = vec![top];
     // A few levels down: a shell, a shim, then Claude Code.
     for _ in 0..6 {
@@ -398,7 +455,7 @@ pub fn conversation_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Op
             };
             if file.get("pid").and_then(Value::as_u64) == Some(u64::from(*pid)) {
                 if let Some(id) = file.get("sessionId").and_then(Value::as_str) {
-                    return Some(id.to_string());
+                    return Some((*pid, id.to_string()));
                 }
             }
         }
@@ -461,6 +518,39 @@ mod tests {
             );
         }
         assert_eq!(keep("[1]"), None);
+    }
+
+    #[test]
+    fn the_model_is_read_from_the_agents_own_arguments() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let model = |a: &[&str]| model_in(&args(a));
+        assert_eq!(
+            model(&["claude", "--model", "opus"]).as_deref(),
+            Some("opus")
+        );
+        assert_eq!(
+            model(&["node", "cli.js", "--model=claude-fable-5-2"]).as_deref(),
+            Some("claude-fable-5-2")
+        );
+        assert_eq!(
+            model(&["claude", "--model", "sonnet[1m]"]).as_deref(),
+            Some("sonnet[1m]")
+        );
+        assert_eq!(model(&["claude", "--resume", "x"]), None);
+        assert_eq!(model(&["claude", "--model"]), None);
+        assert_eq!(model(&["claude", "--model", "a b"]), None);
+        assert_eq!(model(&["claude", "--models", "x"]), None);
+        // A whole command line in one piece, as Windows can give it.
+        assert_eq!(
+            model(&["claude.exe --model haiku"]).as_deref(),
+            Some("haiku")
+        );
+        // A prompt that names it is not the model.
+        assert_eq!(model(&["claude", "try --model opus"]), None);
+        // This test's own process runs without one.
+        let mine = args_of(std::process::id());
+        assert!(!mine.is_empty(), "a process's own arguments can be read");
+        assert_eq!(model_in(&mine), None);
     }
 
     #[test]

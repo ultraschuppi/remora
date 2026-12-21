@@ -1184,7 +1184,11 @@ impl Hub {
         let procs = hooks::processes();
         for s in list {
             if let Some(pid) = s.pid() {
-                s.set_found_agent(hooks::conversation_below(pid, &procs, sessions));
+                let found = hooks::claude_below(pid, &procs, sessions);
+                let model = found
+                    .as_ref()
+                    .and_then(|(claude, _)| hooks::model_in(&hooks::args_of(*claude)));
+                s.set_found_agent(found.map(|(_, id)| id), model);
             }
         }
     }
@@ -2163,6 +2167,62 @@ mod tests {
         let saved = shell.saved().unwrap();
         assert!(!saved.agent && saved.resume.is_none(), "{saved:?}");
         shell.kill();
+        hub.cleanup();
+    }
+
+    #[test]
+    fn a_claude_typed_by_hand_with_a_model_comes_back_on_that_model() {
+        let sessions = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-found-model");
+        let _ = std::fs::remove_dir_all(&sessions);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        // A shell, and below it a process that stays and was started with `--model opus`,
+        // as `claude --model opus` typed into that shell would be.
+        let command: Vec<String> = match cfg!(windows) {
+            true => vec!["cmd", "/k", "cmd /k rem --model opus"],
+            false => vec!["sh", "-c", "sh -c 'sleep 60' claude --model opus"],
+        }
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let agent = hub.spawn(&command, Some(&std::env::temp_dir())).unwrap();
+        let top = agent.pid().expect("a terminal has a process");
+        assert_eq!(agent.saved().map(|s| s.model), None, "a command: not saved");
+        // The agent's process: below the shell (or the shell itself, where it gave way).
+        let mut claude = None;
+        wait_for("the agent's process", || {
+            let procs = hooks::processes();
+            let below = procs
+                .iter()
+                .filter(|(_, parent)| *parent == top)
+                .map(|(p, _)| *p);
+            claude = std::iter::once(top)
+                .chain(below)
+                .find(|p| hooks::model_in(&hooks::args_of(*p)).is_some());
+            if claude.is_none() {
+                for (p, parent) in &procs {
+                    if *p == top || *parent == top {
+                        eprintln!("DEBUG {p} <- {parent}: {:?}", hooks::args_of(*p));
+                    }
+                }
+            }
+            claude.is_some()
+        });
+        let claude = claude.unwrap();
+        std::fs::write(
+            sessions.join(format!("{claude}.json")),
+            json!({"pid": claude, "sessionId": "typed"}).to_string(),
+        )
+        .unwrap();
+        // The terminal is a shell as far as remora knows: its kind comes from the file.
+        agent.remember_agent(None);
+        hub.find_agents_in(&sessions);
+        let saved = agent.saved().unwrap();
+        assert_eq!(saved.resume.as_deref(), Some("typed"));
+        assert_eq!(saved.model.as_deref(), Some("opus"), "{saved:?}");
+        agent.kill();
         hub.cleanup();
     }
 

@@ -40,9 +40,10 @@ pub struct Saved {
     /// True while a turn runs that has not finished: if remora stops now, the turn is
     /// cut off, and the agent comes back marked as interrupted.
     pub turn_open: bool,
-    /// The model the agent was started with (`--model`), so it comes back with it. None:
-    /// started without one, on Claude Code's own choice, and it comes back the same way. A
-    /// model switched inside Claude Code (`/model`) is not seen.
+    /// The model the agent was started with (`--model`, given by remora or typed by hand),
+    /// so it comes back with it. None: started without one, on Claude Code's own choice,
+    /// and it comes back the same way. A model switched inside Claude Code (`/model`) is
+    /// not seen.
     pub model: Option<String>,
 }
 
@@ -135,6 +136,8 @@ struct Shared {
     /// The conversation of a Claude Code found running below this terminal's process,
     /// started by hand where no hooks report (`Hub::find_agents`).
     found_agent: Option<String>,
+    /// The `--model` of the Claude Code found running below the terminal.
+    found_model: Option<String>,
     /// A command here pushed or worked on a pull request since its last lookup.
     pr_touched: bool,
     parser: vt100::Parser<Titles>,
@@ -252,6 +255,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         cost: None,
         spun_out: Vec::new(),
         found_agent: None,
+        found_model: None,
         pr_touched: false,
         kind: Kind::Other,
     }))
@@ -684,8 +688,12 @@ impl Session {
     }
 
     /// Says which conversation of Claude Code runs below this terminal, if any.
-    pub fn set_found_agent(&self, id: Option<String>) {
-        self.shared.lock().unwrap().found_agent = id;
+    /// What runs below the terminal: a Claude Code's conversation and the model it was
+    /// started with, when one runs.
+    pub fn set_found_agent(&self, id: Option<String>, model: Option<String>) {
+        let mut s = self.shared.lock().unwrap();
+        s.found_agent = id;
+        s.found_model = model;
     }
 
     pub fn saved(&self) -> Option<Saved> {
@@ -707,11 +715,13 @@ impl Session {
             agent,
             resume,
             turn_open,
+            // The terminal's own command, else the agent typed into it by hand.
             model: self
                 .command
                 .iter()
                 .position(|a| a == "--model")
-                .and_then(|i| self.command.get(i + 1).cloned()),
+                .and_then(|i| self.command.get(i + 1).cloned())
+                .or_else(|| s.found_model.clone()),
         })
     }
 
