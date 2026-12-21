@@ -283,6 +283,8 @@ impl App {
     /// Sends input to a session and returns its view to the newest line.
     fn input(&mut self, id: u32, bytes: &[u8]) {
         self.ui.selection = None;
+        // A message stands until the next key, also in focus.
+        self.ui.message = None;
         self.scroll(id, i32::MIN / 2, false);
         let mut message = id.to_be_bytes().to_vec();
         message.extend_from_slice(bytes);

@@ -45,6 +45,36 @@ impl Control {
         }
     }
 
+    /// A key or click in the window: a restart when idle waits for calm, and a message
+    /// stands until the next key.
+    pub fn key_pressed(&mut self) {
+        self.hub.note_input();
+        self.ui.message = None;
+    }
+
+    /// `Ctrl+Shift+O`: the link that opens the browser view on the selected terminal, and
+    /// a message that says it went there; or, when it cannot, a message that says why.
+    pub fn browser_link(&mut self, web: Option<&crate::server::Web>) -> Option<String> {
+        let Some(web) = web else {
+            self.ui.message =
+                Some("no browser view: remora started with --no-web, or its port was taken".into());
+            return None;
+        };
+        if !web.built() {
+            self.ui.message = Some("the browser view is not built: cargo xtask web".into());
+            return None;
+        }
+        let Some(session) = self.selected() else {
+            self.ui.message = Some("opened the browser view".into());
+            return Some(web.overview_link());
+        };
+        self.ui.message = Some(format!(
+            "opened \"{}\" in your browser",
+            crate::ui::clip(&session.title(), 40)
+        ));
+        Some(web.link(session.id))
+    }
+
     pub fn selected(&self) -> Option<Arc<Session>> {
         self.hub.list().get(self.ui.cursor).cloned()
     }
@@ -1164,6 +1194,32 @@ worktree spare spike/search
             s.kill();
         }
         ctl.hub.cleanup();
+    }
+
+    #[test]
+    fn ctrl_shift_o_opens_the_selected_terminal_or_says_why_not() {
+        let (mut ctl, _player) = five();
+        // No browser view: nothing opens, and the user reads why.
+        assert_eq!(ctl.browser_link(None), None);
+        assert!(ctl.ui.message.as_deref().unwrap().contains("--no-web"));
+        // The next key takes the message away.
+        ctl.key_pressed();
+        assert_eq!(ctl.ui.message, None);
+
+        let web = crate::server::start(ctl.hub.clone(), 0).unwrap();
+        let id = ctl.selected().unwrap().id;
+        let link = ctl.browser_link(Some(&web));
+        let said = ctl.ui.message.clone().unwrap();
+        match web.built() {
+            true => {
+                assert_eq!(link, Some(web.link(id)));
+                assert_eq!(said, "opened \"a\" in your browser");
+            }
+            false => {
+                assert_eq!(link, None);
+                assert!(said.contains("cargo xtask web"), "{said}");
+            }
+        }
     }
 
     #[test]

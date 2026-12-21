@@ -121,9 +121,10 @@ impl App {
             "n" if ctrl_shift => self.start(false),
             "a" if ctrl_shift => self.start(true),
             "o" if ctrl_shift => {
-                if let (Some(web), Some(session)) = (&self.web, self.ctl.selected()) {
-                    server::open_in_browser(&web.link(session.id));
+                if let Some(link) = self.ctl.browser_link(self.web.as_deref()) {
+                    server::open_in_browser(&link);
                 }
+                self.redraw();
             }
             "c" if (ctrl_shift || cmd) && focus => self.copy(),
             "v" if (ctrl_shift || cmd) && focus => {
@@ -310,7 +311,7 @@ impl ApplicationHandler<()> for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                self.ctl.hub.note_input();
+                self.ctl.key_pressed();
                 self.apply(Cmd::Click(self.mouse.0, self.mouse.1));
                 self.drag_from = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
             }
@@ -339,7 +340,7 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // Typing into a terminal counts too: a restart when idle waits for calm.
-                self.ctl.hub.note_input();
+                self.ctl.key_pressed();
                 if self.shortcut(&event) {
                     return;
                 }
@@ -439,6 +440,7 @@ pub fn run(
         title: "remora".into(),
         focused: true,
     };
+    app.ctl.ui.browser_key = app.web.is_some();
     let hub = app.ctl.hub.clone();
     let web = app.web.clone();
     hub.set_has_window();

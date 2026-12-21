@@ -60,6 +60,11 @@ impl Web {
         format!("http://127.0.0.1:{}/#k={}", self.port, self.key)
     }
 
+    /// Whether the browser view's files are there to serve (`cargo xtask web`).
+    pub fn built(&self) -> bool {
+        dist().join("remora.js").is_file()
+    }
+
     pub fn key(&self) -> &str {
         &self.key
     }

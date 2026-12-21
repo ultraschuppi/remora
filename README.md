@@ -257,7 +257,7 @@ you.
 | `Ctrl+Shift+L` | back to the terminal you were in before |
 | `Ctrl+Shift+S` | the worktree's terminals side by side, or one again |
 | `Ctrl+Shift+W` | new worktree, with a first prompt for its agent |
-| `Ctrl+Shift+O` | open the browser view on the selected terminal |
+| `Ctrl+Shift+O` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) |
 | `Ctrl+Shift+V` (macOS `Cmd+V`) | paste (in an open line `Ctrl+V` too) |
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | drag with the mouse | mark text in the terminal in focus |
