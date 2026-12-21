@@ -1,4 +1,4 @@
-# Launchers (`L`): paste a link, pick how an agent starts from it. The launchers come
+# Launchers (`l`): paste a link, pick how an agent starts from it. The launchers come
 # from `launchers.json` in the state folder (mine) and from `.remora/launchers.json` in
 # the worktree (repo, with "repo" set to the worktree here); all are made up.
 #

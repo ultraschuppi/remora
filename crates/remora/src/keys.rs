@@ -146,6 +146,24 @@ pub fn line_cmd(key: &Key) -> Cmd {
     }
 }
 
+/// The letters that mean the same everywhere: alone on the board, with Ctrl+Shift inside
+/// a terminal. C and V are not among them: with Ctrl+Shift they copy and paste.
+pub fn letter_cmd(letter: &str) -> Option<Cmd> {
+    Some(match letter.to_lowercase().as_str() {
+        "h" => Cmd::Toggle,
+        "j" => Cmd::Next,
+        "f" => Cmd::Find,
+        "b" => Cmd::Back,
+        "l" => Cmd::Launch,
+        "s" => Cmd::Beside,
+        "n" => Cmd::New,
+        "a" => Cmd::Agent,
+        "w" => Cmd::NewWork,
+        "t" => Cmd::Thread,
+        _ => return None,
+    })
+}
+
 pub fn overview_cmd(key: &Key) -> Cmd {
     match key {
         Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
@@ -154,46 +172,37 @@ pub fn overview_cmd(key: &Key) -> Cmd {
         Key::Named(NamedKey::ArrowRight) => Cmd::Right,
         Key::Named(NamedKey::ArrowUp) => Cmd::Up,
         Key::Named(NamedKey::ArrowDown) => Cmd::Down,
-        // Shift+L: `l` moves right.
-        Key::Character(s) if s.as_str() == "L" => Cmd::Launch,
-        Key::Character(s) => match s.to_lowercase().as_str() {
-            "h" => Cmd::Left,
-            "l" => Cmd::Right,
-            "k" => Cmd::Up,
-            "j" => Cmd::Down,
-            "x" => Cmd::Close,
-            "n" => Cmd::New,
-            "a" => Cmd::Agent,
-            "w" => Cmd::NewWork,
+        // Arrows move; `Tab` and `/` stay as second ways to next waiting and find.
+        Key::Character(s) => letter_cmd(s).unwrap_or(match s.to_lowercase().as_str() {
+            // Only on the board: they act on the selected tile, or answer a question.
             "/" => Cmd::Find,
+            "x" => Cmd::Close,
             "y" => Cmd::Yes,
             "p" => Cmd::Parent,
-            "t" => Cmd::Thread,
             "?" => Cmd::Keys,
             d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
                 Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
             }
             _ => Cmd::Other,
-        },
+        }),
         _ => Cmd::Other,
     }
 }
 
-/// The commands that work in both modes, in the window and in a browser. A browser keeps
-/// Ctrl+Tab for itself, so Ctrl+Shift+H does the same.
+/// The commands that work in both modes, in the window and in a browser: Ctrl+Shift and
+/// the letter that does the same on the board (`letter_cmd`). A browser keeps Ctrl+Tab
+/// for itself, so Ctrl+Shift+H does the same.
 pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
     let ctrl = mods.control_key();
     let ctrl_shift = ctrl && mods.shift_key();
     match &ev.logical_key {
-        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("h") => Some(Cmd::Toggle),
         Key::Named(NamedKey::Tab) if ctrl => Some(Cmd::Toggle),
         Key::Named(NamedKey::PageUp) if mods.shift_key() => Some(Cmd::Scroll(1)),
         Key::Named(NamedKey::PageDown) if mods.shift_key() => Some(Cmd::Scroll(-1)),
-        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("j") => Some(Cmd::Next),
-        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("f") => Some(Cmd::Find),
-        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("l") => Some(Cmd::Back),
-        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("s") => Some(Cmd::Beside),
-        Key::Character(s) if ctrl_shift && s.eq_ignore_ascii_case("w") => Some(Cmd::NewWork),
+        // With Shift held a digit key gives another character, so go by the key itself.
+        Key::Character(s) if ctrl_shift => {
+            letter_cmd(s).or_else(|| digit(ev.physical_key).map(Cmd::Jump))
+        }
         Key::Named(NamedKey::ArrowLeft) if ctrl_shift => Some(Cmd::Sibling(-1)),
         Key::Named(NamedKey::ArrowRight) if ctrl_shift => Some(Cmd::Sibling(1)),
         Key::Named(NamedKey::ArrowUp) if ctrl_shift => Some(Cmd::Work(-1)),

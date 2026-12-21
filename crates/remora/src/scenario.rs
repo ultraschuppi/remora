@@ -23,7 +23,7 @@
 //! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
 //!                           its branch); find offers it
 //! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
-//!                           a launcher for `L`, as in `launchers.json`
+//!                           a launcher for `l`, as in `launchers.json`
 //! update behind 3           what remora knows about a newer remora of itself: `behind N`
 //!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`;
 //!                           with auto update `waiting COMMIT`, `paused WHY`, and
@@ -72,7 +72,7 @@ pub struct Scenario {
     pub nested: Vec<(String, String)>,
     /// Worktrees off the board: name, branch.
     pub others: Vec<(String, Option<String>)>,
-    /// Launchers for `L`.
+    /// Launchers for `l`.
     pub launchers: Vec<crate::board::Launcher>,
     /// Where updating remora itself stands, when the scenario says.
     pub update: Option<crate::hub::Update>,

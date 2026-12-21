@@ -320,3 +320,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
     stage turns the badge green and ends the questions for that merge. remora does not
     try to detect a workflow that deploys another ref than its own commit: the README
     says a stage's workflow must not.
+
+62. **One letter per action: alone on the board, with Ctrl+Shift in a terminal** (the
+    owner's choice over a leader key: one press, the letters already known). The shared
+    letters live in one function, `keys::letter_cmd`, which both the board and the
+    terminal chords use, and a test holds the bottom line to it. `h` board, `j` next
+    waiting, `f` find, `b` back (was Ctrl+Shift+L), `l` agent from a link (was `L`),
+    `s` side by side (on the board it opens the worktree so), `a` `n` `w` `t` as before.
+    `hjkl` no longer move on the board; arrows do, and `Tab` and `/` stay as second ways.
+    Only symbols are left out of the rule: `/`, `?` need Shift or AltGr on many layouts.
+    `x` and `p` stay on the board, where the tile they act on is in sight. Ctrl+Shift+A
+    now opens the agent's line as `a` does, instead of starting an agent at once, and
+    `a`, `n`, `l` and `t` work from a terminal. A pending "close?" takes the next key
+    whatever it is, as the line says. Ctrl+Shift+C and V stay copy and paste.

@@ -174,7 +174,7 @@ pub struct Input {
     /// True to start an agent: the text is its first prompt, if any. `at` names the
     /// tile without a terminal it starts in; None for beside the selected terminal.
     pub agent: bool,
-    /// True to start an agent from a pasted link by a launcher (`L`); `at` as for `agent`.
+    /// True to start an agent from a pasted link by a launcher (`l`); `at` as for `agent`.
     pub launch: bool,
     pub at: Option<usize>,
     pub text: String,
@@ -331,6 +331,37 @@ pub fn fit_hints(lead: &str, hints: &[Hint], room: usize) -> Vec<Hint> {
     kept
 }
 
+/// "next waiting", and how many wait besides the tile at `c`.
+fn next_waiting(items: &[Item], c: usize) -> String {
+    let waiting = items
+        .iter()
+        .enumerate()
+        .filter(|(i, it)| *i != c && it.state == State::NeedsYou)
+        .count();
+    match waiting {
+        0 => "next waiting".to_string(),
+        n => format!("next waiting \u{b7} {n}"),
+    }
+}
+
+/// How many worktrees the board shows.
+fn worktrees(items: &[Item]) -> usize {
+    (0..items.len())
+        .filter(|i| *i == 0 || items[*i].group.key != items[i - 1].group.key)
+        .count()
+}
+
+/// How many terminals run in the worktree of the tile at `c`, that one included.
+fn terminals_beside(items: &[Item], c: usize) -> usize {
+    let Some(here) = items.get(c) else {
+        return 0;
+    };
+    items
+        .iter()
+        .filter(|i| i.group.key == here.group.key && i.state != State::Dormant)
+        .count()
+}
+
 /// The keys of an open line: every other key is text.
 fn line_keys(input: &Input) -> Vec<Hint> {
     let paste = hint("ctrl+v", "paste", 2);
@@ -375,7 +406,7 @@ pub struct Ui {
     pub mode: Mode,
     /// True while the list of all keys is open (`?`): any key closes it.
     pub keys: bool,
-    /// In focus, the worktree's terminals side by side (`ctrl+shift+s`). A choice of the
+    /// In focus, the worktree's terminals side by side (`s`, `ctrl+shift+s`). A choice of the
     /// moment: not saved, and it follows the selected terminal's worktree.
     pub beside: bool,
     /// Index of the selected session: the tile with the bright border, or the one in focus.
@@ -392,7 +423,7 @@ pub struct Ui {
     pub update: Option<String>,
     /// The worktrees of the repository that are not on the board, for find.
     pub others: Vec<Other>,
-    /// The user's launchers, for `L`.
+    /// The user's launchers, for `l`.
     pub launchers: Vec<Launcher>,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
@@ -1422,19 +1453,22 @@ impl Ui {
         };
         let prefix = "ctrl+shift+".chars().count();
         let (kb, kf) = (key_w(&board, prefix), key_w(&focus, prefix));
+        // Each column as wide as its longest key and what it does, so nothing is cut.
+        let does_w = |keys: &[Hint]| keys.iter().map(|k| k.does.chars().count()).max();
+        let width = |keys: &[Hint], kw: usize| (kw + 2 + does_w(keys).unwrap_or(0)) as f32;
+        let (cb, cf) = (width(&board, kb) * m.cw, width(&focus, kf) * m.cw);
         let rows = board.len().max(focus.len()) + 2;
-        let col = 38.0 * m.cw;
-        let bw = (2.0 * col + 3.0 * pad).min(w - 4.0 * pad);
+        let bw = (cb + cf + 4.0 * pad).min(w - 4.0 * pad);
         let bh = rows as f32 * (m.ch * 1.35) + 2.0 * pad;
         let (bx, by) = (((w - bw) / 2.0).round(), ((h - bh) / 2.0).max(pad).round());
         let b = (2.0 * s).round();
         r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
         r.rect(bx, by, bw, bh, STRIP, 1.0);
         let columns = [
-            ("on the board", &board, kb, bx + pad),
-            ("in a terminal", &focus, kf, bx + 2.0 * pad + col),
+            ("on the board", &board, kb, bx + pad, cb),
+            ("in a terminal", &focus, kf, bx + 3.0 * pad + cb, cf),
         ];
-        for (title, keys, kw, x) in columns {
+        for (title, keys, kw, x, col) in columns {
             let mut y = by + pad;
             r.text(x, y, px, DIM, title);
             y += m.ch * 2.0;
@@ -1502,22 +1536,18 @@ impl Ui {
     }
 
     /// The keys of the board for the selected tile; with `all`, every key the board has.
+    /// Each letter does the same as Ctrl+Shift and that letter in a terminal.
     fn board_keys(&self, items: &[Item], all: bool) -> Vec<Hint> {
         let c = self.cursor.min(items.len().saturating_sub(1));
-        let waiting = items
-            .iter()
-            .enumerate()
-            .filter(|(i, it)| *i != c && it.state == State::NeedsYou)
-            .count();
-        let next = match waiting {
-            0 => "next waiting".to_string(),
-            n => format!("next waiting \u{b7} {n}"),
-        };
-        let groups = (0..items.len())
-            .filter(|i| *i == 0 || items[*i].group.key != items[i - 1].group.key)
-            .count();
+        let next = next_waiting(items, c);
+        let groups = worktrees(items);
+        let terminals = terminals_beside(items, c);
         let bare = !all && items.get(c).is_some_and(|i| i.state == State::Dormant);
         let in_worktree = all || items.get(c).is_some_and(|i| !i.group.key.is_empty());
+        let (open_key, next_key, find_key) = match all {
+            true => ("enter, h", "j, tab", "f, /"),
+            false => ("enter", "j", "f"),
+        };
         let mut keys = Vec::new();
         if items.is_empty() && !all {
             // Nothing on the board yet: only what starts something.
@@ -1528,22 +1558,26 @@ impl Ui {
             // A worktree nobody is in: what can be started there.
             keys.push(hint("enter", "shell here", 0));
             keys.push(hint("a", "agent here", 0));
-            keys.push(hint("tab", next, 1));
+            keys.push(hint(next_key, next, 1));
             keys.push(hint("w", "new worktree off it", 1));
-            keys.push(hint("L", "link", 2));
+            keys.push(hint("l", "link", 2));
             keys.push(hint("x", "off the board", 2));
-            keys.push(hint("/", "find", 1));
+            keys.push(hint(find_key, "find", 1));
             keys.push(hint("p", "parent", 3));
         } else {
-            keys.push(hint("enter", "open", 0));
-            keys.push(hint("tab", next, 0));
-            keys.push(hint("/", "find", 1));
+            keys.push(hint(open_key, "open", 0));
+            keys.push(hint(next_key, next, 0));
+            keys.push(hint(find_key, "find", 1));
             if all || groups > 1 {
                 keys.push(hint("1-9", "worktree", 2));
             }
+            if all || terminals > 1 {
+                keys.push(hint("s", "side by side", 2));
+            }
+            keys.push(hint("b", "back", 4));
             keys.push(hint("n", "shell", 1));
             keys.push(hint("a", "agent", 1));
-            keys.push(hint("L", "link", 2));
+            keys.push(hint("l", "link", 2));
             keys.push(hint("w", "new worktree", 1));
             keys.push(hint("t", "thread", 4));
             if in_worktree {
@@ -1560,32 +1594,17 @@ impl Ui {
         keys
     }
 
-    /// The keys inside a terminal in focus; with `all`, every one there is. The browser
-    /// view leaves out what the browser keeps for itself (Ctrl+Shift+N, T and W).
+    /// The keys inside a terminal in focus: Ctrl+Shift and the board's letter; with `all`,
+    /// every one there is. The browser view leaves out what the browser keeps for itself
+    /// (Ctrl+Shift+N, T and W) and what only the window can do.
     fn focus_keys(&self, items: &[Item], all: bool) -> Vec<Hint> {
         let web = self.toggle_key != "ctrl+tab";
+        let window = all || !web;
         let c = self.cursor.min(items.len().saturating_sub(1));
-        let waiting = items
-            .iter()
-            .enumerate()
-            .filter(|(i, it)| *i != c && it.state == State::NeedsYou)
-            .count();
-        let next = match waiting {
-            0 => "next waiting".to_string(),
-            n => format!("next waiting \u{b7} {n}"),
-        };
-        let here = items.get(c).map(|i| i.group.key.as_str());
-        let terminals = items
-            .iter()
-            .filter(|i| Some(i.group.key.as_str()) == here && i.state != State::Dormant)
-            .count();
-        let groups = (0..items.len())
-            .filter(|i| *i == 0 || items[*i].group.key != items[i - 1].group.key)
-            .count();
         let mut keys = vec![hint("shift+pgup", "scroll back", 3)];
         keys.push(chord("h", "board", 0));
-        keys.push(chord("j", next, 0));
-        if all || terminals > 1 {
+        keys.push(chord("j", next_waiting(items, c), 0));
+        if all || terminals_beside(items, c) > 1 {
             keys.push(chord("left/right", "terminal", 1));
             let beside = match (all, self.beside) {
                 (true, _) => "side by side, or one",
@@ -1594,16 +1613,18 @@ impl Ui {
             };
             keys.push(chord("s", beside, 1));
         }
-        if all || groups > 1 {
+        if all || worktrees(items) > 1 {
             keys.push(chord("up/down", "worktree", 2));
             keys.push(chord("1-9", "worktree", 3));
         }
         keys.push(chord("f", "find", 1));
-        keys.push(chord("l", "last", 2));
-        if all || !web {
-            keys.push(chord("a", "agent", 2));
+        keys.push(chord("b", "back", 2));
+        keys.push(chord("l", "link", 2));
+        keys.push(chord("a", "agent", 2));
+        if window {
             keys.push(chord("n", "shell", 2));
             keys.push(chord("w", "worktree", 2));
+            keys.push(chord("t", "thread", 3));
             keys.push(chord("c", "copy", 3));
             keys.push(chord("v", "paste", 3));
         }
@@ -1794,10 +1815,19 @@ impl Ui {
                 _ => Effect::None,
             };
         }
+        // So does the question whether to close the selected terminal.
+        if std::mem::take(&mut self.confirm_close) {
+            return match cmd {
+                Cmd::Yes if self.cursor < n => Effect::Close(self.cursor),
+                _ => Effect::None,
+            };
+        }
         if self.input.is_some() {
             return self.typed(cmd, items, now);
         }
         self.cursor = self.cursor.min(n.saturating_sub(1));
+        // A worktree nobody is in: starting something there puts it in the tile's place.
+        let bare = n > 0 && states[self.cursor] == State::Dormant;
         // From anywhere: the commands that go somewhere.
         let same = |a: usize, b: usize| items[a].group.key == items[b].group.key;
         match cmd {
@@ -1820,12 +1850,52 @@ impl Ui {
                 return Effect::None;
             }
             Cmd::Beside => {
-                self.beside = !self.beside;
+                // On the board: open the selected terminal with its worktree beside it.
+                let open = self.mode == Mode::Overview;
+                if open && states.get(self.cursor).is_none_or(|s| *s == State::Dormant) {
+                    return Effect::None;
+                }
+                self.beside = open || !self.beside;
+                if open {
+                    self.go(Mode::Focus, n, now);
+                }
                 if self.beside && self.shown(items).len() < 2 {
                     self.message = Some("one terminal in this worktree: nothing beside it".into());
                 }
                 return Effect::None;
             }
+            // Starting something and the thread: from the board and from a terminal alike.
+            Cmd::New if bare => return Effect::StartAt(self.cursor, false),
+            Cmd::New => return Effect::Start(false),
+            // An agent: first its model (and, if wanted, its first prompt).
+            Cmd::Agent => {
+                self.input = Some(Input {
+                    find: false,
+                    parent: false,
+                    agent: true,
+                    launch: false,
+                    at: bare.then_some(self.cursor),
+                    text: String::new(),
+                    pick: 0,
+                    model: self.last_model,
+                });
+                return Effect::None;
+            }
+            // An agent from a pasted link: the user's launchers say how.
+            Cmd::Launch => {
+                self.input = Some(Input {
+                    find: false,
+                    parent: false,
+                    agent: false,
+                    launch: true,
+                    at: bare.then_some(self.cursor),
+                    text: String::new(),
+                    pick: 0,
+                    model: 0,
+                });
+                return Effect::None;
+            }
+            Cmd::Thread if n > 0 => return Effect::Thread(self.cursor),
             Cmd::Find => {
                 self.input = Some(Input {
                     find: true,
@@ -1936,48 +2006,8 @@ impl Ui {
         if self.mode == Mode::Focus {
             return Effect::None;
         }
-        if self.confirm_close {
-            self.confirm_close = false;
-            return match cmd {
-                Cmd::Yes if self.cursor < n => Effect::Close(self.cursor),
-                _ => Effect::None,
-            };
-        }
-        let bare = n > 0 && states[self.cursor] == State::Dormant;
-        match cmd {
-            Cmd::New if bare => return Effect::StartAt(self.cursor, false),
-            // An agent: first its model (and, if wanted, its first prompt).
-            Cmd::Agent => {
-                self.input = Some(Input {
-                    find: false,
-                    parent: false,
-                    agent: true,
-                    launch: false,
-                    at: bare.then_some(self.cursor),
-                    text: String::new(),
-                    pick: 0,
-                    model: self.last_model,
-                });
-                return Effect::None;
-            }
-            // An agent from a pasted link: the user's launchers say how.
-            Cmd::Launch => {
-                self.input = Some(Input {
-                    find: false,
-                    parent: false,
-                    agent: false,
-                    launch: true,
-                    at: bare.then_some(self.cursor),
-                    text: String::new(),
-                    pick: 0,
-                    model: 0,
-                });
-                return Effect::None;
-            }
-            Cmd::New => return Effect::Start(false),
-            _ if n == 0 => return Effect::None,
-            Cmd::Thread => return Effect::Thread(self.cursor),
-            _ => {}
+        if n == 0 {
+            return Effect::None;
         }
         let cursor = self.cursor;
         let rects = self.plan(items, w, h).rects;
@@ -2488,7 +2518,7 @@ mod tests {
         let line = ui.bottom(&items);
         assert!(!line.loud && line.lead.is_empty());
         let keys = keys_of(&line.hints);
-        assert_eq!(keys[..2], ["enter", "tab"]);
+        assert_eq!(keys[..2], ["enter", "j"]);
         assert_eq!(line.hints[1].does, "next waiting \u{b7} 1", "how many wait");
         assert_eq!(keys.last(), Some(&"?"), "the list of all keys, always");
         assert!(
@@ -2530,7 +2560,9 @@ mod tests {
             .iter()
             .filter(|h| h.key != "shift+pgup")
             .all(|h| h.chord));
-        for key in ["h", "j", "f", "l", "a", "n", "w", "c", "v", "o", "1-9"] {
+        for key in [
+            "h", "j", "f", "b", "l", "a", "n", "w", "t", "c", "v", "o", "1-9",
+        ] {
             assert!(keys.contains(&key), "{key} in {keys:?}");
         }
         // Alone in its worktree: nothing to step to, nothing to put beside it.
@@ -2542,10 +2574,10 @@ mod tests {
         let line = ui.bottom(&items);
         assert!(line.hints.iter().any(|h| h.does == "one at a time"));
 
-        // The browser keeps Ctrl+Shift+N and W for itself, and has no browser view to open.
+        // The browser keeps Ctrl+Shift+N, T and W, and has no browser view to open.
         ui.toggle_key = "ctrl+shift+h";
         let keys = keys_of(&ui.bottom(&items).hints).join(" ");
-        for key in [" n ", " w ", " a ", " o "] {
+        for key in [" n ", " w ", " t ", " o "] {
             assert!(!keys.contains(key), "{key} in {keys}");
         }
     }
@@ -2582,7 +2614,9 @@ mod tests {
         let board_keys = keys_of(&ui.board_keys(&items, true)).join(" ");
         let focus_keys = keys_of(&ui.focus_keys(&items, true)).join(" ");
         assert!(board_keys.contains("enter") && board_keys.contains(" o"));
-        for key in ["h", "j", "s", "f", "l", "a", "n", "w", "c", "v", "o"] {
+        for key in [
+            "h", "j", "s", "f", "b", "l", "a", "n", "w", "t", "c", "v", "o",
+        ] {
             assert!(
                 focus_keys.split(' ').any(|k| k == key),
                 "{key} in {focus_keys}"
@@ -2608,5 +2642,106 @@ mod tests {
         assert_eq!(ui.cursor, 0);
         ui.apply(Cmd::Click(900.0, 400.0), &items, 1200.0, 800.0, 0);
         assert_eq!(ui.cursor, 1, "above it, the right column");
+    }
+
+    #[test]
+    fn a_letter_does_the_same_on_the_board_and_with_ctrl_shift_in_a_terminal() {
+        use crate::keys::{letter_cmd, overview_cmd};
+        use winit::keyboard::Key;
+        let items = board(&[("shop", 0, 2), ("docs", 0, 1)]);
+        let ui = Ui::new(Mode::Overview, 1.0);
+        let letters = |hints: Vec<Hint>, chords: bool| -> Vec<String> {
+            hints
+                .into_iter()
+                .filter(|h| h.chord == chords)
+                .flat_map(|h| h.key.split(", ").map(String::from).collect::<Vec<_>>())
+                .filter(|k| k.chars().count() == 1 && k.chars().all(char::is_alphabetic))
+                .collect()
+        };
+        let on_board = letters(ui.board_keys(&items, true), false);
+        let in_terminal = letters(ui.focus_keys(&items, true), true);
+        for k in &on_board {
+            let cmd = overview_cmd(&Key::Character(k.as_str().into()));
+            match letter_cmd(k) {
+                Some(same) => {
+                    assert_eq!(cmd, same, "{k}");
+                    assert!(
+                        in_terminal.contains(k),
+                        "{k} on the board, so in a terminal"
+                    );
+                }
+                None => assert!(["x", "p"].contains(&k.as_str()), "{k} only on the board"),
+            }
+        }
+        for k in &in_terminal {
+            if ["c", "v", "o"].contains(&k.as_str()) {
+                assert_eq!(letter_cmd(k), None, "{k} is the terminal's own");
+                continue;
+            }
+            assert!(letter_cmd(k).is_some(), "{k} means something");
+            assert!(on_board.contains(k), "{k} in a terminal, so on the board");
+        }
+        // hjkl no longer move: arrows do.
+        assert_eq!(overview_cmd(&Key::Character("k".into())), Cmd::Other);
+        assert_eq!(overview_cmd(&Key::Character("L".into())), Cmd::Launch);
+        assert_eq!(overview_cmd(&Key::Character("/".into())), Cmd::Find);
+    }
+
+    #[test]
+    fn what_a_letter_starts_on_the_board_it_starts_from_a_terminal_too() {
+        let items = board(&[("shop", 0, 2)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.apply(Cmd::Agent, &items, 1200.0, 800.0, 0);
+        let line = ui.input.clone().expect("the agent's line");
+        assert!(
+            line.agent && line.at.is_none(),
+            "beside the terminal in focus"
+        );
+        ui.apply(Cmd::Cancel, &items, 1200.0, 800.0, 0);
+        ui.apply(Cmd::Launch, &items, 1200.0, 800.0, 0);
+        assert!(ui.input.take().is_some_and(|i| i.launch));
+        assert_eq!(
+            ui.apply(Cmd::New, &items, 1200.0, 800.0, 0),
+            Effect::Start(false)
+        );
+        assert_eq!(
+            ui.apply(Cmd::Thread, &items, 1200.0, 800.0, 0),
+            Effect::Thread(0)
+        );
+        assert_eq!(ui.mode, Mode::Focus, "none of them leaves the terminal");
+    }
+
+    #[test]
+    fn s_on_the_board_opens_the_worktree_side_by_side() {
+        let items = board(&[("shop", 0, 1), ("billing", 0, 2), ("docs", 0, 0)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.cursor = 2;
+        ui.apply(Cmd::Beside, &items, 1200.0, 800.0, 0);
+        assert_eq!((ui.mode, ui.beside), (Mode::Focus, true));
+        assert_eq!(ui.shown(&items), [1, 2]);
+        // Again in focus: one at a time.
+        ui.apply(Cmd::Beside, &items, 1200.0, 800.0, 0);
+        assert!(!ui.beside);
+        // A worktree nobody is in has nothing to open.
+        ui.mode = Mode::Overview;
+        ui.cursor = 3;
+        ui.apply(Cmd::Beside, &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.mode, Mode::Overview);
+    }
+
+    #[test]
+    fn the_question_to_close_takes_the_next_key_whatever_it_is() {
+        let items = board(&[("shop", 0, 1)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.apply(Cmd::Close, &items, 1200.0, 800.0, 0);
+        assert!(ui.confirm_close);
+        // `n` would start a shell; here it only says no.
+        assert_eq!(ui.apply(Cmd::New, &items, 1200.0, 800.0, 0), Effect::None);
+        assert!(!ui.confirm_close);
+        ui.apply(Cmd::Close, &items, 1200.0, 800.0, 0);
+        assert_eq!(
+            ui.apply(Cmd::Yes, &items, 1200.0, 800.0, 0),
+            Effect::Close(0)
+        );
     }
 }
