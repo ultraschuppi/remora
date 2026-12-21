@@ -265,6 +265,7 @@ you.
 | `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
+| mouse wheel in a terminal | scrolls back; a program that asks for the mouse (Claude Code's fullscreen view, vim, less) gets it instead, and one on the alternate screen without the mouse gets arrow keys, as in xterm |
 | in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `t` review thread of its pull request, `w` new worktree, `p` pick its parent, `x` close |
 | on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
 
