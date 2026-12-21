@@ -1,0 +1,69 @@
+# Worktrees that came from each other, shown as families: a chain four deep, a worktree
+# with two children, and worktrees with none. Each family keeps its lines to itself, and
+# a heading under another names it: `beta › gamma`. All names are made up.
+#
+# Image:    remora shot --scenario scenarios/nesting.scn --at 5000 --out nesting.png
+
+session shop-shell 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/shop"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/shop\e[0m $ 
+
+session api-agent 80x20
+branch feat/api
+@0 \e]0;api: pagination for orders\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/api"}
+@0 \e[1m> add cursor pagination to /orders\e[0m\n\n
+
+session web-agent 80x20
+branch feat/web
+@0 \e]0;web: orders table\x07
+^0 {"hook_event_name":"Stop","cwd":"/home/me/src/shop-wt/web"}
+@0 \e[1m> use the new pagination in the orders table\e[0m\n\n
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/web"}
+@+200 Done.\n\n>
+^+300 {"hook_event_name":"Stop","cwd":"/home/me/src/shop-wt/web"}
+
+session alpha-agent 80x20
+branch feat/alpha
+@0 \e]0;alpha: rename the core types\x07
+^0 {"hook_event_name":"Stop","cwd":"/home/me/src/shop-wt/alpha"}
+@0 \e[1m> rename Order to Purchase everywhere\e[0m\n\n
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/alpha"}
+@+200 Done.\n\n>
+^+300 {"hook_event_name":"Stop","cwd":"/home/me/src/shop-wt/alpha"}
+
+session beta-agent 80x20
+branch feat/beta
+@0 \e]0;beta: rename in the API\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/beta"}
+@0 \e[1m> follow the rename in the API\e[0m\n\n
+
+session gamma-agent 80x20
+branch feat/gamma
+@0 \e]0;gamma: rename in the docs\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/gamma"}
+@0 \e[1m> follow the rename in the docs\e[0m\n\n
+^+500 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}
+@+0 \e[1;33mQuestion for you\e[0m\n  Keep the old names, or rename?\n
+
+session delta-shell 80x20
+branch feat/delta
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/delta"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/delta\e[0m $ 
+
+session docs-shell 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/docs"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/docs\e[0m $ 
+
+under api shop
+under web shop
+under beta alpha
+under gamma beta
+under delta gamma
+worktree epsilon feat/epsilon
+under epsilon delta
+worktree notes notes/2027
+worktree release release/3.0

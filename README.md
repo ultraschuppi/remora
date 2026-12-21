@@ -89,7 +89,11 @@ stand together by folder.
 
 ![overview sorted by worktree](docs/shots/worktrees.png)
 
-- **A worktree that came from another** follows it and is marked with `└`. remora goes
+- **A worktree that came from another** follows it, and its heading names it:
+  `beta › gamma` (also in find and in the bar over a terminal in focus). A worktree and
+  all under it are one family: it starts on a line of its own, shares its lines with no
+  other, and sits on a faint band, so a family that wraps still reads as one
+  (`scenarios/nesting.scn`, `docs/shots/nesting.png`). remora goes
   by what it knows, in this order: it made the worktree off another (`w`, `ctl worktree`,
   the main worktree included); an agent made it with `git worktree add` in another (the
   hook passes on only the folder it added, never the command; a folder in a variable is
