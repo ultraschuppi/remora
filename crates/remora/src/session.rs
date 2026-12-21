@@ -37,7 +37,14 @@ pub struct Saved {
     pub agent: bool,
     /// Claude Code's name for the conversation, when it told.
     pub resume: Option<String>,
+    /// True while a turn runs that has not finished: if remora stops now, the turn is
+    /// cut off, and the agent comes back marked as interrupted.
+    pub turn_open: bool,
 }
+
+/// Why a restored agent waits for the user: its last turn was cut off when remora
+/// stopped, and the restart did not pick it up again.
+pub const INTERRUPTED: &str = "interrupted";
 
 /// An agent that says it works but gave no sign for this long is called quiet: it may
 /// have died without saying so.
@@ -599,10 +606,15 @@ impl Session {
         let s = self.shared.lock().unwrap();
         // A shell in which an agent runs comes back as that agent.
         let agent = s.kind == Kind::Agent || s.agent_id.is_some();
+        let turn_open = s
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.working || a.need.as_deref() == Some(INTERRUPTED));
         (!s.exited && s.kind != Kind::Other).then(|| Saved {
             dir,
             agent,
             resume: s.agent_id.clone(),
+            turn_open,
         })
     }
 
@@ -657,6 +669,18 @@ impl Session {
             Some(branch) if branch != folder => format!("{folder} @ {branch}"),
             _ => folder.to_string(),
         })
+    }
+
+    /// Marks an agent whose last turn was cut off when remora stopped. It counts as
+    /// needing the user until the agent reports a new turn: looking at it does not
+    /// finish the turn, and a resumed conversation does not continue on its own.
+    pub fn mark_interrupted(&self) {
+        let mut s = self.shared.lock().unwrap();
+        s.agent = Some(Agent {
+            working: false,
+            need: Some(INTERRUPTED.into()),
+            tool: None,
+        });
     }
 
     /// Takes one agent hook event: the JSON Claude Code passes to a hook command.

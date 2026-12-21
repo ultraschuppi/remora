@@ -32,6 +32,12 @@ or a reboot, it opens a shell or Claude Code in each of those folders, and each 
 picks up its conversation (`claude --resume`). A shell in which you started Claude Code
 by hand comes back as that agent too.
 
+An agent that was in the middle of a turn when remora stopped comes back marked
+**interrupted**, in red: the conversation is back, but the turn was cut off and does not
+go on by itself. It counts as needing you until the agent starts a new turn; looking at
+it does not clear it. A turn shorter than a few seconds may not have been written down
+yet, and then comes back as plain idle.
+
 What is running inside a shell is not brought back, nor its scrollback: the terminals
 themselves end with remora. A terminal you closed is forgotten; a folder that no longer
 exists is skipped; a program named on the command line is not remembered. `--fresh`
