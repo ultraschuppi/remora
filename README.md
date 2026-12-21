@@ -82,6 +82,33 @@ a program named on the command line (`remora -- COMMAND`) starts by itself; then
 opens inside it and ends when it has ended. Otherwise the window stays until you close it. If Claude Code is not
 on the PATH, name it in `REMORA_CLAUDE`.
 
+## Agents from a link
+
+`L` (Shift+L) on the overview opens a line for a link: a chat thread, a pull request, a
+ticket. Paste it (`Ctrl+Shift+V`, on macOS `Cmd+V`) and add words if you want. Below the
+line stand your launchers that take the link, each with the first prompt it would give;
+arrows pick one, `Enter` starts Claude Code with that prompt and model beside the
+selected terminal (or in the worktree without one).
+
+remora brings no launchers: they are yours, in `launchers.json` in the state folder. It
+is read again each time, so an edit counts at once. A broken entry is left out.
+
+    [
+      {"label": "Help", "match": "https://chat.example.com/archives/",
+       "prompt": "/thread-helper {url} {text}"},
+      {"label": "Steward", "match": "https://github.com/acme/shop/pull/{n}",
+       "prompt": "/steward {n}", "model": "opus"}
+    ]
+
+- `match` is the start of the link, literal, with holes like `{n}`. A hole takes letters,
+  digits, `.`, `_` and `-`. The link may go on after it.
+- `prompt` is the first prompt: a skill (`/name ...`) or plain words. It can use `{url}`,
+  `{text}` (the words after the link) and the holes.
+- `model` is `opus`, `sonnet`, `haiku` or `default` (Claude Code's own; also when left out).
+
+The skills a launcher names stay where they are (your `~/.claude` or a project's
+`.claude`): remora only types their name into the first prompt.
+
 ## When remora is not in front
 
 The window and the browser tab are named after who waits: `2 need you · remora`. When
@@ -200,7 +227,7 @@ you.
 | `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
-| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `w` new worktree, `p` pick its parent, `x` close |
+| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `L` agent from a link, `w` new worktree, `p` pick its parent, `x` close |
 | on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
 
 ## Build and run

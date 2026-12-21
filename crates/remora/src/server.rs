@@ -332,6 +332,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
             "update": hub.update().note(),
+            "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
             "others": crate::control::others(hub)
                 .iter()
                 .map(|o| json!({ "name": o.name, "branch": o.branch, "key": o.key }))

@@ -2,7 +2,8 @@
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
 use crate::board::{
-    items, Badge, Cmd, Effect, Item, Other, Parent, Span, State, Tile, Tone, MODELS,
+    items, launches, Badge, Cmd, Effect, Item, Launcher, Other, Parent, Span, State, Tile, Tone,
+    MODELS,
 };
 use crate::render::{Renderer, DEFAULT_BG};
 
@@ -173,6 +174,8 @@ pub struct Input {
     /// True to start an agent: the text is its first prompt, if any. `at` names the
     /// tile without a terminal it starts in; None for beside the selected terminal.
     pub agent: bool,
+    /// True to start an agent from a pasted link by a launcher (`L`); `at` as for `agent`.
+    pub launch: bool,
     pub at: Option<usize>,
     pub text: String,
     /// Which of the matches Enter goes to.
@@ -246,6 +249,8 @@ pub struct Ui {
     pub update: Option<String>,
     /// The worktrees of the repository that are not on the board, for find.
     pub others: Vec<Other>,
+    /// The user's launchers, for `L`.
+    pub launchers: Vec<Launcher>,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
@@ -278,6 +283,7 @@ impl Ui {
             confirm_quit: None,
             update: None,
             others: Vec::new(),
+            launchers: Vec::new(),
             message: None,
             toggle_key: "ctrl+tab",
             selection: None,
@@ -609,9 +615,14 @@ impl Ui {
         };
         let rows = found.len().min(8);
         let bw = (m.cw * 72.0 + 2.0 * pad).min(w - 4.0 * pad);
+        let fits = match input.launch {
+            true => launches(&self.launchers, &input.text),
+            false => Vec::new(),
+        };
         let extra = match (input.find, input.parent) {
             (true, _) => rows,
             (_, true) => picks.len().clamp(1, 8),
+            _ if input.launch => fits.len().clamp(1, 8),
             _ => 1,
         };
         let bh = m.ch * (1 + extra) as f32 + (extra as f32 + 2.0) * pad * 0.5 + pad;
@@ -627,6 +638,7 @@ impl Ui {
                 format!("{} stands under  ", clip(name, 24))
             }
             _ if input.agent => "agent  ".to_string(),
+            _ if input.launch => "launch  ".to_string(),
             _ => "new worktree  ".to_string(),
         };
         let mut x = bx + pad;
@@ -636,6 +648,7 @@ impl Ui {
                 (true, _) => "a few letters of a name, branch or title",
                 (_, true) => "a few letters to narrow, arrows, enter",
                 _ if input.agent => "what it should do first, or nothing",
+                _ if input.launch => "a link, then words if you want",
                 _ => "its name, then what the agent should do first",
             };
             r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
@@ -652,6 +665,31 @@ impl Ui {
             r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
         }
         y += m.ch + pad * 0.5;
+        if input.launch {
+            let note = match (self.launchers.is_empty(), input.text.trim().is_empty()) {
+                (true, _) => {
+                    "no launchers yet: add them to launchers.json in remora's state folder"
+                }
+                (_, true) => "paste a link: the launchers that take it show here",
+                _ => "no launcher takes this link",
+            };
+            if fits.is_empty() {
+                r.text(bx + pad, y, px, DIM, note);
+            }
+            let pick = input.pick.min(fits.len().saturating_sub(1));
+            for (row, (l, prompt)) in fits.iter().take(8).enumerate() {
+                if row == pick {
+                    r.rect(bx, y - pad * 0.25, bw, m.ch + pad * 0.5, DEFAULT_BG, 1.0);
+                }
+                let mut x = bx + pad;
+                x += r.text(x, y, px, TEXT, &clip(&l.label, 20)) + m.cw * 2.0;
+                x += r.text(x, y, px, DIM, l.model.unwrap_or("default")) + m.cw * 2.0;
+                let room = ((bx + bw - pad - x) / m.cw).max(0.0) as usize;
+                r.text(x, y, px, DIM, &clip(prompt, room));
+                y += m.ch + pad * 0.5;
+            }
+            return;
+        }
         if input.parent {
             let pick = input.pick.min(picks.len().saturating_sub(1));
             if picks.is_empty() {
@@ -1037,10 +1075,10 @@ impl Ui {
                 message.clone()
             } else if states[self.cursor] == State::Dormant {
                 // A worktree nobody is in: what can be started there.
-                "enter shell here   a agent here   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
+                "enter shell here   a agent here   L link   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
             } else {
                 format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
                     self.toggle_key
                 )
             };
@@ -1089,6 +1127,17 @@ impl Ui {
         true
     }
 
+    /// Pasted text goes into the open line, on one line. Returns false with no line open.
+    pub fn paste(&mut self, text: &str) -> bool {
+        let Some(input) = self.input.as_mut() else {
+            return false;
+        };
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        input.text.push_str(&text);
+        input.pick = 0;
+        true
+    }
+
     /// One command while the line is open: it takes every key.
     fn typed(&mut self, cmd: Cmd, items: &[Item], now: u64) -> Effect {
         let Some(input) = self.input.as_mut() else {
@@ -1126,6 +1175,28 @@ impl Ui {
                 };
                 self.chosen_parent = Some(chosen);
                 return Effect::Parent(self.cursor);
+            }
+            Cmd::Up if input.launch => input.pick = input.pick.saturating_sub(1),
+            Cmd::Down if input.launch => {
+                let last = launches(&self.launchers, &input.text).len().clamp(1, 8) - 1;
+                input.pick = (input.pick + 1).min(last);
+            }
+            Cmd::Open if input.launch => {
+                let fits = launches(&self.launchers, &input.text);
+                let Some((l, prompt)) = fits.get(input.pick.min(fits.len().saturating_sub(1)))
+                else {
+                    // The line stays: the link can be fixed.
+                    self.message = Some("no launcher takes this link".into());
+                    return Effect::None;
+                };
+                let at = input.at;
+                self.submitted = Some(prompt.clone());
+                self.submitted_model = l.model;
+                self.input = None;
+                return match at {
+                    Some(i) => Effect::StartAt(i, true),
+                    None => Effect::Start(true),
+                };
             }
             // In the line for a new worktree, Tab (and the arrows) pick the model.
             Cmd::Up if !input.find => {
@@ -1237,6 +1308,7 @@ impl Ui {
                     find: true,
                     parent: false,
                     agent: false,
+                    launch: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
@@ -1251,6 +1323,7 @@ impl Ui {
                             find: false,
                             parent: true,
                             agent: false,
+                            launch: false,
                             at: None,
                             text: String::new(),
                             pick: 0,
@@ -1266,6 +1339,7 @@ impl Ui {
                     find: false,
                     parent: false,
                     agent: false,
+                    launch: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
@@ -1339,10 +1413,25 @@ impl Ui {
                     find: false,
                     parent: false,
                     agent: true,
+                    launch: false,
                     at: bare.then_some(self.cursor),
                     text: String::new(),
                     pick: 0,
                     model: self.last_model,
+                });
+                return Effect::None;
+            }
+            // An agent from a pasted link: the user's launchers say how.
+            Cmd::Launch => {
+                self.input = Some(Input {
+                    find: false,
+                    parent: false,
+                    agent: false,
+                    launch: true,
+                    at: bare.then_some(self.cursor),
+                    text: String::new(),
+                    pick: 0,
+                    model: 0,
                 });
                 return Effect::None;
             }

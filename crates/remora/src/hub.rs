@@ -54,6 +54,13 @@ pub struct Hub {
     all_worktrees: AtomicBool,
     /// The worktrees of the repositories around that are not on the board, with branch.
     others: Mutex<Vec<(PathBuf, Option<String>)>>,
+    /// The user's launchers: read again from this file each time, so an edit counts at
+    /// once; without a file (a scenario), the list given.
+    launchers_file: Mutex<Option<PathBuf>>,
+    launchers: Mutex<Vec<crate::board::Launcher>>,
+    /// When and how long the launchers file was at the last read (None: never read).
+    #[allow(clippy::type_complexity)]
+    launchers_seen: Mutex<Option<Option<(Option<std::time::SystemTime>, u64)>>>,
     /// True once remora is closing: the saved list stays as it is.
     frozen: AtomicBool,
     /// Where `persist` writes.
@@ -141,6 +148,7 @@ impl Hub {
             self.load_parents(dir.join("worktrees.json"));
             self.load_own(dir.join("own-worktrees.json"));
             self.load_choices(dir.join("parent-choices.json"));
+            *self.launchers_file.lock().unwrap() = Some(dir.join("launchers.json"));
         }
         let weak = Arc::downgrade(self);
         let home = self.home.clone();
@@ -187,6 +195,9 @@ impl Hub {
             choices_file: Mutex::new(None),
             all_worktrees: AtomicBool::new(false),
             others: Mutex::new(Vec::new()),
+            launchers_file: Mutex::new(None),
+            launchers: Mutex::new(Vec::new()),
+            launchers_seen: Mutex::new(None),
             frozen: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
@@ -319,6 +330,32 @@ impl Hub {
     /// The worktrees around that are not on the board, with their branch.
     pub fn others(&self) -> Vec<(PathBuf, Option<String>)> {
         self.others.lock().unwrap().clone()
+    }
+
+    /// The user's launchers for `L`. A missing or broken file gives none. The file is
+    /// read again only when it changed, since this is asked for on every frame.
+    pub fn launchers(&self) -> Vec<crate::board::Launcher> {
+        let file = self.launchers_file.lock().unwrap().clone();
+        let mut launchers = self.launchers.lock().unwrap();
+        if let Some(file) = file {
+            let stamp = std::fs::metadata(&file)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()));
+            let mut seen = self.launchers_seen.lock().unwrap();
+            if *seen != Some(stamp) {
+                *seen = Some(stamp);
+                *launchers = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .map(|v| crate::board::Launcher::parse_all(&v))
+                    .unwrap_or_default();
+            }
+        }
+        launchers.clone()
+    }
+
+    pub fn set_launchers(&self, launchers: Vec<crate::board::Launcher>) {
+        *self.launchers.lock().unwrap() = launchers;
     }
 
     /// Sets the worktrees off the board; for scenarios, whose folders are made up.
@@ -1825,6 +1862,31 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join(".git"), format!("gitdir: {}\n", wt.display())).unwrap();
         dir
+    }
+
+    #[test]
+    fn launchers_are_read_again_when_their_file_changes() {
+        let dir = std::env::temp_dir()
+            .join("remora-test")
+            .join("hub-launchers");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("launchers.json");
+        let hub = Hub::new(Clock::real(), || {});
+        *hub.launchers_file.lock().unwrap() = Some(file.clone());
+        assert!(hub.launchers().is_empty(), "no file: none");
+        let one =
+            r#"[{"label":"Help","match":"https://chat.example.com/","prompt":"/help {url}"}]"#;
+        std::fs::write(&file, one).unwrap();
+        assert_eq!(hub.launchers().len(), 1);
+        let two = r#"[{"label":"Help","match":"https://chat.example.com/","prompt":"/help {url}"},
+                      {"label":"Look","match":"https://code.example.com/","prompt":"/look {url}"}]"#;
+        std::fs::write(&file, two).unwrap();
+        assert_eq!(hub.launchers().len(), 2, "an edit counts at once");
+        std::fs::write(&file, "[broken").unwrap();
+        assert!(hub.launchers().is_empty(), "a broken file gives none");
+        std::fs::remove_file(&file).unwrap();
+        assert!(hub.launchers().is_empty());
     }
 
     #[test]
