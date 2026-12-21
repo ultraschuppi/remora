@@ -20,6 +20,8 @@
 //!                           request as above)
 //! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
 //!                           its branch); find offers it
+//! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
+//!                           a launcher for `L`, as in `launchers.json`
 //! update behind 3           what remora knows about a newer remora of itself: `behind N`
 //!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`
 //! ```
@@ -63,6 +65,8 @@ pub struct Scenario {
     pub nested: Vec<(String, String)>,
     /// Worktrees off the board: name, branch.
     pub others: Vec<(String, Option<String>)>,
+    /// Launchers for `L`.
+    pub launchers: Vec<crate::board::Launcher>,
     /// Where updating remora itself stands, when the scenario says.
     pub update: Option<crate::hub::Update>,
 }
@@ -116,6 +120,7 @@ impl Scenario {
         let mut nested = Vec::new();
         let mut update = None;
         let mut others = Vec::new();
+        let mut launchers = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let err = |what: String| format!("line {}: {what}", n + 1);
             if line.trim().is_empty() || line.starts_with('#') {
@@ -162,6 +167,13 @@ impl Scenario {
                 let mut words = rest.split_whitespace();
                 let name = words.next().unwrap_or("").to_string();
                 others.push((name, words.next().map(str::to_string)));
+                continue;
+            }
+            if let Some(json) = line.strip_prefix("launcher ") {
+                let value: serde_json::Value =
+                    serde_json::from_str(json).map_err(|e| err(e.to_string()))?;
+                let mut one = crate::board::Launcher::parse_all(&serde_json::json!([value]));
+                launchers.push(one.pop().ok_or_else(|| err("not a launcher".into()))?);
                 continue;
             }
             if let Some(rest) = line.strip_prefix("update ") {
@@ -243,6 +255,7 @@ impl Scenario {
             nested,
             update,
             others,
+            launchers,
         })
     }
 
@@ -277,6 +290,7 @@ impl Scenario {
                 .map(|(name, branch)| (folder(name), branch.clone()))
                 .collect(),
         );
+        hub.set_launchers(self.launchers.clone());
         if let Some(update) = &self.update {
             hub.set_update(update.clone());
         }

@@ -165,6 +165,7 @@ impl Control {
     pub fn refresh(&mut self) {
         use crate::hub::Update;
         self.ui.others = others(&self.hub);
+        self.ui.launchers = self.hub.launchers();
         let update = self.hub.update();
         let note = update.note();
         if note != self.ui.update {
@@ -183,6 +184,9 @@ impl Control {
         }
         // What find offers off the board, as it is now, not as last drawn.
         self.ui.others = others(&self.hub);
+        if cmd == Cmd::Launch {
+            self.ui.launchers = self.hub.launchers();
+        }
         self.follow();
         let list = self.hub.list();
         let tiles = crate::board::items(&list);
@@ -1065,6 +1069,60 @@ worktree spare spike/search
         ctl.ui.mode = Mode::Overview;
         run(&mut ctl, "agent cancel");
         assert_eq!(started(&ctl), now);
+        for s in ctl.hub.list() {
+            s.kill();
+        }
+        ctl.hub.cleanup();
+    }
+
+    #[test]
+    fn shift_l_starts_an_agent_from_a_pasted_link_by_the_launcher_picked() {
+        let root = std::env::temp_dir().join("remora-test").join("ctl-launch");
+        let _ = std::fs::remove_dir_all(&root);
+        let here = root.join("shop");
+        std::fs::create_dir_all(&here).unwrap();
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        // A stand-in for Claude Code that only shows how it was called.
+        let echo = crate::session::default_command();
+        hub.set_agent_program(Some(vec![echo[0].clone()]));
+        hub.spawn(&[], Some(&here)).unwrap();
+        hub.set_launchers(crate::board::Launcher::parse_all(&serde_json::json!([
+            {"label": "Help", "match": "https://chat.example.com/t/", "prompt": "/thread-helper {url}"},
+            {"label": "Analyze", "match": "https://chat.example.com/t/", "prompt": "/analyze {url} {text}", "model": "haiku"},
+        ])));
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        let newest = |ctl: &Control| ctl.hub.list().iter().map(|s| s.id).max().unwrap();
+        let before = newest(&ctl);
+
+        run(&mut ctl, "launch");
+        assert!(ctl.ui.input.as_ref().unwrap().launch);
+        assert!(ctl.ui.paste("https://example.org/nope\n"));
+        run(&mut ctl, "open");
+        assert_eq!(newest(&ctl), before, "no launcher takes it: nothing starts");
+        assert!(ctl.ui.input.is_some(), "the line stays, to fix the link");
+
+        run(&mut ctl, "cancel launch");
+        ctl.ui.paste("https://chat.example.com/t/C1/p2");
+        run(&mut ctl, "type:+why+red down open");
+        assert!(
+            newest(&ctl) > before,
+            "Enter starts it: {:?}",
+            ctl.ui.message
+        );
+        let list = ctl.hub.list();
+        let made = list
+            .iter()
+            .find(|s| s.id == newest(&ctl))
+            .unwrap()
+            .command
+            .join(" ");
+        assert!(made.contains("--model haiku"), "{made}");
+        assert!(
+            made.ends_with("/analyze https://chat.example.com/t/C1/p2 why red"),
+            "{made}"
+        );
+        assert_eq!(ctl.ui.mode, Mode::Focus, "it shows the new agent");
         for s in ctl.hub.list() {
             s.kill();
         }

@@ -239,3 +239,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     only. Where room is short the badge's most pressing word beats the worktree's full
     name, parent and branch, since it says whether the work needs you. Left out on
     purpose: PRs without a terminal, stages, review threads, PR lights.
+
+54. **Launchers are the user's file, not the repository's** (#47). The earlier
+    app's helpers started skills from a pasted link; those skills and prompts belong to a
+    team. remora only matches the link and types the prompt the user wrote into
+    `launchers.json` in the state folder; scenarios and tests use made-up launchers.
+    JSON, not TOML, because `serde_json` is already there. Left out for now: the
+    earlier app's "Helpers" group (a helper stands in the worktree it was started in,
+    like any agent), its `modes` (write two launchers), and reading a chat thread for a
+    title.

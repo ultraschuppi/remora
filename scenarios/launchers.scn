@@ -1,0 +1,13 @@
+# Launchers (`L`): paste a link, pick how an agent starts from it. The launchers come
+# from `launchers.json` in the state folder; here they are made up.
+#
+# Image:
+#   remora shot --scenario scenarios/launchers.scn --at 3000 --do "launch type:https://chat.example.com/t/C1/p2+why+is+it+red down" --out launchers.png
+
+launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
+launcher {"label":"Analyze","match":"https://chat.example.com/t/","prompt":"/analyze-thread {url} {text}","model":"opus"}
+launcher {"label":"Steward","match":"https://code.example.com/acme/shop/pull/{n}","prompt":"/steward {n}"}
+
+session shop 80x20
+^0 {"hook_event_name":"Stop","cwd":"/home/me/src/shop"}
+@0 \e[1m> add a search box\e[0m\n\n\e[32m●\e[0m Done: the search box is in place.\n

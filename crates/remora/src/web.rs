@@ -119,6 +119,8 @@ struct Board {
     update: Option<String>,
     /// The worktrees off the board, for find.
     others: Vec<Other>,
+    /// The user's launchers, for `L`.
+    launchers: Vec<crate::board::Launcher>,
     /// True once the connection to the host is gone.
     closed: bool,
 }
@@ -135,6 +137,7 @@ impl Board {
             return;
         };
         self.update = value["update"].as_str().map(str::to_string);
+        self.launchers = crate::board::Launcher::parse_all(&value["launchers"]);
         self.others = value["others"]
             .as_array()
             .into_iter()
@@ -310,6 +313,7 @@ impl App {
         // News about remora itself: in the header while it holds, said once when it comes
         // (not while an update runs), as in the window.
         self.ui.others = self.board.borrow().others.clone();
+        self.ui.launchers = self.board.borrow().launchers.clone();
         if let Some(key) = self.wanted_key.clone() {
             let board = self.board.borrow();
             if let Some(i) = board.mirrors.iter().position(|m| m.group.key == key) {
@@ -500,6 +504,8 @@ impl ApplicationHandler<()> for App {
             self.title = title;
         }
         let pasted = self.pasted.borrow_mut().take();
+        // An open line takes the paste: a link for `L`, say.
+        let pasted = pasted.filter(|text| !self.ui.paste(text));
         if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
             let bytes = paste_bytes(&text, self.bracketed(id));
             self.input(id, &bytes);

@@ -68,6 +68,119 @@ pub struct Item {
 /// takes these names as aliases for the newest of each.
 pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
 
+/// A way to start an agent from a pasted link (`L`): the user's own rule, from
+/// `launchers.json` in the state folder. The repository holds none: a team keeps its
+/// skills and prompts there, not in remora.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launcher {
+    pub label: String,
+    /// The start of the link, literal, with holes like `{n}`. A hole takes one or more of
+    /// `A-Z a-z 0-9 . _ -`. The link may go on after it.
+    pub pattern: String,
+    /// The first prompt, with `{url}`, `{text}` (the words after the link) and the holes.
+    pub prompt: String,
+    /// One of `MODELS`; None for Claude Code's own default.
+    pub model: Option<&'static str>,
+}
+
+impl Launcher {
+    /// The launchers of a `launchers.json`: a list of `{"label", "match", "prompt",
+    /// "model"}`. An entry with a field missing, a hole not closed, or a model not in
+    /// `MODELS` is left out.
+    pub fn parse_all(value: &serde_json::Value) -> Vec<Launcher> {
+        let one = |v: &serde_json::Value| {
+            let text = |k: &str| v[k].as_str().map(str::to_string).filter(|t| !t.is_empty());
+            let model = match v["model"].as_str() {
+                None | Some("default") => None,
+                Some(m) => Some(MODELS.iter().copied().find(|x| *x == m)?),
+            };
+            let l = Launcher {
+                label: text("label")?,
+                pattern: text("match")?,
+                prompt: text("prompt")?,
+                model,
+            };
+            pieces(&l.pattern)?;
+            Some(l)
+        };
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(one)
+            .collect()
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "label": self.label,
+            "match": self.pattern,
+            "prompt": self.prompt,
+            "model": self.model.unwrap_or("default"),
+        })
+    }
+
+    /// The first prompt for this line (a link, then words if wanted), or None when the
+    /// link does not fit the pattern.
+    pub fn prompt_for(&self, line: &str) -> Option<String> {
+        let line = line.trim();
+        let (url, text) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let mut holes = vec![
+            ("url".to_string(), url.to_string()),
+            ("text".into(), text.trim().into()),
+        ];
+        let mut rest = url;
+        for (literal, hole) in pieces(&self.pattern)? {
+            rest = rest.strip_prefix(literal.as_str())?;
+            if let Some(name) = hole {
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c)))
+                    .unwrap_or(rest.len());
+                if end == 0 {
+                    return None;
+                }
+                holes.push((name, rest[..end].to_string()));
+                rest = &rest[end..];
+            }
+        }
+        // ponytail: one pass per hole, so a value that holds `{x}` may be filled again;
+        // fine while the values are links and the user's own words.
+        let mut prompt = self.prompt.clone();
+        for (name, value) in holes {
+            prompt = prompt.replace(&format!("{{{name}}}"), &value);
+        }
+        Some(prompt.trim().to_string())
+    }
+}
+
+/// A pattern as literal text, each followed by the name of a hole (none after the last).
+fn pieces(pattern: &str) -> Option<Vec<(String, Option<String>)>> {
+    let mut out = Vec::new();
+    let mut rest = pattern;
+    while let Some(i) = rest.find('{') {
+        let end = rest[i..].find('}')? + i;
+        let name = &rest[i + 1..end];
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        out.push((rest[..i].to_string(), Some(name.to_string())));
+        rest = &rest[end + 1..];
+    }
+    if rest.contains('}') {
+        return None;
+    }
+    out.push((rest.to_string(), None));
+    Some(out)
+}
+
+/// The launchers that take this line, with their prompts.
+pub fn launches<'a>(launchers: &'a [Launcher], line: &str) -> Vec<(&'a Launcher, String)> {
+    launchers
+        .iter()
+        .filter_map(|l| Some((l, l.prompt_for(line)?)))
+        .collect()
+}
+
 /// A worktree of the repository that is not on the board: remora did not make it, no
 /// terminal of remora's worked in it, and nobody brought it in. Find (`/`) offers it.
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +307,8 @@ pub enum Cmd {
     Find,
     /// Open the line that makes a new worktree.
     NewWork,
+    /// Open the line that starts an agent from a pasted link, by the user's launchers.
+    Launch,
     /// A character typed into the open line, the last one taken back, the line left.
     Char(char),
     Erase,
@@ -233,6 +348,7 @@ impl Cmd {
             "back" => Cmd::Back,
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
+            "launch" => Cmd::Launch,
             "erase" => Cmd::Erase,
             "cancel" => Cmd::Cancel,
             _ => {
@@ -438,6 +554,43 @@ pub fn window_title(states: &[State]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launcher_takes_the_links_its_pattern_fits_and_fills_the_prompt() {
+        let all = Launcher::parse_all(&serde_json::json!([
+            {"label": "Help", "match": "https://chat.example.com/t/", "prompt": "/thread-helper {url} {text}"},
+            {"label": "Steward", "match": "https://code.example.com/acme/shop/pull/{n}", "prompt": "/steward {n}", "model": "opus"},
+            {"label": "no prompt", "match": "https://x.example/"},
+            {"label": "bad model", "match": "https://x.example/", "prompt": "p", "model": "gpt"},
+            {"label": "open hole", "match": "https://x.example/{n", "prompt": "p"},
+        ]));
+        assert_eq!(all.len(), 2, "broken entries are left out: {all:?}");
+        let fits = |line: &str| -> Vec<(String, String)> {
+            launches(&all, line)
+                .into_iter()
+                .map(|(l, p)| (l.label.clone(), p))
+                .collect()
+        };
+        assert_eq!(
+            fits("https://chat.example.com/t/C1/p2  please   look"),
+            [(
+                "Help".into(),
+                "/thread-helper https://chat.example.com/t/C1/p2 please   look".into()
+            )]
+        );
+        assert_eq!(
+            fits("https://code.example.com/acme/shop/pull/42/files"),
+            [("Steward".into(), "/steward 42".into())],
+            "the link may go on after the pattern"
+        );
+        assert_eq!(all[1].model, Some("opus"));
+        assert!(
+            fits("https://code.example.com/acme/shop/pull/").is_empty(),
+            "an empty hole"
+        );
+        assert!(fits("https://elsewhere.example/").is_empty());
+        assert!(fits("").is_empty());
+    }
 
     fn screen(cols: u16, text: &str) -> vt100::Parser {
         let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();

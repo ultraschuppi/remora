@@ -113,6 +113,8 @@ pub fn overview_cmd(key: &Key) -> Cmd {
         Key::Named(NamedKey::ArrowRight) => Cmd::Right,
         Key::Named(NamedKey::ArrowUp) => Cmd::Up,
         Key::Named(NamedKey::ArrowDown) => Cmd::Down,
+        // Shift+L: `l` moves right.
+        Key::Character(s) if s.as_str() == "L" => Cmd::Launch,
         Key::Character(s) => match s.to_lowercase().as_str() {
             "h" => Cmd::Left,
             "l" => Cmd::Right,
