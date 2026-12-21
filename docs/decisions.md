@@ -309,3 +309,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     there too, and the strip's "needs you" no longer repeats the key. Agreed next: one
     letter per action, the same on the board and with Ctrl+Shift in a terminal; then
     ordering and joining a worktree's terminals instead of the side-by-side toggle.
+
+61. **A merged pull request says how far its deploy got, as a badge word** (#67; decision 53
+    left stages out as rows). Only when `.remora/pr.json` names `deploys`, from GitHub
+    Actions alone: the newest green run of each stage's workflow, and GitHub's compare of
+    the merge with that run's commit. The furthest stage that has the merge wins (a
+    hotfix straight to live); `not deployed` only once the first stage was read; a failed
+    read or a 404 is `?` (a 404 is kept until the run's commit changes), never the last
+    answer. A newer run is compared again, so a rollback takes the word back. The last
+    stage turns the badge green and ends the questions for that merge. remora does not
+    try to detect a workflow that deploys another ref than its own commit: the README
+    says a stage's workflow must not.

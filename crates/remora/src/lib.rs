@@ -12,6 +12,8 @@ pub mod control;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cost;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod deploy;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod git;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hooks;

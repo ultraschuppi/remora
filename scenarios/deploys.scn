@@ -1,0 +1,28 @@
+# How far a merged pull request got, from the deploy stages a repository names in
+# `.remora/pr.json` (`"deploys"`). All names are made up.
+#
+# Image:  remora shot --scenario scenarios/deploys.scn --at 2000 --out deploys.png
+
+session header 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/header"}
+branch feat/header
+%0 {"number":41,"state":"merged","deployed":{"none":true}}
+@0 \e[1m> make the header sticky\e[0m\n\nMerged. Waiting for the deploy to test.\n
+
+session invoices 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/invoices"}
+branch feat/invoices
+%0 {"number":42,"state":"merged","deployed":{"on":"test"}}
+@0 \e[1m> split invoices\e[0m\n\nOn test. Next: try it there.\n
+
+session search 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+branch feat/search
+%0 {"number":39,"state":"merged","deployed":{"on":"staging","unknown":"live"}}
+@0 \e[1m> index titles\e[0m\n\nOn staging.\n
+
+session login 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/login"}
+branch fix/login
+%0 {"number":37,"state":"merged","deployed":{"on":"live","last":true}}
+@0 \e[1m> fix the login loop\e[0m\n\nLive since this morning.\n
