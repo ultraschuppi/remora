@@ -1876,9 +1876,10 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// Waits for the update thread to leave `Running`.
+    /// Waits for the update thread to leave `Running`: up to a minute, since on some
+    /// machines (a virus scanner, say) every git call takes seconds, even a local pull.
     fn settled(hub: &Hub) -> Update {
-        for _ in 0..200 {
+        for _ in 0..2400 {
             match hub.update() {
                 Update::Running(_) => std::thread::sleep(Duration::from_millis(25)),
                 done => return done,
