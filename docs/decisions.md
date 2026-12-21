@@ -162,3 +162,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     was built from.
     There is no key for updating or restarting (the owner's call): the header names the
     command for the next step, and news is said once in the footer when it comes.
+45. **The board shows remora's own worktrees, not every worktree of the repository**
+    (changes 24). A repository used for a while has hundreds of worktrees from other
+    tools; showing them all buried the user's own work on the first start. A worktree
+    is remora's own when remora made it, a terminal of remora's worked in it (noted when
+    the worktree watcher sees it), or the user brought it in through find. The list is
+    `own-worktrees.json` in the state folder; worktrees in `worktrees.json` (made by
+    remora before the list existed) count too. The start folder and its repository's
+    main worktree are always shown. The rest are counted in the header and offered by
+    find only once something is typed, never as tiles or lights. `x` on a dormant tile
+    takes it off the list for good; the worktree is never touched. `--all-worktrees`
+    gives the old behaviour; there `x` hides for the run, as before.

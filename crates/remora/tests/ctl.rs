@@ -213,3 +213,47 @@ fn the_browser_view_hears_about_a_newer_remora_with_the_list() {
     );
     assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn the_browser_view_finds_worktrees_off_the_board_and_brings_one_in() {
+    use tungstenite::client::IntoClientRequest;
+    let (hub, web) = board();
+    let dir = std::path::PathBuf::from("/home/me/src/shop-wt/spike cache");
+    hub.set_others(vec![(dir.clone(), Some("spike/cache".into()))]);
+    let mut request = format!("ws://127.0.0.1:{}/ws", web.port)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    let here = format!("http://127.0.0.1:{}", web.port);
+    headers.insert("Origin", here.parse().unwrap());
+    headers.insert("Sec-WebSocket-Protocol", web.key().parse().unwrap());
+    let stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
+    let (mut ws, _) = tungstenite::client(request, stream).unwrap();
+    let list = next_list(&mut ws, |_| true);
+    let others = list["others"].as_array().unwrap();
+    assert_eq!(others.len(), 1);
+    assert_eq!(others[0]["name"], "spike cache");
+    assert_eq!(others[0]["branch"], "spike/cache");
+    let key = others[0]["key"].as_str().unwrap().to_string();
+    // A folder name with a space comes through whole.
+    ws.send(tungstenite::Message::text(format!("bring {key}")))
+        .unwrap();
+    let on_board = next_list(&mut ws, |list| {
+        list["sessions"].as_array().unwrap().len() == 3
+    });
+    assert!(on_board["others"].as_array().unwrap().is_empty());
+    assert_eq!(hub.list().len(), 3);
+}
+
+/// The next list of sessions the browser view gets that `wanted` accepts.
+fn next_list(ws: &mut tungstenite::WebSocket<TcpStream>, wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let message = ws.read().unwrap();
+        let Ok(list) = serde_json::from_str::<Value>(message.to_text().unwrap_or("")) else {
+            continue;
+        };
+        if list["sessions"].is_array() && wanted(&list) {
+            return list;
+        }
+    }
+}

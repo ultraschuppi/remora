@@ -1,7 +1,7 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{items, Cmd, Effect, Item, Span, State, Tile, Tone};
+use crate::board::{items, Cmd, Effect, Item, Other, Span, State, Tile, Tone};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -153,6 +153,8 @@ pub struct Ui {
     pub confirm_quit: Option<String>,
     /// What the header says about a newer remora: "update: 3 new commits".
     pub update: Option<String>,
+    /// The worktrees of the repository that are not on the board, for find.
+    pub others: Vec<Other>,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
@@ -178,6 +180,7 @@ impl Ui {
             confirm_close: false,
             confirm_quit: None,
             update: None,
+            others: Vec::new(),
             message: None,
             toggle_key: "ctrl+tab",
             selection: None,
@@ -431,7 +434,7 @@ impl Ui {
         let m = r.metrics(px);
         let pad = (12.0 * s).round();
         let found = if input.find {
-            find(list, &input.text)
+            find_all(list, &self.others, &input.text)
         } else {
             Vec::new()
         };
@@ -487,10 +490,28 @@ impl Ui {
             return;
         }
         let pick = input.pick.min(rows.saturating_sub(1));
-        for (row, i) in found.iter().take(8).enumerate() {
+        for (row, found) in found.iter().take(8).enumerate() {
             if row == pick {
                 r.rect(bx, y - pad * 0.25, bw, m.ch + pad * 0.5, DEFAULT_BG, 1.0);
             }
+            let i = match found {
+                Found::Tile(i) => i,
+                Found::Other(j) => {
+                    // Not on the board: no light of its own, only where it is.
+                    let other = &self.others[*j];
+                    let mut x = bx + pad;
+                    x += r.text(x, y, px, DIM, mark(State::Dormant)) + m.cw;
+                    x += r.text(x, y, px, TEXT, &clip(&other.name, 28)) + m.cw * 2.0;
+                    let text = match &other.branch {
+                        Some(branch) => format!("not on the board  {branch}"),
+                        None => "not on the board".to_string(),
+                    };
+                    let room = ((bx + bw - pad - x) / m.cw).max(0.0) as usize;
+                    r.text(x, y, px, DIM, &clip(&text, room));
+                    y += m.ch + pad * 0.5;
+                    continue;
+                }
+            };
             let state = sessions[*i].state();
             let mut x = bx + pad;
             x += r.text(x, y, px, light(state), mark(state)) + m.cw;
@@ -745,6 +766,12 @@ impl Ui {
                     x += r.text(x, y, px, TEXT, &format!("{count} {word}")) + m.cw * 3.0;
                 }
             }
+            // The worktrees left off the board: counted, never a tile or a light each.
+            if !self.others.is_empty() {
+                let n = self.others.len();
+                let what = if n == 1 { "worktree" } else { "worktrees" };
+                r.text(x, y, px, DIM, &format!("{n} other {what}: / to find"));
+            }
             // News about remora itself, at the right end: never a light, never loud.
             if let Some(note) = &self.update {
                 let note = clip(note, 60);
@@ -775,7 +802,7 @@ impl Ui {
                 message.clone()
             } else if states[self.cursor] == State::Dormant {
                 // A worktree nobody is in: what can be started there.
-                "enter shell here   a agent here   w new worktree off it   x hide   / find   tab next waiting".to_string()
+                "enter shell here   a agent here   w new worktree off it   x off the board   / find   tab next waiting".to_string()
             } else {
                 format!(
                     "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   w new worktree   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last",
@@ -843,16 +870,17 @@ impl Ui {
             }
             Cmd::Up => input.pick = input.pick.saturating_sub(1),
             Cmd::Down => {
-                let last = find(items, &input.text).len().clamp(1, 8) - 1;
+                let last = find_all(items, &self.others, &input.text).len().clamp(1, 8) - 1;
                 input.pick = (input.pick + 1).min(last);
             }
             Cmd::Cancel | Cmd::Toggle => self.input = None,
             Cmd::Open if input.find => {
-                let found = find(items, &input.text);
+                let found = find_all(items, &self.others, &input.text);
                 let pick = input.pick.min(found.len().saturating_sub(1));
                 self.input = None;
                 match found.get(pick) {
-                    Some(i) => self.land(*i, items, now),
+                    Some(Found::Tile(i)) => self.land(*i, items, now),
+                    Some(Found::Other(j)) => return Effect::BringIn(*j),
                     None => self.message = Some("nothing found".into()),
                 }
             }
@@ -1075,11 +1103,48 @@ impl Ui {
 /// The tiles a few typed words fit: every word must be in the title, the worktree's name
 /// or its branch.
 pub fn find(items: &[Item], text: &str) -> Vec<usize> {
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let words = words(text);
     let fits = |item: &Item| {
         let branch = item.group.branch.as_deref().unwrap_or("");
-        let hay = format!("{} {} {branch}", item.title, item.group.name).to_lowercase();
-        words.iter().all(|word| hay.contains(word.as_str()))
+        fits(
+            &words,
+            &format!("{} {} {branch}", item.title, item.group.name),
+        )
     };
     (0..items.len()).filter(|i| fits(&items[*i])).collect()
+}
+
+/// What find offers: a tile on the board, or a worktree that is not on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Found {
+    Tile(usize),
+    Other(usize),
+}
+
+/// The tiles a few typed words fit, then the worktrees off the board they fit (by
+/// folder or branch). Those only once something is typed: there may be hundreds.
+pub fn find_all(items: &[Item], others: &[Other], text: &str) -> Vec<Found> {
+    let mut found: Vec<Found> = find(items, text).into_iter().map(Found::Tile).collect();
+    let words = words(text);
+    if !words.is_empty() {
+        found.extend(
+            (0..others.len())
+                .filter(|j| {
+                    let o = &others[*j];
+                    let branch = o.branch.as_deref().unwrap_or("");
+                    fits(&words, &format!("{} {branch}", o.name))
+                })
+                .map(Found::Other),
+        );
+    }
+    found
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_lowercase).collect()
+}
+
+fn fits(words: &[String], hay: &str) -> bool {
+    let hay = hay.to_lowercase();
+    words.iter().all(|word| hay.contains(word.as_str()))
 }

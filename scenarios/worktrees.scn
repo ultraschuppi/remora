@@ -2,6 +2,15 @@
 # and worktrees nobody is in. All names are made up.
 #
 # Image:    remora shot --scenario scenarios/worktrees.scn --at 9000 --out worktrees.png
+# Find off the board:
+#   remora shot --scenario scenarios/worktrees.scn --at 9000 --do "find type:spike" --out find.png
+
+# Worktrees of the repository that remora has nothing to do with: counted, not shown.
+other agent-a1f3 worktree-agent-a1f3
+other agent-b72c worktree-agent-b72c
+other spike-cache spike/cache
+other spike-index spike/index
+other old-release release/2.3
 
 session shell 80x20
 ^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop"}

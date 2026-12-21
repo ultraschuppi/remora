@@ -40,6 +40,15 @@ pub struct Hub {
     home: Option<PathBuf>,
     /// Worktrees the user hid for this run.
     hidden: Mutex<Vec<PathBuf>>,
+    /// remora's own worktrees, by group key: made here, worked in from here, or brought
+    /// in by the user. Only these get a tile (unless `all_worktrees`).
+    own: Mutex<Vec<String>>,
+    /// Where `own` is kept between runs.
+    own_file: Mutex<Option<PathBuf>>,
+    /// True to give every worktree of the repository a tile, as remora once did.
+    all_worktrees: AtomicBool,
+    /// The worktrees of the repositories around that are not on the board, with branch.
+    others: Mutex<Vec<(PathBuf, Option<String>)>>,
     /// True once remora is closing: the saved list stays as it is.
     frozen: AtomicBool,
     /// Where `persist` writes.
@@ -119,6 +128,7 @@ impl Hub {
         if let Ok(dir) = crate::server::state_dir() {
             let _ = std::fs::create_dir_all(&dir);
             self.load_parents(dir.join("worktrees.json"));
+            self.load_own(dir.join("own-worktrees.json"));
         }
         let weak = Arc::downgrade(self);
         let home = self.home.clone();
@@ -159,6 +169,10 @@ impl Hub {
             requests: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
+            own: Mutex::new(Vec::new()),
+            own_file: Mutex::new(None),
+            all_worktrees: AtomicBool::new(false),
+            others: Mutex::new(Vec::new()),
             frozen: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
@@ -204,6 +218,7 @@ impl Hub {
         }
         std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
         git::add_worktree(&base, name, &dir)?;
+        self.mark_own(&dir);
         // From the main worktree it stands on its own; from any other, under that one.
         if !git::same_dir(&base, &main) {
             self.set_parent(&dir, &base);
@@ -239,6 +254,77 @@ impl Hub {
             }
         }
         *self.parents_file.lock().unwrap() = Some(file);
+    }
+
+    /// Reads which worktrees are remora's own, and keeps the file for later changes. The
+    /// worktrees remora made before it kept this list count too: those it noted as
+    /// coming from another.
+    pub fn load_own(&self, file: PathBuf) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let mut own: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+        for child in self.parents.lock().unwrap().keys() {
+            if !own.contains(child) {
+                own.push(child.clone());
+            }
+        }
+        *self.own.lock().unwrap() = own;
+        *self.own_file.lock().unwrap() = Some(file);
+    }
+
+    fn save_own(&self) {
+        let Some(file) = self.own_file.lock().unwrap().clone() else {
+            return;
+        };
+        let own = self.own.lock().unwrap();
+        let _ = std::fs::write(file, json!(&*own).to_string());
+    }
+
+    /// Counts a worktree as remora's own from now on, this run and the next.
+    pub fn mark_own(&self, dir: &Path) {
+        let key = group_key(dir);
+        let mut own = self.own.lock().unwrap();
+        if own.contains(&key) {
+            return;
+        }
+        own.push(key);
+        drop(own);
+        self.save_own();
+    }
+
+    fn is_own(&self, dir: &Path) -> bool {
+        self.all_worktrees.load(Ordering::Relaxed)
+            || self.own.lock().unwrap().contains(&group_key(dir))
+    }
+
+    /// Gives every worktree of the repository a tile, not only remora's own.
+    pub fn set_all_worktrees(&self, all: bool) {
+        self.all_worktrees.store(all, Ordering::Relaxed);
+    }
+
+    /// The worktrees around that are not on the board, with their branch.
+    pub fn others(&self) -> Vec<(PathBuf, Option<String>)> {
+        self.others.lock().unwrap().clone()
+    }
+
+    /// Sets the worktrees off the board; for scenarios, whose folders are made up.
+    pub fn set_others(&self, others: Vec<(PathBuf, Option<String>)>) {
+        *self.others.lock().unwrap() = others;
+    }
+
+    /// Puts a worktree off the board on it, for good: its tile, selected by the caller.
+    /// `key` is its group key.
+    pub fn bring_in(&self, key: &str) -> Option<Arc<Session>> {
+        let (dir, branch) = {
+            let mut others = self.others.lock().unwrap();
+            let i = others.iter().position(|(d, _)| group_key(d) == key)?;
+            others.remove(i)
+        };
+        self.mark_own(&dir);
+        self.hidden
+            .lock()
+            .unwrap()
+            .retain(|d| !git::same_dir(d, &dir));
+        Some(self.add_dormant(&dir, branch.as_deref()))
     }
 
     /// Says that one worktree came from another, so it is shown under it.
@@ -467,11 +553,19 @@ impl Hub {
         Ok(session)
     }
 
-    /// Closes a session. A dormant tile is only hidden, for this run; its worktree is
+    /// Closes a session. A dormant tile leaves the board: for good when it was one of
+    /// remora's own worktrees (find brings it back), else for this run. Its worktree is
     /// not touched.
     pub fn close(&self, session: &Session) {
         if let (true, Some(dir)) = (session.dormant, &session.start_dir) {
             self.hidden.lock().unwrap().push(dir.clone());
+            let key = group_key(dir);
+            let mut own = self.own.lock().unwrap();
+            if own.contains(&key) {
+                own.retain(|k| *k != key);
+                drop(own);
+                self.save_own();
+            }
         }
         // The user closed it: forget it at once, not only after it has been gone a while.
         if let Some(file) = self.save_file.lock().unwrap().as_ref() {
@@ -922,8 +1016,30 @@ impl Hub {
                 }
             }
         }
-        let hidden = self.hidden.lock().unwrap().clone();
         let has = |list: &[PathBuf], dir: &Path| list.iter().any(|d| git::same_dir(d, dir));
+        // A worktree a terminal of remora's works in is remora's own from now on.
+        for dir in &live {
+            if has(&known, dir) {
+                self.mark_own(dir);
+            }
+        }
+        // Where remora started, and its repository's main worktree, are always shown.
+        let mut always: Vec<PathBuf> = home.iter().cloned().collect();
+        always.extend(
+            home.as_deref()
+                .and_then(|h| git::worktrees(h).into_iter().next()),
+        );
+        let shown = |dir: &Path| has(&always, dir) || self.is_own(dir);
+        let mut others = Vec::new();
+        known.retain(|dir| {
+            if shown(dir) || has(&live, dir) {
+                return true;
+            }
+            others.push((dir.clone(), git::branch_of(dir)));
+            false
+        });
+        *self.others.lock().unwrap() = others;
+        let hidden = self.hidden.lock().unwrap().clone();
         let mut changed = false;
         for s in sessions.iter().filter(|s| s.dormant && !s.exited()) {
             let dir = s.start_dir.clone().unwrap_or_default();
@@ -982,9 +1098,10 @@ mod tests {
     }
 
     #[test]
-    fn worktrees_without_a_terminal_get_a_tile_until_one_starts_there() {
+    fn with_all_worktrees_each_gets_a_tile_until_a_terminal_starts_there() {
         let (main, linked) = git::tests::repo("hub-worktrees");
         let hub = Hub::new(Clock::real(), || {});
+        hub.set_all_worktrees(true);
         let dormant = |hub: &Hub| -> Vec<String> {
             let list = hub.list();
             let tiles = list.iter().filter(|s| s.state() == State::Dormant);
@@ -1022,6 +1139,77 @@ mod tests {
         assert_eq!(dormant(&hub), ["shop-fix"]);
     }
 
+    #[test]
+    fn only_remoras_own_worktrees_get_a_tile_and_that_lasts() {
+        let (main, linked) = git::tests::repo("hub-own-worktrees");
+        for i in 0..40 {
+            add_linked(&main, &format!("w{i}"));
+        }
+        let own_file = main.parent().unwrap().join("own-worktrees.json");
+        let _ = std::fs::remove_file(&own_file);
+        // A remora that starts in the main worktree, as after a restart.
+        let start = || {
+            let hub = Hub::new(Clock::real(), || {});
+            hub.load_own(own_file.clone());
+            hub.sync_worktrees_from(Some(&main));
+            hub
+        };
+        let names = |hub: &Hub| -> Vec<String> {
+            let mut names: Vec<String> = hub.list().iter().map(|s| s.name.clone()).collect();
+            names.sort();
+            names
+        };
+
+        // A fresh start: only the main worktree, the 41 others are offered by find.
+        let hub = start();
+        assert_eq!(names(&hub), ["shop"]);
+        assert_eq!(hub.others().len(), 41);
+
+        // A terminal opens in a worktree: it is remora's own from now on.
+        let shell = hub.spawn(&[], Some(&linked)).unwrap();
+        hub.sync_worktrees_from(Some(&main));
+        shell.kill();
+        wait_for("the shell ended", || shell.exited());
+        hub.reap();
+        hub.sync_worktrees_from(Some(&main));
+        assert_eq!(names(&hub), ["shop", "shop-fix"]);
+        assert_eq!(hub.others().len(), 40);
+
+        // Brought in through find, by branch.
+        let others = crate::control::others(&hub);
+        let found = crate::ui::find_all(&[], &others, "feat/w17");
+        let [crate::ui::Found::Other(j)] = found[..] else {
+            panic!("{found:?}");
+        };
+        let tile = hub.bring_in(&others[j].key).unwrap();
+        assert_eq!(tile.name, "shop-w17");
+        assert!(!hub.sync_worktrees_from(Some(&main)));
+
+        // All of it is still there after a restart.
+        let hub = start();
+        assert_eq!(names(&hub), ["shop", "shop-fix", "shop-w17"]);
+
+        // Taken off the board: gone, also after a restart, and the worktree stays.
+        let tile = hub
+            .list()
+            .into_iter()
+            .find(|s| s.name == "shop-w17")
+            .unwrap();
+        hub.close(&tile);
+        hub.reap();
+        hub.sync_worktrees_from(Some(&main));
+        assert_eq!(names(&hub), ["shop", "shop-fix"]);
+        let hub = start();
+        assert_eq!(names(&hub), ["shop", "shop-fix"]);
+        assert!(main.parent().unwrap().join("shop-w17/.git").is_file());
+
+        // Show all, as remora once did.
+        hub.set_all_worktrees(true);
+        hub.sync_worktrees_from(Some(&main));
+        assert_eq!(hub.list().len(), 42);
+        assert!(hub.others().is_empty());
+    }
+
     /// Adds a linked worktree to a repository made by `git::tests::repo`.
     fn add_linked(main: &Path, name: &str) -> PathBuf {
         let dir = main.parent().unwrap().join(format!("shop-{name}"));
@@ -1045,6 +1233,7 @@ mod tests {
             add_linked(&main, &format!("w{i}"));
         }
         let hub = Hub::new(Clock::real(), || {});
+        hub.set_all_worktrees(true);
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(hub.list().len(), 42);
         let mut lookups = PrLookups::default();
@@ -1081,6 +1270,7 @@ mod tests {
     fn a_new_worktree_gets_its_tile_while_pull_requests_are_looked_up() {
         let (main, _) = git::tests::repo("hub-pr-slow");
         let hub = Hub::new(Clock::real(), || {});
+        hub.set_all_worktrees(true);
         hub.sync_worktrees_from(Some(&main));
         let tile = hub
             .list()
@@ -1409,6 +1599,8 @@ mod tests {
         assert!(sub.command.iter().all(|arg| arg != prompt));
         let names: Vec<String> = hub.list().iter().map(|s| s.group().name).collect();
         assert_eq!(names, ["shop", "feat-auth", "feat-auth-tests"]);
+        // Made here: remora's own, so its tile stays once its terminal is gone.
+        assert!(hub.is_own(&auth_dir) && hub.is_own(&sub.dir().unwrap()));
 
         // However the folder is written, a terminal there stands with the others.
         let dotted = main.join("..").join("shop-wt").join("feat-auth");

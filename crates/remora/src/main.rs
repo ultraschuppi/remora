@@ -14,10 +14,12 @@ use remora_ui::{app, server, shot};
 use serde_json::json;
 
 const HELP: &str = "\
-remora [--port N | --no-web] [--fresh] [--scenario FILE] [-- COMMAND...]
+remora [--port N | --no-web] [--fresh] [--all-worktrees] [--scenario FILE] [-- COMMAND...]
     Opens the window. With no COMMAND it starts again what ran when remora was
     last closed: a shell or Claude Code in each folder, agents with their
     conversations (claude --resume). --fresh starts with one new shell instead.
+    The board shows remora's own worktrees: made here, worked in from here, or
+    brought in with / find. --all-worktrees shows every worktree of the repository.
     With --scenario the terminals are scripted (see scenarios/).
 
     Ctrl+Tab          overview <-> the selected terminal (also Ctrl+Shift+H)
@@ -104,6 +106,7 @@ struct Args {
     steps: String,
     software: bool,
     fresh: bool,
+    all_worktrees: bool,
     out: Option<PathBuf>,
     input: Option<PathBuf>,
     scenario: Option<PathBuf>,
@@ -125,6 +128,7 @@ fn parse() -> Result<Args, String> {
         steps: String::new(),
         software: false,
         fresh: false,
+        all_worktrees: false,
         out: None,
         input: None,
         scenario: None,
@@ -150,6 +154,7 @@ fn parse() -> Result<Args, String> {
             "--port" => a.port = Some(num("--port", value("--port")?)? as u16),
             "--no-web" => a.web = false,
             "--fresh" => a.fresh = true,
+            "--all-worktrees" => a.all_worktrees = true,
             "--cols" => a.cols = num("--cols", value("--cols")?)?.clamp(2, 500) as u16,
             "--rows" => a.rows = num("--rows", value("--rows")?)?.clamp(1, 300) as u16,
             "--font-px" => a.font_px = num("--font-px", value("--font-px")?)? as f32,
@@ -254,6 +259,7 @@ fn run(a: Args) -> Result<(), String> {
             };
             let hub = Hub::with_hooks(Clock::real(), || {});
             hub.resize_all(a.cols, a.rows);
+            hub.set_all_worktrees(a.all_worktrees);
             // Listen first: a port that is taken stops remora before anything starts.
             let web = server::start_on(hub.clone(), a.port)?;
             match scenario {
@@ -308,7 +314,14 @@ fn run(a: Args) -> Result<(), String> {
                 None => Some(server::lock_state()?),
                 Some(_) => None,
             };
-            app::run(&a.command, a.web, a.port, scenario, !a.fresh)
+            app::run(
+                &a.command,
+                a.web,
+                a.port,
+                scenario,
+                !a.fresh,
+                a.all_worktrees,
+            )
         }
     }
 }

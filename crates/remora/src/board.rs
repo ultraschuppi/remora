@@ -64,6 +64,17 @@ pub struct Item {
     pub group: Group,
 }
 
+/// A worktree of the repository that is not on the board: remora did not make it, no
+/// terminal of remora's worked in it, and nobody brought it in. Find (`/`) offers it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Other {
+    /// Its folder's name.
+    pub name: String,
+    pub branch: Option<String>,
+    /// Its group key (`hub::group_key`), which names it to the hub.
+    pub key: String,
+}
+
 pub fn items<T: Tile>(tiles: &[T]) -> Vec<Item> {
     let item = |t: &T| Item {
         state: t.state(),
@@ -264,6 +275,8 @@ pub enum Effect {
     Close(usize),
     /// Quit remora: the user said yes to cutting off the turns that run.
     Quit,
+    /// Put the worktree at this index of `Ui::others` on the board, and select its tile.
+    BringIn(usize),
 }
 
 /// The text of a screen as it goes to the clipboard: the marked cells, or all that is shown,
