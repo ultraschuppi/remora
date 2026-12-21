@@ -85,18 +85,20 @@ on the PATH, name it in `REMORA_CLAUDE`.
 ## Agents from a link
 
 `L` (Shift+L) on the overview opens a line for a link: a chat thread, a pull request, a
-ticket. Paste it (`Ctrl+Shift+V`, on macOS `Cmd+V`) and add words if you want. Below the
+ticket. Paste it (`Ctrl+V`, on macOS `Cmd+V`) and add words if you want. Below the
 line stand your launchers that take the link, each with the first prompt it would give;
-arrows pick one, `Enter` starts Claude Code with that prompt and model beside the
-selected terminal (or in the worktree without one).
+arrows pick one, and the picked one's prompt stands under the list in full. `Enter`
+starts Claude Code with that prompt and model beside the selected terminal (or in the
+worktree without one).
 
-remora brings no launchers. They come from two places, read again each time, so an edit
-counts at once; a broken entry is left out:
+remora brings no launchers. They come from two places, read again when they change, so
+an edit counts at once; a broken entry is left out:
 
 - yours, in `launchers.json` in the state folder, offered everywhere (marked `mine`);
 - a repository's, in `.remora/launchers.json` of its worktree, offered only when a
   terminal of that worktree is selected (marked `repo`). Commit it, and the team has the
-  same launchers.
+  same launchers. A repository's prompt is someone else's words, so it is at most 400
+  characters and always shown whole before `Enter`.
 
     [
       {"label": "Help", "match": "https://chat.example.com/archives/",
@@ -225,7 +227,7 @@ you.
 | `Ctrl+Shift+L` | back to the terminal you were in before |
 | `Ctrl+Shift+W` | new worktree, with a first prompt for its agent |
 | `Ctrl+Shift+O` | open the browser view on the selected terminal |
-| `Ctrl+Shift+V` (macOS `Cmd+V`) | paste |
+| `Ctrl+Shift+V` (macOS `Cmd+V`) | paste (in an open line `Ctrl+V` too) |
 | `Shift+PageUp` / `Shift+PageDown` | scroll the terminal back and forth (typing returns to the end) |
 | drag with the mouse | mark text in the terminal in focus |
 | `Ctrl`+click (macOS `Cmd`+click) on a link | open it in the browser: `http`/`https` only, whole also where the terminal wrapped it |
