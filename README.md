@@ -50,7 +50,7 @@ anyway.
 
 remora is built from source; there are no downloads. The browser view shows the same notices. A build notes the commit, branch and
 folder of the checkout it came from (`remora --version`: `remora 0.1.0 (main 1a2b3c4)`).
-At start and once an hour remora runs `git fetch` there; when the branch has moved on
+At start and every ten minutes remora runs `git fetch` there; when the branch has moved on
 upstream, the overview's header says so at its right end (`3 new commits for remora:
 remora update`), and the footer says it once when it comes.
 
@@ -62,7 +62,7 @@ have not committed, and only moves the branch forward. Once built, the header sa
 agents are mid-turn). After the restart remora says once what came in.
 
 `remora auto-update on` lets remora do all of that by itself (`off` again; off unless
-turned on; kept in `settings.json` in its state folder). When the hourly fetch finds new
+turned on; kept in `settings.json` in its state folder). When the fetch finds new
 commits it pulls and builds, the header says `remora 4f2c9e1 is built: restart when
 idle`, and it restarts once no agent is in a turn, every agent resumed. A failed pull or
 build changes nothing that runs and only says why. A checkout switched to another branch
