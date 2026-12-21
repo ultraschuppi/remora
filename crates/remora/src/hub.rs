@@ -30,6 +30,8 @@ pub struct Hub {
     /// Where agent hooks of this run write their events, one file per session.
     hook_dir: Option<PathBuf>,
     next_viewer: AtomicU32,
+    /// How many browser views are open now.
+    open_viewers: AtomicU32,
     /// True once a window shows this hub.
     has_window: AtomicBool,
     /// What the command line asked of the window; the window picks it up when woken.
@@ -57,7 +59,11 @@ impl Hub {
 
     /// Like `new`, and also listens for agent hook events of the terminals it starts.
     pub fn with_hooks(clock: Arc<Clock>, wake: impl Fn() + Send + Sync + 'static) -> Arc<Hub> {
-        let dir = std::env::temp_dir().join(format!("remora-{}", std::process::id()));
+        // One folder per hub: `cleanup` takes it away, and must not take another's.
+        static HUBS: AtomicU32 = AtomicU32::new(0);
+        let n = HUBS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("remora-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         let dir = std::fs::create_dir_all(&dir).ok().map(|_| dir);
         let hub = Hub::build(clock, wake, dir);
         if hub.hook_dir.is_some() {
@@ -86,6 +92,15 @@ impl Hub {
         self.list().iter().all(|s| s.dormant)
     }
 
+    /// True when nothing runs any more and nobody can look: every terminal has ended
+    /// or is a tile without one, and no browser view is open. An ended terminal stays
+    /// on the board so its last words can be read, but with no view open there is
+    /// nobody to read them, so `remora serve` ends here.
+    pub fn done_unwatched(&self) -> bool {
+        self.open_viewers.load(Ordering::Relaxed) == 0
+            && self.list().iter().all(|s| s.dormant || s.exited())
+    }
+
     fn build(
         clock: Arc<Clock>,
         wake: impl Fn() + Send + Sync + 'static,
@@ -99,6 +114,7 @@ impl Hub {
             grid: Mutex::new((100, 30)),
             hook_dir,
             next_viewer: AtomicU32::new(1),
+            open_viewers: AtomicU32::new(0),
             has_window: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
@@ -359,17 +375,7 @@ impl Hub {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let settings = dir.join("claude-settings.json");
         let text = hooks::fragment(&exe.to_string_lossy()).to_string();
-        {
-            // Every hub of this process shares the file. Two writing at once can fail on
-            // Windows, and one being read must not be rewritten under it: write it once,
-            // one at a time.
-            static WRITING: Mutex<()> = Mutex::new(());
-            let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-            if std::fs::read_to_string(&settings).ok().as_deref() != Some(text.as_str()) {
-                std::fs::write(&settings, &text)
-                    .map_err(|e| format!("{}: {e}", settings.display()))?;
-            }
-        }
+        std::fs::write(&settings, text).map_err(|e| format!("{}: {e}", settings.display()))?;
         command.push("--settings".into());
         command.push(settings.to_string_lossy().to_string());
         if let Some(id) = resume {
@@ -572,11 +578,13 @@ impl Hub {
 
     /// A number for one more viewer of sessions (a browser view).
     pub fn new_viewer(&self) -> u32 {
+        self.open_viewers.fetch_add(1, Ordering::Relaxed);
         self.next_viewer.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Takes a viewer away from every session, when its view closes.
     pub fn drop_viewer(&self, viewer: u32) {
+        self.open_viewers.fetch_sub(1, Ordering::Relaxed);
         for s in self.list() {
             s.set_watched(viewer, false);
         }
@@ -1016,6 +1024,35 @@ mod tests {
         for s in hub.list().iter().chain(next.list().iter()) {
             s.kill();
         }
+    }
+
+    #[test]
+    fn nothing_running_and_nobody_looking_is_done() {
+        let hub = Hub::new(Clock::real(), || {});
+        // A program that ends by itself; `kill` would count as the user closing it.
+        let quick: Vec<String> = if cfg!(windows) {
+            ["cmd", "/c", "ping -n 2 127.0.0.1 >nul"]
+                .map(String::from)
+                .to_vec()
+        } else {
+            ["sh", "-c", "sleep 1"].map(String::from).to_vec()
+        };
+        let shell = hub.spawn(&quick, None).unwrap();
+        assert!(!hub.done_unwatched());
+        wait_for("the program ended", || shell.exited());
+        // Ended while nobody looked: its tile stays, so the board is not deserted...
+        hub.reap();
+        assert!(!hub.deserted());
+        // ...but with no view open, nobody could read it.
+        assert!(hub.done_unwatched());
+        // A browser view is open: the ended tile is there to be read.
+        let viewer = hub.new_viewer();
+        assert!(!hub.done_unwatched());
+        hub.drop_viewer(viewer);
+        assert!(hub.done_unwatched());
+        // Tiles without a terminal do not keep remora running either.
+        hub.add_dormant(&std::env::temp_dir(), None);
+        assert!(hub.done_unwatched());
     }
 
     /// A stand-in for Claude Code that takes any arguments and runs until killed.

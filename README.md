@@ -162,6 +162,8 @@ The web view needs one more build step:
 `remora ctl` talks to the remora of its state folder, through the local listener. The
 key for it is in a file only you can read (`instance.json` in remora's state folder).
 `remora serve` runs terminals without a window, for the browser view and `ctl` alone.
+It ends when the last terminal is closed, or once every program in it has ended while no
+browser view is open; with a view open, ended terminals stay there to be read.
 
 The state folder is `remora-terminals` in the system's place for app state
 (`%LOCALAPPDATA%`, `~/Library/Application Support`, `$XDG_STATE_HOME` or

@@ -136,3 +136,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     itself. The mark is saved again, so a second restart before the user goes on keeps
     it. Keeping terminals alive across restarts (a separate process) is the real fix;
     see the follow-up ticket.
+42. **`serve` ends when nothing runs and nobody looks.** An ended terminal stays on the
+    board so its last output can be read, which kept `serve` running forever when nobody
+    was watching. Now `serve` also ends once every terminal has ended (or is a tile
+    without one) and no browser view is open. The window keeps the old rule: it is
+    itself someone looking.
