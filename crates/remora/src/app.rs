@@ -162,8 +162,10 @@ impl ApplicationHandler<()> for App {
                 .then(server::sessions_file)
                 .and_then(Result::ok);
             let saved = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
-            let restored = saved.map_or(0, |text| self.ctl.hub.restore(&text));
-            if restored == 0 {
+            saved.map(|text| self.ctl.hub.restore(&text));
+            // Only a program named on the command line starts on its own. Otherwise the
+            // board shows the start folder's worktree, and the user starts what they want.
+            if !self.command.is_empty() {
                 if let Err(e) = self.ctl.hub.spawn(&self.command, None) {
                     eprintln!("remora: {e}");
                     event_loop.exit();
@@ -236,8 +238,9 @@ impl ApplicationHandler<()> for App {
                     .request_user_attention(Some(UserAttentionType::Informational));
             }
         }
-        // A session changed. When the last one ended, so does the app.
-        if self.ctl.reap() && self.gpu.is_some() {
+        // A session changed. When the program named on the command line has ended, so
+        // does the app; otherwise the board stays until the user closes it.
+        if self.ctl.reap() && !self.command.is_empty() && self.gpu.is_some() {
             event_loop.exit();
         }
         self.redraw();
@@ -374,7 +377,8 @@ pub fn run(
         },
         false => None,
     };
-    let mode = if scenario.is_some() {
+    // On the board; inside the terminal only of a program named on the command line.
+    let mode = if command.is_empty() || scenario.is_some() {
         Mode::Overview
     } else {
         Mode::Focus

@@ -783,6 +783,14 @@ impl Ui {
                 let selected = (*first..first + len).contains(&self.cursor);
                 self.heading(r, number + 1, *head, tiles, selected);
             }
+            // Nothing runs: one line on how to start, under the board.
+            if states.iter().all(|s| *s == State::Dormant) {
+                let bottom = plan.rects.iter().map(|r| r.y + r.h).fold(0.0, f32::max);
+                let x = plan.rects.first().map_or(margin, |r| r.x);
+                let text =
+                    "w new worktree with an agent  \u{b7}  a agent here  \u{b7}  n shell here";
+                r.text(x, (bottom + m.ch * 1.5).round(), px, DIM, text);
+            }
             for (i, session) in sessions.iter().enumerate() {
                 let hidden = states[i] == State::Dormant || (i == self.cursor && z != 0.0);
                 if !hidden {

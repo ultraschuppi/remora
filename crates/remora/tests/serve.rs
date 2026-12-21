@@ -83,7 +83,9 @@ fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
         .args(["serve"])
         .env("REMORA_STATE_DIR", &state)
         .current_dir(std::env::temp_dir())
+        // The new remora inherits these: a pipe would keep the test run waiting on it.
         .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
     wait_until("the first remora registered", || {
@@ -91,6 +93,9 @@ fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
     });
     let old = instance_pid(&state).unwrap();
     assert_eq!(old, first.id() as u64);
+    // Nothing starts on its own: open the shell, as the user would.
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
 
     let (ok, said) = ctl(&state, &["restart"]);
     assert!(ok, "{said}");
@@ -112,4 +117,45 @@ fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
     wait_until("the new remora ended", || {
         !state.join("instance.json").exists()
     });
+}
+
+#[test]
+fn a_fresh_start_runs_nothing_and_waits_with_the_start_folders_worktree() {
+    let root = std::env::temp_dir().join("remora-test").join("serve-empty");
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, repo) = (root.join("state"), root.join("shop"));
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve", "--fresh"])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(&repo)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let listed = || {
+        let (ok, text) = ctl(&state, &["list", "--json"]);
+        ok.then(|| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .flatten()
+    };
+    wait_until("the worktree tile", || {
+        listed().is_some_and(|l| l["sessions"].as_array().is_some_and(|s| s.len() == 1))
+    });
+    // Nothing runs, nobody looks, and still it waits: there was nothing to end yet.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "serve ended on its own"
+    );
+    let list = listed().unwrap();
+    let tile = &list["sessions"][0];
+    assert_eq!(tile["state"], "dormant", "{list}");
+    let _ = child.kill();
+    let _ = child.wait();
 }

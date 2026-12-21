@@ -228,8 +228,8 @@ impl Scenario {
                 script.events.push((at, event));
             }
         }
-        if scripts.is_empty() {
-            return Err("the scenario has no session".into());
+        if scripts.is_empty() && worktrees.is_empty() {
+            return Err("the scenario has no session and no worktree".into());
         }
         Ok(Scenario {
             scripts,
