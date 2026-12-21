@@ -258,6 +258,8 @@ pub struct Ui {
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
     pub toggle_key: &'static str,
+    /// The window with a browser view to open: the footer names `Ctrl+Shift+O`.
+    pub browser_key: bool,
     /// Text marked in the terminal in focus.
     pub selection: Option<Span>,
     /// Where the terminal in focus was last drawn: corner, cell size, rows and columns.
@@ -289,6 +291,7 @@ impl Ui {
             launchers: Vec::new(),
             message: None,
             toggle_key: "ctrl+tab",
+            browser_key: false,
             selection: None,
             term: std::cell::Cell::new(None),
             input: None,
@@ -924,6 +927,11 @@ impl Ui {
             0 => String::new(),
             n => format!("{n} lines back \u{b7} shift+pgdn   "),
         };
+        // In focus, what the user should read once stands first, until the next key.
+        let scrolled = match self.message.as_ref().filter(|_| selected && z >= 1.0) {
+            Some(message) => format!("{message}   {scrolled}"),
+            None => scrolled,
+        };
         let notice = match waiting {
             0 => String::new(),
             1 => "1 needs you \u{b7} ctrl+shift+j   ".to_string(),
@@ -1180,7 +1188,8 @@ impl Ui {
                 "enter shell here   a agent here   L link   w new worktree off it   x off the board   p parent   / find   tab next waiting".to_string()
             } else {
                 format!(
-                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   t thread   w new worktree   p parent   x close      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last   ctrl+shift+s side by side",
+                    "enter open   / find   1-9 worktree   tab next waiting   n shell   a agent   L link   t thread   w new worktree   p parent   x close{}      in a terminal:  {} overview   ctrl+shift+arrows switch   ctrl+shift+l last   ctrl+shift+s side by side",
+                    if self.browser_key { "   ctrl+shift+o browser" } else { "" },
                     self.toggle_key
                 )
             };

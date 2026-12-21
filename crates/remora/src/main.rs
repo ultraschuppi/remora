@@ -199,6 +199,8 @@ fn shot(a: Args) -> Result<(), String> {
         let mut player = scenario.start(&hub);
         let focus = a.view == "focus";
         let mut ctl = Control::new(hub, if focus { Mode::Focus } else { Mode::Overview });
+        // As the window usually runs: with its browser view.
+        ctl.ui.browser_key = true;
         ctl.ui.cursor = a.select;
         ctl.sync();
         let mut now = a.at_ms;
