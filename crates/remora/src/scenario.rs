@@ -23,7 +23,10 @@
 //! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
 //!                           a launcher for `L`, as in `launchers.json`
 //! update behind 3           what remora knows about a newer remora of itself: `behind N`
-//!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`
+//!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`;
+//!                           with auto update `waiting COMMIT`, `paused WHY`, and
+//!                           `restarting COMMIT` (the warning before the restart, from
+//!                           time 0; a scenario never restarts anything)
 //! ```
 //!
 //! Times work the same for all three kinds of line. Escapes in output text: `\e` (ESC),
@@ -69,6 +72,8 @@ pub struct Scenario {
     pub launchers: Vec<crate::board::Launcher>,
     /// Where updating remora itself stands, when the scenario says.
     pub update: Option<crate::hub::Update>,
+    /// The header shows the warning before a restart, as from time 0.
+    pub countdown: bool,
 }
 
 fn unescape(text: &str) -> Result<Vec<u8>, String> {
@@ -119,6 +124,7 @@ impl Scenario {
         let mut worktrees = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
+        let mut countdown = false;
         let mut others = Vec::new();
         let mut launchers = Vec::new();
         for (n, line) in text.lines().enumerate() {
@@ -190,11 +196,14 @@ impl Scenario {
                     "failed" => Update::Failed(text.into()),
                     "waiting" => Update::Waiting(text.into()),
                     "paused" => Update::Paused(text.into()),
-                    _ => {
-                        return Err(err(
-                            "expected `update behind|running|ready|failed|waiting|paused`".into(),
-                        ))
+                    "restarting" => {
+                        countdown = true;
+                        Update::Waiting(text.into())
                     }
+                    _ => return Err(err(
+                        "expected `update behind|running|ready|failed|waiting|paused|restarting`"
+                            .into(),
+                    )),
                 });
                 continue;
             }
@@ -254,6 +263,7 @@ impl Scenario {
             worktrees,
             nested,
             update,
+            countdown,
             others,
             launchers,
         })
@@ -293,6 +303,9 @@ impl Scenario {
         hub.set_launchers(self.launchers.clone());
         if let Some(update) = &self.update {
             hub.set_update(update.clone());
+        }
+        if self.countdown {
+            hub.show_countdown(0);
         }
         all.sort_by_key(|e| e.0);
         all

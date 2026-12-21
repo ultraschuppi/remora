@@ -78,8 +78,15 @@ pub struct Hub {
     parents_file: Mutex<Option<PathBuf>>,
     /// Set in tests: the program to start as Claude Code, or none at all.
     agent_program: Mutex<Option<Option<Vec<String>>>>,
-    /// A restart the user asked for: `Some(true)` waits until no agent is in a turn.
+    /// A restart the user asked for: `Some(true)` waits until no agent is in a turn and
+    /// the user is not busy in remora itself.
     restart: Mutex<Option<bool>>,
+    /// The user in remora itself: when they last pressed a key or clicked (clock ms), and
+    /// who has one of remora's own lines (`a`, `w`, `L`, find, parent) open: the window
+    /// as 0, a browser view as its viewer number.
+    activity: Mutex<(Option<u64>, std::collections::HashSet<u32>)>,
+    /// When the warning before a restart when idle began; None while it has not.
+    countdown: Mutex<Option<u64>>,
     /// What is known about a newer remora in its source checkout.
     update: Mutex<Update>,
     /// The checkout an update pulls and builds. Only a real run sets it (`watch_updates`):
@@ -212,6 +219,8 @@ impl Hub {
             parents_file: Mutex::new(None),
             agent_program: Mutex::new(None),
             restart: Mutex::new(None),
+            activity: Mutex::new((None, std::collections::HashSet::new())),
+            countdown: Mutex::new(None),
             update: Mutex::new(Update::None),
             update_source: Mutex::new(None),
         })
@@ -1028,13 +1037,76 @@ impl Hub {
         self.wake();
     }
 
-    /// True once a restart was asked for and may happen now.
+    /// True once a restart was asked for and may happen now. One that waits for idle
+    /// needs every turn ended, no line of remora's open, `RESTART_CALM_MS` without a key
+    /// in remora, and then `RESTART_WARN_MS` of warning in the header with none either.
     pub fn restart_due(&self) -> bool {
-        match *self.restart.lock().unwrap() {
-            Some(true) => self.in_turn().is_empty(),
-            Some(false) => true,
-            None => false,
+        let wanted = *self.restart.lock().unwrap();
+        match wanted {
+            Some(false) => return true,
+            None => return false,
+            Some(true) => {}
         }
+        let now = self.clock.now();
+        let (last, open) = {
+            let activity = self.activity.lock().unwrap();
+            (activity.0, !activity.1.is_empty())
+        };
+        let calm = last.is_none_or(|at| now.saturating_sub(at) >= RESTART_CALM_MS);
+        let mut countdown = self.countdown.lock().unwrap();
+        if open || !calm || !self.in_turn().is_empty() {
+            *countdown = None;
+            return false;
+        }
+        match *countdown {
+            None => {
+                *countdown = Some(now);
+                drop(countdown);
+                self.wake();
+                false
+            }
+            Some(from) => now.saturating_sub(from) >= RESTART_WARN_MS,
+        }
+    }
+
+    /// A key or click in remora (the window or a browser view): a restart when idle
+    /// waits for calm again, and a warning that runs stops.
+    pub fn note_input(&self) {
+        self.activity.lock().unwrap().0 = Some(self.clock.now());
+        *self.countdown.lock().unwrap() = None;
+    }
+
+    /// Whether one of remora's own lines is open in the window (`who` 0) or a browser view
+    /// (its viewer number): a restart when idle waits until none is.
+    pub fn set_line_open(&self, who: u32, open: bool) {
+        let mut activity = self.activity.lock().unwrap();
+        match open {
+            true => activity.1.insert(who),
+            false => activity.1.remove(&who),
+        };
+        drop(activity);
+        if open {
+            *self.countdown.lock().unwrap() = None;
+        }
+    }
+
+    /// The warning as if it began at `from`, with no restart asked for: for scenarios,
+    /// which show it but never restart anything.
+    pub fn show_countdown(&self, from: u64) {
+        *self.countdown.lock().unwrap() = Some(from);
+    }
+
+    /// The header's warning while a restart when idle counts down.
+    pub fn restart_note(&self) -> Option<String> {
+        let from = (*self.countdown.lock().unwrap())?;
+        let left = RESTART_WARN_MS.saturating_sub(self.clock.now().saturating_sub(from));
+        let secs = left.div_ceil(1000).max(1);
+        Some(match self.update() {
+            Update::Waiting(commit) => {
+                format!("restarting for {commit} in {secs} s: any key waits")
+            }
+            _ => format!("restarting in {secs} s: any key waits"),
+        })
     }
 
     /// Whether a restart waits for agents to finish their turns.
@@ -1183,6 +1255,11 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 }
 
 /// How long a pull request that was looked up counts as known.
+/// How long remora waits after the last key in it before a restart when idle.
+pub const RESTART_CALM_MS: u64 = 30_000;
+/// How long the header warns before that restart; a key in that time puts it off.
+pub const RESTART_WARN_MS: u64 = 10_000;
+
 /// The longest prompt a repository's launcher may have.
 const REPO_PROMPT: usize = 400;
 
@@ -1856,7 +1933,14 @@ mod tests {
         assert!(hub.restart_waiting());
         assert!(!hub.restart_due(), "an agent is in a turn");
         agent.hook(r#"{"hook_event_name":"Stop"}"#);
-        assert!(hub.restart_due(), "every turn ended");
+        assert!(!hub.restart_due(), "every turn ended: the warning starts");
+        assert!(
+            hub.restart_note().unwrap().contains(&commit),
+            "{:?}",
+            hub.restart_note()
+        );
+        hub.clock.set(hub.clock.now() + RESTART_WARN_MS);
+        assert!(hub.restart_due(), "and then it restarts");
         // The next look leaves a waiting update alone.
         hub.look_for_update(Some(3), true, &branch, builder(true));
         assert_eq!(hub.update(), Update::Waiting(commit));
@@ -2131,6 +2215,51 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_when_idle_waits_for_the_user_and_warns_first() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.clock.set(1000);
+        hub.request_restart(true);
+        // A line of remora's open (here the window's): no restart, however long.
+        hub.set_line_open(0, true);
+        hub.clock.set(1000 + 10 * RESTART_CALM_MS);
+        assert!(!hub.restart_due());
+        assert_eq!(hub.restart_note(), None, "no warning either");
+        // Sent or cancelled: then the calm time after the last key.
+        hub.note_input();
+        hub.set_line_open(0, false);
+        let closed = hub.clock.now();
+        hub.clock.set(closed + RESTART_CALM_MS - 1);
+        assert!(!hub.restart_due(), "not calm yet");
+        hub.clock.set(closed + RESTART_CALM_MS);
+        assert!(!hub.restart_due(), "calm: the warning starts");
+        let note = hub.restart_note().unwrap();
+        assert!(note.contains("in 10 s: any key waits"), "{note}");
+        hub.clock.set(closed + RESTART_CALM_MS + 4_000);
+        assert!(hub.restart_note().unwrap().contains("in 6 s"));
+        // A key during the warning puts the restart off to the next calm time.
+        hub.note_input();
+        assert_eq!(hub.restart_note(), None);
+        let key = hub.clock.now();
+        hub.clock.set(key + RESTART_WARN_MS);
+        assert!(!hub.restart_due(), "calm again first");
+        hub.clock.set(key + RESTART_CALM_MS);
+        assert!(!hub.restart_due(), "then the warning again");
+        hub.clock.set(key + RESTART_CALM_MS + RESTART_WARN_MS);
+        assert!(hub.restart_due(), "and then the restart");
+
+        // A browser view's line holds it up too, until that view closes it or goes.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.request_restart(true);
+        hub.set_line_open(7, true);
+        hub.clock.set(RESTART_CALM_MS + RESTART_WARN_MS);
+        assert!(!hub.restart_due());
+        hub.set_line_open(7, false);
+        assert!(!hub.restart_due(), "the warning");
+        hub.clock.set(2 * (RESTART_CALM_MS + RESTART_WARN_MS));
+        assert!(hub.restart_due());
+    }
+
+    #[test]
     fn a_restart_when_idle_waits_for_every_turn_to_end() {
         let hub = Hub::new(Clock::fixed(), || {});
         let busy = hub.add_scripted("busy", 40, 10);
@@ -2143,6 +2272,8 @@ mod tests {
         busy.hook(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#);
         assert!(!hub.restart_due());
         busy.hook(r#"{"hook_event_name":"Stop"}"#);
+        assert!(!hub.restart_due(), "first the warning");
+        hub.clock.set(RESTART_WARN_MS);
         assert!(hub.restart_due());
         // At once, whoever works.
         busy.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);

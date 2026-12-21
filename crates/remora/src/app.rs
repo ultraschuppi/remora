@@ -199,6 +199,10 @@ impl ApplicationHandler<()> for App {
             if let Some(news) = crate::update::news_since_last_run() {
                 self.ctl.ui.message = Some(news);
             }
+            // A line that was open when remora restarted, with what was typed in it.
+            if let Ok(dir) = crate::server::state_dir() {
+                self.ctl.restore_line(&dir.join("line.json"));
+            }
         }
         self.ctl.refresh();
         self.ctl.sync();
@@ -216,10 +220,21 @@ impl ApplicationHandler<()> for App {
             event_loop.exit();
             return;
         }
+        let waiting = self.ctl.hub.restart_waiting();
+        if waiting {
+            // A restart waits for calm, then counts down in the header.
+            self.ctl.refresh();
+        }
         let hub = &self.ctl.hub;
         if self.ctl.ui.animating(hub.clock.now()) {
             self.redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
+        } else if waiting {
+            // Look again soon, so the countdown ticks and the restart comes on time.
+            self.redraw();
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(500),
+            ));
         } else if hub.list().iter().any(|s| s.state() == State::Working) {
             // "Working" ends by time alone, so look again soon.
             event_loop.set_control_flow(ControlFlow::WaitUntil(
@@ -295,6 +310,7 @@ impl ApplicationHandler<()> for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.ctl.hub.note_input();
                 self.apply(Cmd::Click(self.mouse.0, self.mouse.1));
                 self.drag_from = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
             }
@@ -322,6 +338,8 @@ impl ApplicationHandler<()> for App {
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // Typing into a terminal counts too: a restart when idle waits for calm.
+                self.ctl.hub.note_input();
                 if self.shortcut(&event) {
                     return;
                 }
@@ -429,6 +447,10 @@ pub fn run(
         .map_err(|e| format!("event loop: {e}"));
     let restart = hub.restart_due();
     if restart {
+        // What was being typed in remora's own line comes back after the restart.
+        if let Ok(dir) = crate::server::state_dir() {
+            app.ctl.save_line(&dir.join("line.json"));
+        }
         hub.freeze_and_save();
     } else {
         hub.freeze();

@@ -269,3 +269,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     that takes the keys keeps the "N need you" notice, since columns must not hide
     which session needs you. The browser view does not size ptys, so there the columns
     are scaled.
+
+57. **Idle means the user too, and a restart when idle warns first** (#55; corrects 52).
+    Auto update restarted while the owner typed a prompt in remora's own line, and the
+    prompt was lost. A restart when idle (auto update and `ctl restart --when-idle`)
+    now also waits for no open line of remora's, in the window or any browser view, and
+    30 s with no key or click; then the header counts down 10 s, and a key or click
+    puts it off to the next calm. Typing into a terminal counts as a key. A forced
+    restart (`--yes`) keeps the open line in `line.json` in the state folder, and the
+    next remora opens it again, once. Scenarios can show the warning
+    (`update restarting COMMIT`) but never ask for a restart, since a scenario can run
+    in a live window.

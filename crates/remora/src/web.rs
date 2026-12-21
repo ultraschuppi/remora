@@ -237,6 +237,10 @@ struct App {
     wanted_key: Option<String>,
     /// True after asking the host for a new session: zoom into it when it shows up.
     follow_new: bool,
+    /// When this view last told the host the user is busy (ms), and whether it said a
+    /// line of its own is open: a restart when idle waits for calm in every view.
+    busy_sent: Option<u64>,
+    line_sent: bool,
     newest: u32,
     /// The cell where the mouse button went down in the terminal in focus.
     drag_from: Option<(u16, u16)>,
@@ -369,6 +373,19 @@ impl App {
     }
 
     fn apply(&mut self, cmd: Cmd) {
+        // At most once a second: the user is busy here.
+        let at = self.now();
+        if self.busy_sent.is_none_or(|t| at.saturating_sub(t) >= 1000) && self.send("busy") {
+            self.busy_sent = Some(at);
+        }
+        self.apply_cmd(cmd);
+        let open = self.ui.input.is_some();
+        if open != self.line_sent && self.send(if open { "line open" } else { "line closed" }) {
+            self.line_sent = open;
+        }
+    }
+
+    fn apply_cmd(&mut self, cmd: Cmd) {
         self.reconcile();
         let (tiles, ids): (Vec<Item>, Vec<u32>) = {
             let board = self.board.borrow();
@@ -770,6 +787,8 @@ pub fn start() -> Result<(), JsValue> {
         wanted: field("s=").parse().ok(),
         wanted_key: None,
         follow_new: false,
+        busy_sent: None,
+        line_sent: false,
         newest: 0,
         watching: 0,
         drag_from: None,
