@@ -160,6 +160,8 @@ pub enum Cmd {
     Yes,
     /// The window is asked to close: quit, or ask first when agents are in a turn.
     Quit,
+    /// Pick what the selected worktree stands under.
+    Parent,
     /// Any key that means nothing here. It still cancels a pending question.
     Other,
     /// Go to the next session that waits for the user; failing that, the next unseen one.
@@ -217,6 +219,7 @@ impl Cmd {
             "close" => Cmd::Close,
             "yes" => Cmd::Yes,
             "quit" => Cmd::Quit,
+            "parent" => Cmd::Parent,
             "other" => Cmd::Other,
             "next" => Cmd::Next,
             "new" => Cmd::New,
@@ -281,6 +284,20 @@ pub enum Effect {
     Quit,
     /// Put the worktree at this index of `Ui::others` on the board, and select its tile.
     BringIn(usize),
+    /// What the worktree of the tile at this index stands under, as the user chose
+    /// (`Ui::chosen_parent`).
+    Parent(usize),
+}
+
+/// The user's choice of what a worktree stands under.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parent {
+    /// No choice: remora's own rules decide.
+    Automatic,
+    /// At the top, whatever the rules would say.
+    None,
+    /// Under the group with this key.
+    Group(String),
 }
 
 /// The text of a screen as it goes to the clipboard: the marked cells, or all that is shown,

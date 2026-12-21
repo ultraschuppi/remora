@@ -191,3 +191,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
     the owner's call: in the same folder, the longest other name followed by `-` that
     begins the name. Known parents win over folders, folders over names. Parents are
     saved on every change and forgotten when the worktree's folder is gone.
+48. **The user's choice of parent beats every rule** (#30). `p` opens a picker:
+    Automatic, No parent, or any group but the worktree and those under it. A choice,
+    No parent included, wins over known parents, folders and names; Automatic deletes
+    it. Kept in `parent-choices.json` apart from `worktrees.json`, so the rules keep
+    learning underneath and Automatic gives back what they know now. A loop is refused
+    in the hub too, not only left out of the list, because the browser can send any
+    group.

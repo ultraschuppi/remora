@@ -115,7 +115,9 @@ stand together by folder.
   Claude Code's own choice); remora offers the last one picked first, and an agent that
   comes back after a restart keeps its model. `remora ctl worktree NAME --model sonnet`
   does the same from the command line. It stands under the
-  worktree it was made off.
+  worktree it was made off. `p` on a worktree picks what it stands under by hand:
+  **Automatic** (remora's own rules), **No parent**, or another worktree, never one
+  that stands under it. The choice beats every rule and is kept across restarts.
   remora never removes a worktree.
 
 Getting around, in the overview or from inside a terminal:
@@ -174,7 +176,7 @@ you.
 | `Ctrl+C` while text is marked | copy it (otherwise it goes to the program, as always) |
 | `Ctrl+Shift+C` (macOS `Cmd+C`) | copy the marked text; with nothing marked, everything the terminal shows |
 | `Ctrl` with `+` `-` `0` | text size |
-| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `w` new worktree, `x` close |
+| in the overview | arrows or `hjkl` move, `Enter` opens, `Tab` next waiting, `/` find, `1`-`9` worktree, `n` shell and `a` agent in the selected worktree, `w` new worktree, `p` pick its parent, `x` close |
 | on a worktree without a terminal | `Enter` shell there, `a` agent there, `x` hide it |
 
 ## Build and run
