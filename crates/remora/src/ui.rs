@@ -2,8 +2,8 @@
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
 use crate::board::{
-    items, launches, usd, Badge, Cmd, Effect, Item, Launcher, Other, Parent, Span, State, Tile,
-    Tone, MODELS,
+    items, launches, usd, Badge, Base, Cmd, Effect, Item, Launcher, Other, Parent, Span, State,
+    Tile, Tone, MODELS,
 };
 use crate::render::{Renderer, DEFAULT_BG};
 
@@ -183,6 +183,8 @@ pub struct Input {
     /// For a new worktree or agent: the model it starts with, 0 for Claude Code's own
     /// default, else 1 + an index into `MODELS`.
     pub model: usize,
+    /// For a new worktree: where it comes off from. Each line starts at `Base::Here`.
+    pub base: Base,
 }
 
 impl Input {
@@ -394,12 +396,16 @@ fn line_keys(input: &Input) -> Vec<Hint> {
         true => "start it",
         false => "make it",
     };
-    vec![
+    let mut keys = vec![
         hint("enter", enter, 0),
         hint("tab", format!("model: {model}"), 1),
-        cancel,
-        paste,
-    ]
+    ];
+    // A new worktree also picks where it comes off from.
+    if !input.agent {
+        keys.push(hint("shift+tab", format!("from: {}", input.base.name()), 1));
+    }
+    keys.extend([cancel, paste]);
+    keys
 }
 
 pub struct Ui {
@@ -441,6 +447,8 @@ pub struct Ui {
     pub submitted: Option<String>,
     /// The model chosen with it; None for Claude Code's own default.
     pub submitted_model: Option<&'static str>,
+    /// For a new worktree: where it comes off from.
+    pub submitted_base: Base,
     /// What the user picked for a worktree to stand under, until its owner takes it.
     pub chosen_parent: Option<Parent>,
     /// The model chosen last time, offered first next time (0: the default).
@@ -469,6 +477,7 @@ impl Ui {
             input: None,
             submitted: None,
             submitted_model: None,
+            submitted_base: Base::Here,
             chosen_parent: None,
             last_model: 0,
             anim: None,
@@ -867,7 +876,11 @@ impl Ui {
             Vec::new()
         };
         let rows = found.len().min(8);
-        let bw = (m.cw * 72.0 + 2.0 * pad).min(w - 4.0 * pad);
+        // The line for a new worktree says more on its second row: where it comes off
+        // from, the model and their keys.
+        let new_work = !input.find && !input.agent && !input.parent && !input.launch;
+        let chars = if new_work { 96.0 } else { 72.0 };
+        let bw = (m.cw * chars + 2.0 * pad).min(w - 4.0 * pad);
         let fits = match input.launch {
             true => launches(&self.launchers, here(list, self.cursor), &input.text),
             false => Vec::new(),
@@ -1001,9 +1014,16 @@ impl Ui {
             let place = from.unwrap_or_else(|| "here".into());
             let text = match input.agent {
                 true => format!("in {place}    tab  model: {model}    enter  start it"),
-                false => format!(
-                    "off {place}    tab  model: {model}    enter  make it    no prompt: a shell"
-                ),
+                false => {
+                    let off = match input.base {
+                        Base::Here => place,
+                        Base::Main => "the main worktree".into(),
+                        Base::Origin => "origin, fetched first".into(),
+                    };
+                    format!(
+                        "off {off}   shift+tab  from   tab  model: {model}   enter  make it   no prompt: a shell"
+                    )
+                }
             };
             r.text(
                 bx + pad,
@@ -1731,6 +1751,10 @@ impl Ui {
                     None => Effect::Start(true),
                 };
             }
+            // In the line for a new worktree, Shift+Tab picks where it comes off from.
+            Cmd::Base if !input.find && !input.agent && !input.parent && !input.launch => {
+                input.base = input.base.next()
+            }
             // In the line for a new worktree, Tab (and the arrows) pick the model.
             Cmd::Up if !input.find => {
                 input.model = (input.model + MODELS.len()) % (MODELS.len() + 1)
@@ -1766,11 +1790,12 @@ impl Ui {
             }
             Cmd::Open => {
                 let text = input.text.trim().to_string();
-                let (model, chosen) = (input.model_name(), input.model);
+                let (model, chosen, base) = (input.model_name(), input.model, input.base);
                 self.input = None;
                 if !text.is_empty() {
                     self.submitted = Some(text);
                     self.submitted_model = model;
+                    self.submitted_base = base;
                     self.last_model = chosen;
                     return Effect::NewWork(self.cursor);
                 }
@@ -1878,6 +1903,7 @@ impl Ui {
                     text: String::new(),
                     pick: 0,
                     model: self.last_model,
+                    base: Base::Here,
                 });
                 return Effect::None;
             }
@@ -1892,6 +1918,7 @@ impl Ui {
                     text: String::new(),
                     pick: 0,
                     model: 0,
+                    base: Base::Here,
                 });
                 return Effect::None;
             }
@@ -1906,6 +1933,7 @@ impl Ui {
                     text: String::new(),
                     pick: 0,
                     model: 0,
+                    base: Base::Here,
                 });
                 return Effect::None;
             }
@@ -1921,6 +1949,7 @@ impl Ui {
                             text: String::new(),
                             pick: 0,
                             model: 0,
+                            base: Base::Here,
                         })
                     }
                     None => self.message = Some("not in a worktree".into()),
@@ -1937,6 +1966,7 @@ impl Ui {
                     text: String::new(),
                     pick: 0,
                     model: self.last_model,
+                    base: Base::Here,
                 });
                 return Effect::None;
             }
@@ -2588,10 +2618,16 @@ mod tests {
         let mut ui = Ui::new(Mode::Overview, 1.0);
         ui.apply(Cmd::NewWork, &items, 1200.0, 800.0, 0);
         let line = ui.bottom(&items);
-        assert_eq!(keys_of(&line.hints), ["enter", "tab", "esc", "ctrl+v"]);
+        assert_eq!(
+            keys_of(&line.hints),
+            ["enter", "tab", "shift+tab", "esc", "ctrl+v"]
+        );
         assert_eq!(line.hints[1].does, "model: default");
+        assert_eq!(line.hints[2].does, "from: here");
         ui.apply(Cmd::Down, &items, 1200.0, 800.0, 0);
         assert_eq!(ui.bottom(&items).hints[1].does, "model: opus");
+        ui.apply(Cmd::Base, &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.bottom(&items).hints[2].does, "from: main");
         ui.apply(Cmd::Cancel, &items, 1200.0, 800.0, 0);
         ui.apply(Cmd::Find, &items, 1200.0, 800.0, 0);
         assert_eq!(

@@ -413,16 +413,25 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                             .err()
                     }
                     ("work", Some(id)) => {
-                        // `work ID MODEL NAME PROMPT...`: a new worktree with its first
-                        // prompt, for an agent on this model (`default`: Claude's own).
+                        // `work ID MODEL [from:BASE] NAME PROMPT...`: a new worktree with
+                        // its first prompt, for an agent on this model (`default`: Claude's
+                        // own), off `here`, `main` or `origin` (`board::Base`).
                         let rest = text.splitn(3, ' ').nth(2).unwrap_or("").trim();
                         let (model, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+                        let (base, rest) = match rest.strip_prefix("from:") {
+                            Some(r) => {
+                                let (b, r) = r.split_once(' ').unwrap_or((r, ""));
+                                (crate::board::Base::parse(b).unwrap_or_default(), r)
+                            }
+                            None => (crate::board::Base::Here, rest),
+                        };
                         let (name, prompt) =
                             rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                         let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
                         let model = crate::board::MODELS.iter().copied().find(|m| *m == model);
                         let from = beside(hub, Some(id));
-                        hub.new_worktree(from.as_deref(), name, prompt, model).err()
+                        hub.new_worktree(from.as_deref(), name, prompt, model, base)
+                            .err()
                     }
                     // `start ID shell` or `start ID agent [MODEL [PROMPT...]]`.
                     ("start", Some(id)) => {
@@ -579,7 +588,11 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             let name = text("name").ok_or("worktree needs a name")?;
             let prompt = text("prompt").filter(|p| !p.trim().is_empty());
             let model = text("model").filter(|m| !m.is_empty());
-            let session = hub.new_worktree(from.as_deref(), name, prompt, model)?;
+            let base = match text("base") {
+                Some(b) => crate::board::Base::parse(b).ok_or("base is here, main or origin")?,
+                None => crate::board::Base::Here,
+            };
+            let session = hub.new_worktree(from.as_deref(), name, prompt, model, base)?;
             hub.wake();
             let dir = session.dir().map(|d| d.to_string_lossy().to_string());
             Ok(json!({ "id": session.id, "dir": dir, "link": web.link(session.id) }))

@@ -332,6 +332,8 @@ pub enum Cmd {
     Find,
     /// Open the line that makes a new worktree.
     NewWork,
+    /// In that line: the next place the new worktree comes off from (`Base`).
+    Base,
     /// Open the line that starts an agent from a pasted link, by the user's launchers.
     Launch,
     /// Open the review thread that the selected tile's pull request links to.
@@ -379,6 +381,7 @@ impl Cmd {
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
             "launch" => Cmd::Launch,
+            "base" => Cmd::Base,
             "thread" => Cmd::Thread,
             "keys" => Cmd::Keys,
             "erase" => Cmd::Erase,
@@ -415,6 +418,43 @@ impl Cmd {
                 }
             }
         })
+    }
+}
+
+/// Where a new worktree comes off from: what the selected worktree has checked out (and
+/// it stands under that one), what the repository's main worktree has checked out, or
+/// origin's default branch, fetched first (both stand under the main worktree).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Base {
+    #[default]
+    Here,
+    Main,
+    Origin,
+}
+
+impl Base {
+    /// The next one, round and round.
+    pub fn next(self) -> Base {
+        match self {
+            Base::Here => Base::Main,
+            Base::Main => Base::Origin,
+            Base::Origin => Base::Here,
+        }
+    }
+
+    /// As the browser view and `remora ctl` name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Base::Here => "here",
+            Base::Main => "main",
+            Base::Origin => "origin",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Base> {
+        [Base::Here, Base::Main, Base::Origin]
+            .into_iter()
+            .find(|b| b.name() == text)
     }
 }
 

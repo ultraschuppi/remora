@@ -249,6 +249,7 @@ impl Control {
             "find": input.find, "parent": input.parent, "agent": input.agent,
             "launch": input.launch, "text": input.text, "model": input.model,
             "at": input.at.is_some(), "worktree": key(self.ui.cursor),
+            "base": input.base.name(),
         });
         let _ = std::fs::write(file, line.to_string());
     }
@@ -287,6 +288,11 @@ impl Control {
                 .to_string(),
             pick: 0,
             model: v.get("model").and_then(|m| m.as_u64()).unwrap_or(0) as usize,
+            base: v
+                .get("base")
+                .and_then(|b| b.as_str())
+                .and_then(crate::board::Base::parse)
+                .unwrap_or_default(),
         });
         self.ui.mode = Mode::Overview;
         // Where the line was: the selection follows it from here on.
@@ -319,7 +325,11 @@ impl Control {
                 let from = list.get(i).and_then(|s| s.group_dir());
                 let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
                 let model = self.ui.submitted_model.take();
-                match self.hub.new_worktree(from.as_deref(), name, prompt, model) {
+                let base = std::mem::take(&mut self.ui.submitted_base);
+                match self
+                    .hub
+                    .new_worktree(from.as_deref(), name, prompt, model, base)
+                {
                     Ok(session) => {
                         self.focus(session.id);
                     }
@@ -1095,6 +1105,31 @@ worktree spare spike/search
         assert_eq!(list[ctl.ui.cursor].name, "spike-cache");
         assert_eq!(ctl.ui.mode, Mode::Overview);
         assert_eq!(ctl.ui.others.len(), 1);
+    }
+
+    #[test]
+    fn shift_tab_in_the_new_worktree_line_picks_where_it_comes_off_from_once() {
+        use crate::board::Base;
+        let mut ctl = work();
+        run(&mut ctl, "new-work type:fix/x");
+        let base = |ctl: &Control| ctl.ui.input.as_ref().unwrap().base;
+        assert_eq!(base(&ctl), Base::Here, "the selected worktree first");
+        run(&mut ctl, "base");
+        assert_eq!(base(&ctl), Base::Main);
+        run(&mut ctl, "base");
+        assert_eq!(base(&ctl), Base::Origin);
+        run(&mut ctl, "base");
+        assert_eq!(base(&ctl), Base::Here, "round again");
+        // Typing and the model are left alone.
+        run(&mut ctl, "base down");
+        assert_eq!(ctl.ui.input.as_ref().unwrap().text, "fix/x");
+        assert_eq!(base(&ctl), Base::Main);
+        // Each line starts at the default again.
+        run(&mut ctl, "cancel new-work");
+        assert_eq!(base(&ctl), Base::Here);
+        // The agent line has no base.
+        run(&mut ctl, "cancel agent base");
+        assert_eq!(base(&ctl), Base::Here);
     }
 
     #[test]

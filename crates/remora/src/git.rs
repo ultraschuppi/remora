@@ -452,12 +452,20 @@ fn deployed_of(dir: &Path, v: &Value, rules: &PrRules) -> Option<crate::deploy::
 
 /// Makes a worktree at `dir` with a new branch, off what `base` has checked out. The one
 /// place where remora runs git itself: it asks git rather than writing git's files.
-pub fn add_worktree(base: &Path, branch: &str, dir: &Path) -> Result<(), String> {
+/// A new branch in a new worktree at `dir`, made in the repository of `base`: from what
+/// `base` has checked out, or from `start` (a commit or a ref such as `origin/main`).
+pub fn add_worktree(
+    base: &Path,
+    branch: &str,
+    dir: &Path,
+    start: Option<&str>,
+) -> Result<(), String> {
     let mut git = std::process::Command::new("git");
     git.arg("-C")
         .arg(base)
         .args(["worktree", "add", "-b", branch])
         .arg(dir)
+        .args(start)
         .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -473,6 +481,56 @@ pub fn add_worktree(base: &Path, branch: &str, dir: &Path) -> Result<(), String>
     let said = String::from_utf8_lossy(&out.stderr);
     let last = said.lines().last().unwrap_or("git worktree add failed");
     Err(last.trim_start_matches("fatal: ").to_string())
+}
+
+/// Origin's default branch, fetched now: `origin/main`, say. Its name comes from
+/// `origin/HEAD`, else `origin/main` or `origin/master` as they are there. A fetch that
+/// fails is said, never passed over: the user asked for what origin has now.
+pub fn fetch_origin_default(dir: &Path) -> Result<String, String> {
+    let quiet = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(dir).args(args);
+        // Never wait for someone to type a password.
+        git.env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            git.creation_flags(0x0800_0000);
+        }
+        git.output()
+    };
+    let named = quiet(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|r| r.starts_with("origin/"));
+    let found = named.or_else(|| {
+        ["origin/main", "origin/master"]
+            .into_iter()
+            .find(|r| {
+                quiet(&["rev-parse", "--verify", "--quiet", r]).is_ok_and(|o| o.status.success())
+            })
+            .map(str::to_string)
+    });
+    let Some(full) = found else {
+        return Err(
+            "origin has no main branch here: no origin/HEAD, origin/main or origin/master".into(),
+        );
+    };
+    let branch = full.trim_start_matches("origin/");
+    let out = quiet(&["fetch", "--quiet", "origin", branch])
+        .map_err(|e| format!("git could not be started: {e}"))?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let last = said
+            .lines()
+            .last()
+            .unwrap_or("")
+            .trim_start_matches("fatal: ");
+        return Err(format!("could not fetch {full}: {last}"));
+    }
+    Ok(full)
 }
 
 #[cfg(test)]

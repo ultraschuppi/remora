@@ -133,8 +133,10 @@ pub fn encode(ev: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<V
 
 /// The command a key means in the overview.
 /// What a key means while the line is open: text, and the few keys that end or steer it.
-pub fn line_cmd(key: &Key) -> Cmd {
+/// A key in an open line. Shift+Tab picks where a new worktree comes off from.
+pub fn line_cmd(key: &Key, shift: bool) -> Cmd {
     match key {
+        Key::Named(NamedKey::Tab) if shift => Cmd::Base,
         Key::Named(NamedKey::Enter) => Cmd::Open,
         Key::Named(NamedKey::Escape) => Cmd::Cancel,
         Key::Named(NamedKey::Backspace) => Cmd::Erase,

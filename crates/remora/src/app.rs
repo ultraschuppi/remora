@@ -96,7 +96,7 @@ impl App {
                 }
                 return true;
             }
-            self.apply(keys::line_cmd(&event.logical_key));
+            self.apply(keys::line_cmd(&event.logical_key, self.mods.shift_key()));
             return true;
         }
         let key = &event.logical_key;
