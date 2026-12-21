@@ -1,0 +1,6 @@
+# The first start in a repository: nothing runs yet, the start folder's worktree waits
+# for work. All names are made up.
+#
+# Image: remora shot --scenario scenarios/empty.scn --at 0 --out empty.png
+
+worktree shop main

@@ -15,9 +15,11 @@ use serde_json::json;
 
 const HELP: &str = "\
 remora [--port N | --no-web] [--fresh] [--all-worktrees] [--scenario FILE] [-- COMMAND...]
-    Opens the window. With no COMMAND it starts again what ran when remora was
-    last closed: a shell or Claude Code in each folder, agents with their
-    conversations (claude --resume). --fresh starts with one new shell instead.
+    Opens the window on the overview. With no COMMAND it starts again what ran
+    when remora was last closed: a shell or Claude Code in each folder, agents with
+    their conversations (claude --resume). --fresh starts with nothing running:
+    the start folder's worktree, ready for w, a or n. With COMMAND remora runs it
+    and opens inside it, and ends when it has ended.
     The board shows remora's own worktrees: made here, worked in from here, or
     brought in with / find. --all-worktrees shows every worktree of the repository.
     With --scenario the terminals are scripted (see scenarios/).
@@ -270,7 +272,10 @@ fn run(a: Args) -> Result<(), String> {
                         .then(server::sessions_file)
                         .and_then(Result::ok);
                     let saved = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
-                    if saved.map_or(0, |text| hub.restore(&text)) == 0 {
+                    saved.map(|text| hub.restore(&text));
+                    // Only a program named starts on its own; otherwise remora waits for
+                    // `remora ctl` or the browser view.
+                    if !a.command.is_empty() {
                         hub.spawn(&a.command, None)?;
                     }
                     if let Some(file) = file {
@@ -287,11 +292,15 @@ fn run(a: Args) -> Result<(), String> {
                 }
             }
             println!("web view: {}", web.overview_link());
-            // Until the last terminal is closed, or nothing runs and no view is open.
+            // Once a terminal has run: until the last is closed, or nothing runs and no view
+            // is open. Before that it waits, however long, for work to be started.
+            let mut ran = false;
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 hub.reap();
-                if hub.deserted() || hub.done_unwatched() || hub.restart_due() {
+                ran |= hub.list().iter().any(|s| !s.dormant);
+                let done = ran && (hub.deserted() || hub.done_unwatched());
+                if done || hub.restart_due() {
                     break;
                 }
             }

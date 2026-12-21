@@ -62,7 +62,13 @@ agents are mid-turn). After the restart remora says once what came in.
 What is running inside a shell is not brought back, nor its scrollback: the terminals
 themselves end with remora. A terminal you closed is forgotten; a folder that no longer
 exists is skipped; a program named on the command line is not remembered. `--fresh`
-starts with one new shell and leaves the remembered list alone. If Claude Code is not
+starts with nothing running and leaves the remembered list alone.
+
+remora opens on the overview, never inside a terminal, and starts nothing on its own:
+with nothing to bring back the board holds the start folder's worktree, selected, and one
+line on how to begin (`w new worktree with an agent · a agent here · n shell here`). Only
+a program named on the command line (`remora -- COMMAND`) starts by itself; then remora
+opens inside it and ends when it has ended. Otherwise the window stays until you close it. If Claude Code is not
 on the PATH, name it in `REMORA_CLAUDE`.
 
 ## When remora is not in front
@@ -193,8 +199,9 @@ The web view needs one more build step:
 `remora ctl` talks to the remora of its state folder, through the local listener. The
 key for it is in a file only you can read (`instance.json` in remora's state folder).
 `remora serve` runs terminals without a window, for the browser view and `ctl` alone.
-It ends when the last terminal is closed, or once every program in it has ended while no
-browser view is open; with a view open, ended terminals stay there to be read.
+Started with nothing to run, it waits for `ctl` or the browser view. Once a terminal has
+run, it ends when the last terminal is closed, or once every program in it has ended while
+no browser view is open; with a view open, ended terminals stay there to be read.
 
 The state folder is `remora-terminals` in the system's place for app state
 (`%LOCALAPPDATA%`, `~/Library/Application Support`, `$XDG_STATE_HOME` or

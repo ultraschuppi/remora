@@ -173,3 +173,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
     find only once something is typed, never as tiles or lights. `x` on a dormant tile
     takes it off the list for good; the worktree is never touched. `--all-worktrees`
     gives the old behaviour; there `x` hides for the run, as before.
+46. **remora starts on the board and starts nothing on its own** (#22). The shell it used
+    to open on an empty start was the first thing a new user saw, and since it was saved
+    it came back on every start. Now only a program named on the command line starts by
+    itself; remora opens inside it and ends with it, as before. Otherwise remora opens on
+    the overview, also after a restore, and the window stays until the user closes it,
+    even with no terminal left. `serve` ends on its own only once a terminal has run;
+    before that it waits for `ctl` or the browser view.
