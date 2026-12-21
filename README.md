@@ -87,9 +87,13 @@ stand together by folder.
 
 ![overview sorted by worktree](docs/shots/worktrees.png)
 
-- **A worktree that came from another** follows it and is marked with `└`. remora knows
-  this for worktrees it made itself, and for a worktree whose folder lies inside another.
-  It does not guess from branch names or history.
+- **A worktree that came from another** follows it and is marked with `└`. remora goes
+  by what it knows, in this order: it made the worktree off another (`w`, `ctl worktree`,
+  the main worktree included); an agent made it with `git worktree add` in another (the
+  hook passes on only the folder it added, never the command; a folder in a variable is
+  not read); its folder lies inside another; or, in the same folder, its name begins
+  with another's name and `-` (`shop-auth-tests` under `shop-auth`). What remora learns
+  is kept in its state folder, so the tree is the same after a restart.
 - **Only remora's own worktrees are on the board:** the one remora started in and its
   repository's main worktree, those remora made (`w`), those a terminal of remora's
   worked in, and those you brought in. The others (other tools, older work, hundreds
@@ -110,8 +114,8 @@ stand together by folder.
   the model the agent starts with (`default`, `opus`, `sonnet`, `haiku`; `default` is
   Claude Code's own choice); remora offers the last one picked first, and an agent that
   comes back after a restart keeps its model. `remora ctl worktree NAME --model sonnet`
-  does the same from the command line. Made off the main
-  worktree the new one stands on its own; made off any other it stands under that one.
+  does the same from the command line. It stands under the
+  worktree it was made off.
   remora never removes a worktree.
 
 Getting around, in the overview or from inside a terminal:
