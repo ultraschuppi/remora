@@ -292,7 +292,7 @@ pub(crate) mod tests {
 
     /// An upstream repository with one commit, and a clone of it.
     pub(crate) fn repos(name: &str) -> (PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join("remora-test").join(name);
+        let root = std::env::temp_dir().join(crate::test_dir()).join(name);
         let _ = std::fs::remove_dir_all(&root);
         let (up, clone) = (root.join("up"), root.join("clone"));
         std::fs::create_dir_all(&up).unwrap();
@@ -407,7 +407,9 @@ mod real {
     #[ignore]
     fn real_update_pulls_and_builds_a_clone_one_commit_behind() {
         let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let root = std::env::temp_dir().join("remora-test").join("real-update");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("real-update");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let clone = root.join("remora");

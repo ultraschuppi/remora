@@ -1752,7 +1752,9 @@ mod tests {
 
     #[test]
     fn parents_last_across_restarts_and_forget_folders_that_are_gone() {
-        let root = std::env::temp_dir().join("remora-test").join("hub-parents");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-parents");
         let _ = std::fs::remove_dir_all(&root);
         let (main, child, gone) = (root.join("shop"), root.join("shop-auth"), root.join("old"));
         for dir in [&main, &child, &gone] {
@@ -1800,7 +1802,7 @@ mod tests {
     #[test]
     fn own_worktrees_forget_folders_that_are_gone() {
         let root = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("hub-own-gone");
         let _ = std::fs::remove_dir_all(&root);
         let (kept, gone) = (root.join("shop-auth"), root.join("old"));
@@ -1846,7 +1848,9 @@ mod tests {
 
     #[test]
     fn a_chosen_parent_beats_every_rule_lasts_and_refuses_a_loop() {
-        let root = std::env::temp_dir().join("remora-test").join("hub-choices");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-choices");
         let _ = std::fs::remove_dir_all(&root);
         let dirs: Vec<PathBuf> = ["shop", "shop-auth", "docs"]
             .iter()
@@ -1910,7 +1914,7 @@ mod tests {
     #[test]
     fn a_claude_without_hooks_is_found_below_its_terminal_and_lost_when_quit() {
         let sessions = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("hub-found-agents");
         let _ = std::fs::remove_dir_all(&sessions);
         std::fs::create_dir_all(&sessions).unwrap();
@@ -2116,7 +2120,7 @@ mod tests {
     #[test]
     fn a_repository_brings_launchers_marked_by_remora_and_short_enough_to_read() {
         let root = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("hub-repo-launchers");
         let _ = std::fs::remove_dir_all(&root);
         let shop = root.join("shop");
@@ -2149,7 +2153,7 @@ mod tests {
     #[test]
     fn launchers_are_read_again_when_their_file_changes() {
         let dir = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("hub-launchers");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2272,7 +2276,7 @@ mod tests {
 
     #[test]
     fn what_ran_is_written_down_and_started_again() {
-        let root = std::env::temp_dir().join("remora-test").join("restore");
+        let root = std::env::temp_dir().join(crate::test_dir()).join("restore");
         let _ = std::fs::remove_dir_all(&root);
         let (a, b, gone) = (root.join("a"), root.join("b"), root.join("gone"));
         for dir in [&a, &b, &gone] {
@@ -2482,7 +2486,9 @@ mod tests {
     #[test]
     fn a_turn_cut_off_by_remora_stopping_comes_back_interrupted() {
         use crate::session::INTERRUPTED;
-        let root = std::env::temp_dir().join("remora-test").join("interrupted");
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("interrupted");
         let _ = std::fs::remove_dir_all(&root);
         let (busy, done) = (root.join("busy"), root.join("done"));
         for dir in [&busy, &done] {
@@ -2567,7 +2573,7 @@ mod tests {
     #[test]
     fn a_new_worktree_gets_its_branch_its_folder_and_its_first_prompt() {
         let root = std::env::temp_dir()
-            .join("remora-test")
+            .join(crate::test_dir())
             .join("new-worktree");
         // Shells of an earlier run may still hold the folders for a moment.
         wait_for("the old folders went away", || {

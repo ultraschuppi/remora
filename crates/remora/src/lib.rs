@@ -33,3 +33,12 @@ pub mod update;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
+
+/// The folder in the temp folder where tests keep their files: one per test run, so two
+/// runs at once (from two checkouts, or `cargo test` beside `cargo xtask ci`) never
+/// remove each other's repositories.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub fn test_dir() -> String {
+    format!("remora-test-{}", std::process::id())
+}

@@ -333,3 +333,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     now opens the agent's line as `a` does, instead of starting an agent at once, and
     `a`, `n`, `l` and `t` work from a terminal. A pending "close?" takes the next key
     whatever it is, as the line says. Ctrl+Shift+C and V stay copy and paste.
+
+63. **Each test run keeps its files in its own folder**, `remora-test-<pid>` in the temp
+    folder (`test_dir()`). With one fixed folder, two runs at once (agents in two
+    checkouts, `cargo test` beside `cargo xtask ci`) removed each other's repositories,
+    and git tests failed in turn. A run leaves about 1.5 MB behind; nothing cleans it up,
+    as it never grows past one run's worth per folder.

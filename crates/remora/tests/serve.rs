@@ -13,7 +13,9 @@ fn quick_program() -> Vec<&'static str> {
 
 #[test]
 fn serve_ends_when_its_program_ends_and_nobody_looks() {
-    let state = std::env::temp_dir().join("remora-test").join("serve-ends");
+    let state = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-ends");
     let _ = std::fs::remove_dir_all(&state);
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
         .args(["serve", "--fresh", "--"])
@@ -96,7 +98,7 @@ fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
 #[test]
 fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
     let state = std::env::temp_dir()
-        .join("remora-test")
+        .join(remora_ui::test_dir())
         .join("serve-restart");
     let _ = std::fs::remove_dir_all(&state);
     // Whatever happens, the remora this test started does not outlive it.
@@ -144,7 +146,9 @@ fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
 
 #[test]
 fn a_fresh_start_runs_nothing_and_waits_with_the_start_folders_worktree() {
-    let root = std::env::temp_dir().join("remora-test").join("serve-empty");
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-empty");
     let _ = std::fs::remove_dir_all(&root);
     let (state, repo) = (root.join("state"), root.join("shop"));
     std::fs::create_dir_all(&repo).unwrap();
@@ -186,7 +190,7 @@ fn a_fresh_start_runs_nothing_and_waits_with_the_start_folders_worktree() {
 #[test]
 fn auto_update_is_off_until_turned_on_and_keeps_other_settings() {
     let state = std::env::temp_dir()
-        .join("remora-test")
+        .join(remora_ui::test_dir())
         .join("auto-update-setting");
     let _ = std::fs::remove_dir_all(&state);
     std::fs::create_dir_all(&state).unwrap();
