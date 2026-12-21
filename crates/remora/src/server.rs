@@ -309,7 +309,8 @@ pub const FRAME_SCREEN: u8 = 2;
 /// Sends all sessions to one browser view and takes its key presses and commands, until
 /// either side ends.
 ///
-/// To the browser: a text message with the list of sessions whenever it changed, and binary
+/// To the browser: a text message with the list of sessions (and the header's `update`
+/// note) whenever it changed, and binary
 /// frames per session (its screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
 /// `agent`, `start ID shell|agent` (in a dormant tile), `close ID` and `watch ID` (0 for none).
@@ -325,8 +326,12 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
         let sessions = hub.list();
         let mut sent = false;
         // The list first, so the view knows a session before its output arrives.
-        let list = json!({ "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>() })
-            .to_string();
+        // With the header's news about remora itself, which the window shows too.
+        let list = json!({
+            "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
+            "update": hub.update().note(),
+        })
+        .to_string();
         if list != last_list {
             if ws.write(Message::text(list.clone())).is_err() {
                 return;
