@@ -65,8 +65,9 @@ pub struct Item {
 }
 
 /// The models `w` offers, after Claude Code's own default (no `--model`). Claude Code
-/// takes these names as aliases for the newest of each.
-pub const MODELS: [&str; 3] = ["opus", "sonnet", "haiku"];
+/// takes these names as aliases for the newest of each. Fable stands last so the keys
+/// that picked the others before it came still pick them.
+pub const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// A way to start an agent from a pasted link (`L`): the user's own rule, from
 /// `launchers.json` in the state folder. The repository holds none: a team keeps its
