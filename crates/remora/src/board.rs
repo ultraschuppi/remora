@@ -97,6 +97,8 @@ pub trait Tile {
     fn place(&self) -> Option<String>;
     /// The state of what the work there produced: its pull request and checks.
     fn badge(&self) -> Option<Badge>;
+    /// The same where room is short: the number and its most pressing word.
+    fn short_badge(&self) -> Option<Badge>;
     /// The work it belongs to: its worktree, or failing that its folder.
     fn group(&self) -> Group;
     /// Columns and rows.

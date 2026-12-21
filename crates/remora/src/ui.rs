@@ -1,7 +1,9 @@
 //! What is on screen: an overview of all sessions as live tiles, and one session in focus.
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
-use crate::board::{items, Cmd, Effect, Item, Other, Parent, Span, State, Tile, Tone, MODELS};
+use crate::board::{
+    items, Badge, Cmd, Effect, Item, Other, Parent, Span, State, Tile, Tone, MODELS,
+};
 use crate::render::{Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
@@ -154,6 +156,9 @@ fn heading_fit(
     let parent = (keep >= 2 || (keep > 0 && keep == len)).then(|| clip(parent, keep));
     (parent, name, with_rest)
 }
+
+/// The shortest a worktree's name is clipped to, to make room for its pull request.
+const NAME_STUB: usize = 10;
 
 /// The shortest a parent name is clipped to before the branch gives way.
 const PARENT_STUB: usize = 6;
@@ -544,28 +549,42 @@ impl Ui {
             x += r.text(x, y, px, DIM, &number.to_string()) + m.cw;
         }
         x += r.text(x, y, px, light(state), mark(state)) + m.cw;
-        // What fits of parent, name, branch and pull request: the name first, the parent
-        // gives way before the rest, and of the rest the branch before the pull request.
-        let mut room = ((head.x + head.w - pad - x) / m.cw).max(0.0) as usize;
+        // What fits, in this order: the name; the pull request's most pressing word (it
+        // says whether the work needs you); the parent, down to a stub; the branch; then
+        // the whole pull request badge in place of its short form.
+        let room = ((head.x + head.w - pad - x) / m.cw).max(0.0) as usize;
         let branch = group.branch.clone().filter(|b| *b != group.name);
-        let badge = tiles[0].badge();
-        let badge_len = badge.as_ref().map_or(0, |b| b.text.chars().count() + 2);
-        let rest = branch.as_ref().map_or(0, |b| b.chars().count() + 2) + badge_len;
-        // The branch and pull request take what is left, as before.
-        let (parent, name, _) = heading_fit(room, &group.name, parent, rest);
+        let (badge, short) = (tiles[0].badge(), tiles[0].short_badge());
+        let len = |b: &Option<Badge>| b.as_ref().map_or(0, |b| b.text.chars().count() + 2);
+        // The name gives way down to a stub one still knows it by, for the short badge.
+        let name_len = group.name.chars().count().min(NAME_STUB) + 2;
+        // Narrower still: the number alone, in the badge's colour.
+        let number = short.as_ref().map(|b| Badge {
+            text: b.text.split(' ').next().unwrap_or("").to_string(),
+            tone: b.tone,
+        });
+        let fits = |b: &Option<Badge>| name_len + len(b) <= room + 2;
+        let short = [short, number].into_iter().find(fits).flatten();
+        let room = room.saturating_sub(len(&short));
+        let branch_len = branch.as_ref().map_or(0, |b| b.chars().count() + 2);
+        let (parent, name, _) = heading_fit(room, &group.name, parent, branch_len);
+        let mut left = room;
         if let Some(parent) = parent {
             x += r.text(x, y, px, DIM, &format!("{parent} \u{203a} "));
-            room = room.saturating_sub(parent.chars().count() + 3);
+            left = left.saturating_sub(parent.chars().count() + 3);
         }
         let name_color = if bare { DIM } else { TEXT };
         let mut used = name.chars().count() + 2;
         let _ = selected;
         x += r.text(x, y, px, name_color, &name) + m.cw * 2.0;
-        if let Some(branch) = branch.filter(|b| used + b.chars().count() + 2 + badge_len <= room) {
-            used += branch.chars().count() + 2;
+        if let Some(branch) = branch.filter(|_| used + branch_len <= left) {
+            used += branch_len;
             x += r.text(x, y, px, DIM, &branch) + m.cw * 2.0;
         }
-        if let Some(badge) = badge.filter(|_| used + badge_len <= room + 2) {
+        // The whole badge where it fits in what is left, else its short form.
+        let left = left + len(&short);
+        let whole = badge.filter(|b| used + b.text.chars().count() <= left);
+        if let Some(badge) = whole.or(short) {
             r.text(x, y, px, tone(badge.tone), &badge.text);
         }
     }

@@ -1098,6 +1098,8 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 
 /// How long a pull request that was looked up counts as known.
 const PR_FRESH: Duration = Duration::from_secs(90);
+/// How soon a pull request is looked at again after a push or a `gh pr` command.
+const PR_AGAIN: Duration = Duration::from_secs(15);
 
 /// Which worktrees need their pull request looked up. Only worktrees with a live
 /// terminal are asked about: a tile without one shows no badge, so asking would only
@@ -1114,8 +1116,12 @@ impl PrLookups {
     /// terminals are gone, so a terminal that opens there later is asked about at once.
     fn due(&mut self, sessions: &[Arc<Session>]) -> Vec<(PathBuf, Option<String>)> {
         let mut live: Vec<PathBuf> = Vec::new();
+        let mut touched: Vec<PathBuf> = Vec::new();
         for s in sessions.iter().filter(|s| !s.dormant && !s.exited()) {
             if let Some(dir) = s.worktree() {
+                if s.take_pr_touched() && !touched.contains(&dir) {
+                    touched.push(dir.clone());
+                }
                 if !live.contains(&dir) {
                     live.push(dir);
                 }
@@ -1129,9 +1135,16 @@ impl PrLookups {
                 .asked
                 .get(&dir)
                 .is_some_and(|(at, b)| *b == branch && at.elapsed() < PR_FRESH);
-            if !fresh {
+            // After a push or a `gh pr` command: now, and once more a little later, when
+            // GitHub has caught up (a new pull request, checks that started).
+            let again = touched.contains(&dir);
+            if !fresh || again {
                 let now = std::time::Instant::now();
-                self.asked.insert(dir.clone(), (now, branch.clone()));
+                let at = match again {
+                    true => now.checked_sub(PR_FRESH - PR_AGAIN).unwrap_or(now),
+                    false => now,
+                };
+                self.asked.insert(dir.clone(), (at, branch.clone()));
                 due.push((dir, branch));
             }
         }
@@ -1846,6 +1859,19 @@ mod tests {
         let head = main.join(".git/worktrees/fix/HEAD");
         std::fs::write(&head, "ref: refs/heads/feat/other\n").unwrap();
         assert_eq!(lookups.due(&hub.list()).len(), 1);
+        assert!(lookups.due(&hub.list()).is_empty());
+
+        // A command there pushed: asked again at once, and again after `PR_AGAIN`,
+        // not only after the usual wait.
+        let cwd = linked.to_string_lossy().replace('\\', "/");
+        shell.hook(
+            &json!({"hook_event_name": "PostToolUse", "cwd": cwd, "pr_touched": true}).to_string(),
+        );
+        assert_eq!(lookups.due(&hub.list()).len(), 1);
+        assert!(lookups.due(&hub.list()).is_empty(), "once per push");
+        let (at, _) = lookups.asked.values().next().unwrap();
+        let wait = PR_FRESH.saturating_sub(at.elapsed());
+        assert!(wait <= PR_AGAIN, "next look in {wait:?}");
 
         // The shell ends: forgotten, so a terminal opening there later is asked at once.
         shell.kill();

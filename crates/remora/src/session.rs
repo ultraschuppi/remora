@@ -128,6 +128,8 @@ struct Shared {
     /// The conversation of a Claude Code found running below this terminal's process,
     /// started by hand where no hooks report (`Hub::find_agents`).
     found_agent: Option<String>,
+    /// A command here pushed or worked on a pull request since its last lookup.
+    pr_touched: bool,
     parser: vt100::Parser<Titles>,
     subs: Vec<Sender<Msg>>,
     exited: bool,
@@ -240,6 +242,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         agent_id: None,
         spun_out: Vec::new(),
         found_agent: None,
+        pr_touched: false,
         kind: Kind::Other,
     }))
 }
@@ -616,6 +619,11 @@ impl Session {
         std::mem::take(&mut self.shared.lock().unwrap().spun_out)
     }
 
+    /// True once after a command here pushed or worked on a pull request.
+    pub fn take_pr_touched(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().unwrap().pr_touched)
+    }
+
     /// The process started in the terminal; None for one without a terminal.
     pub fn pid(&self) -> Option<u32> {
         self.pty.as_ref().and_then(|p| p.pid)
@@ -663,6 +671,10 @@ impl Session {
 
     pub fn badge(&self) -> Option<Badge> {
         self.shared.lock().unwrap().pr.as_ref().map(Pr::badge)
+    }
+
+    pub fn short_badge(&self) -> Option<Badge> {
+        self.shared.lock().unwrap().pr.as_ref().map(Pr::short_badge)
     }
 
     /// A worktree with no terminal in it, as a tile.
@@ -752,6 +764,9 @@ impl Session {
                 .filter_map(|d| d.as_str())
                 .map(PathBuf::from),
         );
+        if event.get("pr_touched").and_then(|v| v.as_bool()) == Some(true) {
+            s.pr_touched = true;
+        }
         if name == "SessionEnd" {
             s.agent = None;
             s.agent_id = None;
@@ -883,6 +898,9 @@ impl Tile for Arc<Session> {
     }
     fn badge(&self) -> Option<Badge> {
         Session::badge(self)
+    }
+    fn short_badge(&self) -> Option<Badge> {
+        Session::short_badge(self)
     }
     fn place(&self) -> Option<String> {
         Session::place(self)

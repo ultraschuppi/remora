@@ -76,6 +76,7 @@ fn keep(input: &str) -> Option<String> {
         .get("tool_input")
         .and_then(|i| i.get("command"))
         .and_then(Value::as_str);
+    let touched = ran_bash && command.is_some_and(touches_pr);
     let added = match (command, text("cwd")) {
         (Some(command), Some(cwd)) if ran_bash => worktrees_added(command, Path::new(cwd)),
         _ => Vec::new(),
@@ -88,9 +89,37 @@ fn keep(input: &str) -> Option<String> {
         let added: Vec<String> = added.iter().map(|d| d.to_string_lossy().into()).collect();
         kept.insert("worktrees_added".into(), json!(added));
     }
+    // A push or a `gh pr` command changes what the pull request shows: say only that.
+    if touched {
+        kept.insert("pr_touched".into(), json!(true));
+    }
     let mut line = serde_json::to_string(&kept).ok()?;
     line.push('\n');
     Some(line)
+}
+
+/// Whether a shell command pushes commits or works on a pull request (`git push`,
+/// `gh pr ...`), so the pull request may look different now.
+pub fn touches_pr(command: &str) -> bool {
+    command
+        .split(['\n', ';', '|', '&'])
+        .map(|part| part.split_whitespace().collect::<Vec<_>>())
+        .any(|words| {
+            let at = |i: usize| words.get(i).copied().unwrap_or("");
+            match at(0) {
+                "gh" => at(1) == "pr",
+                // `git -C DIR push`, `git -c k=v push`: the first word not an option or
+                // an option's value.
+                "git" => {
+                    let mut i = 1;
+                    while at(i).starts_with('-') {
+                        i += if matches!(at(i), "-C" | "-c") { 2 } else { 1 };
+                    }
+                    at(i) == "push"
+                }
+                _ => false,
+            }
+        })
 }
 
 /// The folders a shell command adds worktrees in, with `git worktree add`, as far as
@@ -388,6 +417,30 @@ pub fn conversation_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_push_or_a_gh_pr_command_is_said_but_never_shown() {
+        for command in [
+            "git push -u origin feat/x",
+            "cd sub && git -C .. push",
+            "gh pr create --fill --body \"secret plans\"",
+            "npm test; gh pr merge 3",
+        ] {
+            assert!(touches_pr(command), "{command}");
+            let event = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                               "tool_input": {"command": command}, "cwd": "/r"});
+            let line = keep(&event.to_string()).unwrap();
+            assert!(line.contains(r#""pr_touched":true"#), "{line}");
+            assert!(!line.contains("secret") && !line.contains("push"), "{line}");
+        }
+        for command in ["git status", "echo git push", "gh issue list", "git pushy"] {
+            assert!(!touches_pr(command), "{command}");
+        }
+        // Only a command that ran, not one about to run.
+        let before = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                            "tool_input": {"command": "git push"}});
+        assert!(!keep(&before.to_string()).unwrap().contains("pr_touched"));
+    }
+
     #[test]
     fn every_event_is_kept_with_or_without_a_tool() {
         for event in [
