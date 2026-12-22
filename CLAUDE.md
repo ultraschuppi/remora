@@ -54,4 +54,5 @@ describes the modules and how to render shots. `docs/decisions.md` records the c
 why; add to it when you decide something a later agent might undo by accident.
 `CONTRIBUTING.md` is what outside pull requests are held to; review them against it.
 
-CI on GitHub is manual-only for now; testing is local.
+`checks.yml` runs fmt, clippy, tests and the web build on every pull request and on
+`main` (Windows, macOS, Linux). Run the checks locally anyway; CI does not look at shots.
