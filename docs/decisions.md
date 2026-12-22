@@ -481,3 +481,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
 78. A cancelled prompt is read from the user's own key. Claude Code 2.1.355 runs no hook when
     Esc dismisses a question (seen with every hook event logged), so Esc or Ctrl+C sent to a
     terminal with an open prompt clears it. No screen reading: the wording changes too easily.
+79. **A worktree gets a quiet hue by its place on the board, not by its name** (#104). A
+    3 px strip at the left of its heading and of each of its terminals' title lines, so a
+    terminal in focus matches its place on the board. Three hues (teal, violet, orchid),
+    each at least 30 degrees from every state and badge hue and duller than all of them
+    (a test checks), so the strip never reads as a light (74 still holds: no state hue
+    marks anything else). A hash of the name kept a worktree's hue across runs but, with
+    three hues, often gave neighbours the same one; by place, neighbours always differ,
+    and a worktree's hue changes only when the board order does. Never a tint of text or
+    of the terminal: only the strip.
