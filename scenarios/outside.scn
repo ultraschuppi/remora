@@ -1,0 +1,19 @@
+# A restart found a folder's conversation already running in a process outside remora
+# (#103): remora did not start it a second time. The folder got a shell that says so,
+# grey, because without that process's hooks remora knows nothing more. All names are
+# made up.
+#
+# Image:    remora shot --scenario scenarios/outside.scn --at 3000 --out outside.png
+# In focus: remora shot --scenario scenarios/outside.scn --at 3000 --view focus --select 1 --out outside-focus.png
+
+session payments 80x16
+@0 \e]0;payments: retry failed charges\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/src/shop"}
+@0 > retry failed charges with backoff\n\n
+@+400 \e[32m●\e[0m Read src/payments/retry.ts\n
+@+600 \e[32m●\e[0m Edit src/payments/retry.ts\n
+
+session search 80x16
+outside 48213
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/search\e[0m $ 

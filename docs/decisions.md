@@ -490,3 +490,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     three hues, often gave neighbours the same one; by place, neighbours always differ,
     and a worktree's hue changes only when the board order does. Never a tint of text or
     of the terminal: only the strip.
+80. **A conversation already running elsewhere is never started a second time** (#103).
+    Claude Code can hand a running session to a background process of its own when its
+    terminal closes; a restart then found it in `sessions.json` and would have started
+    `claude --resume ID` beside it. Before resuming, remora asks whether a live Claude Code
+    holds that id: its `sessions/PID.json` names it and that pid still runs Claude Code,
+    or it was started with `--resume ID` / `--session-id ID`. A process of the remora that
+    just ended gets 2 s to go. If one holds it, the folder gets a shell marked `agent runs
+    outside remora, pid N`, grey (no hooks reach us from there), and stays saved so the
+    next start looks again. Unit tests skip the machine's processes (they share ids);
+    `holder_of` and `restore_with` are tested on their own. Not yet: a list of such
+    sessions remora never knew, which the ticket sketches.
