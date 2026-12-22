@@ -438,3 +438,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     behind this worktree (`HERE_BAND`) and a line under this terminal's light, white
     when its card takes the keys, dim in a column beside it. The light itself keeps the
     plain mark of its state. Don't mark a position with a state hue or a glyph alone.
+
+75. **MIT OR Apache-2.0, held by "the remora authors".** The usual pair for Rust, and
+    what nearly every dependency uses: Apache-2.0 adds a patent grant and covers
+    contributions, MIT keeps the code usable in GPLv2 projects. The copyright line names
+    "the remora authors" and no person, as the rule against personal names asks; git
+    history says who wrote what. The bundled fonts keep their own licenses (OFL-1.1,
+    Ubuntu Font Licence, through `epaint_default_fonts`): a binary that is ever handed
+    out must carry those too.
