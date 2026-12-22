@@ -69,9 +69,11 @@ fn light(state: State) -> [u8; 3] {
 /// or a badge uses (red, orange, yellow, green, blue), and dull, so they never read as
 /// a light. Only ever a thin strip at the left edge, never text or a tint.
 const WORKTREE_HUES: [[u8; 3]; 3] = [
-    [0x52, 0x86, 0x82], // teal
-    [0x7a, 0x70, 0xb4], // violet
-    [0xa0, 0x62, 0xa2], // orchid
+    // Apart in brightness as well as hue, so they tell apart at a few pixels: light,
+    // dark, light.
+    [0x70, 0xb8, 0xa8], // mint
+    [0x62, 0x5a, 0x96], // violet
+    [0xc8, 0x80, 0xc0], // pink
 ];
 
 /// The hue of the worktree at this place on the board, counted from 0: by place, not
@@ -1044,7 +1046,7 @@ impl Ui {
         let y = head.y + ((head.h - m.ch) / 2.0).round();
         let pad = (8.0 * s).round();
         // The worktree's hue, as at the left edge of each of its terminals.
-        let edge = (3.0 * s).round();
+        let edge = (4.0 * s).round();
         let bar = (m.ch + 2.0 * s).round();
         let hue = worktree_hue(number - 1);
         r.rect(
@@ -1388,7 +1390,7 @@ impl Ui {
         let pad = (8.0 * s).round();
         let ty = rect.y + ((strip_h - m.ch) / 2.0).round();
         r.rect(rect.x, rect.y, rect.w, strip_h, STRIP, 1.0);
-        let edge = (3.0 * s).round();
+        let edge = (4.0 * s).round();
         let hue = worktree_hue(worktree_place(others, index));
         r.rect(rect.x, rect.y, edge, strip_h, hue, 1.0);
         let state = session.state();
@@ -3397,6 +3399,18 @@ mod tests {
         assert_eq!(places, [0, 1, 1, 1, 2]);
         for p in 0..5 {
             assert_ne!(worktree_hue(p), worktree_hue(p + 1));
+        }
+        // Neighbours differ in brightness too, not only in hue: at 4 px hue alone blurs.
+        let luma = |c: [u8; 3]| 0.3 * c[0] as f32 + 0.59 * c[1] as f32 + 0.11 * c[2] as f32;
+        for p in 0..WORKTREE_HUES.len() {
+            let (a, b) = (worktree_hue(p), worktree_hue(p + 1));
+            let (h1, _) = hue_sat(a);
+            let (h2, _) = hue_sat(b);
+            let hue_apart = (h1 - h2).abs().min(360.0 - (h1 - h2).abs());
+            assert!(
+                (luma(a) - luma(b)).abs() >= 40.0 || hue_apart >= 120.0,
+                "{a:?} and {b:?} look alike"
+            );
         }
     }
 }
