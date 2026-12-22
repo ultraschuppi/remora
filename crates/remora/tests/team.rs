@@ -178,3 +178,48 @@ fn a_program_that_cannot_be_started_is_a_failed_call() {
     assert_eq!(reply, Reply::Failed);
     assert_eq!(log.len(), 1);
 }
+
+/// A reply a real program sent, recorded with made-up names (`tests/fixtures/team`).
+fn recorded(name: &str) -> Reply {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/team")
+        .join(format!("{name}.json"));
+    Reply::Ok(serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap())
+}
+
+#[test]
+fn a_real_programs_recorded_replies_read_as_the_contract_says() {
+    let mut team = team::Team::default();
+    team.set_programs(Some(vec![team::Program {
+        id: "acme".into(),
+        command: vec!["acme".into(), "remora".into()],
+    }]));
+    team.take_described("acme", recorded("describe"));
+    let due = team.logins_due(0);
+    assert_eq!(due.len(), 1);
+    let ids: Vec<&str> = due[0].1.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, ["acme-sso", "acme-metrics", "acme-gate", "acme-chat"]);
+
+    // One login ends soon, one has ended; the others have not answered yet.
+    team.take_login("acme", "acme-sso", recorded("login-status-ends"));
+    team.take_login("acme", "acme-gate", recorded("login-status-gone"));
+    assert_eq!(
+        team.view().header,
+        [
+            "acme-sso login ends in 40m: remora login acme-sso",
+            "acme-gate login ended: remora login acme-gate"
+        ]
+    );
+
+    // Three switches on one worktree, a stage that failed as a whole, a waiting
+    // request, `some` and `missing` cells. First sight: only the waiting request speaks.
+    let worktree = "/home/me/src/shop-wt/new-header".to_string();
+    team.take_items("acme", recorded("items"), std::slice::from_ref(&worktree));
+    assert_eq!(
+        team.view().words_of(&worktree),
+        ["widget.new-header: staging request waits"]
+    );
+    // The next call fails: `?` where there was news, silence where there was none.
+    team.take_items("acme", Reply::Failed, std::slice::from_ref(&worktree));
+    assert_eq!(team.view().words_of(&worktree), ["widget.new-header: ?"]);
+}

@@ -203,7 +203,8 @@ remora enforces these, with tests:
 - The example program in `crates/remora/examples/team_program.rs` answers every call with
   made-up data, and misbehaves on purpose with a first argument (`hang`, `garbled`,
   `protocol2`, `fail`, `noisy`, `big`). `crates/remora/tests/team.rs` runs it: that is the
-  contract test. Recorded replies of real programs may join the tests, with made-up names.
+  contract test. Recorded replies of real programs, with made-up names, are in
+  `crates/remora/tests/fixtures/team` and run there too.
 - To see it on the board without a program: a scenario's `team` line (`scenarios/team.scn`).
 
 ## Later
