@@ -337,8 +337,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
 63. **Each test run keeps its files in its own folder**, `remora-test-<pid>` in the temp
     folder (`test_dir()`). With one fixed folder, two runs at once (agents in two
     checkouts, `cargo test` beside `cargo xtask ci`) removed each other's repositories,
-    and git tests failed in turn. A run leaves about 1.5 MB behind; nothing cleans it up,
-    as it never grows past one run's worth per folder.
+    and git tests failed in turn. A run leaves about 1.5 MB behind, and every run has a
+    new pid, so the first `test_dir()` call removes the run folders (and the old fixed
+    `remora-test`) untouched for a day. Never sooner: a folder of a run still going
+    must stay, and one test run is far shorter than a day.
 
 64. **A new worktree can come off the main worktree or origin** (#65). `Shift+Tab` in
     the `w` line, one creation at a time; the selected worktree stays the default.
