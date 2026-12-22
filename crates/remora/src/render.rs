@@ -389,6 +389,31 @@ impl Renderer {
         (self.size.0 as f32, self.size.1 as f32)
     }
 
+    /// Paints into the strip of the frame from `x` to `x + w`, full height: `paint` sees a
+    /// frame `w` wide with its own origin, and nothing it puts down leaves the strip. A
+    /// solid that reaches over the edge is cut there; a glyph that does is left out.
+    pub fn region(&mut self, x: f32, w: f32, paint: impl FnOnce(&mut Renderer)) {
+        let (x, w) = (x.round(), w.round().max(1.0));
+        let whole = self.size;
+        self.size.0 = w as u32;
+        let from = self.list.len();
+        paint(self);
+        self.size = whole;
+        let mut tail = self.list.split_off(from);
+        tail.retain_mut(|inst| {
+            let [ix, _, iw, _] = inst.rect;
+            let solid = inst.uv[0] == inst.uv[2] && inst.uv[1] == inst.uv[3];
+            let (left, right) = (ix.max(0.0), (ix + iw).min(w));
+            if right <= left || (!solid && (left > ix || right < ix + iw)) {
+                return false;
+            }
+            inst.rect[0] = left + x;
+            inst.rect[2] = right - left;
+            true
+        });
+        self.list.append(&mut tail);
+    }
+
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3], alpha: f32) {
         if w > 0.0 && h > 0.0 {
             let inst = self.solid(x.round(), y.round(), w.round(), h.round(), rgb, alpha);

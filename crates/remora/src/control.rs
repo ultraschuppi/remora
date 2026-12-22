@@ -10,14 +10,32 @@ pub use crate::board::Cmd;
 use crate::board::{Effect, State};
 use crate::hub::Hub;
 use crate::session::Session;
-use crate::ui::{Mode, Ui};
+use crate::ui::{Mode, Ui, VIEWS_MAX};
 
 /// The window counts as one viewer of a session; browser views get other numbers.
 pub const WINDOW: u32 = 0;
 
+/// The narrowest a view of a split window gets, in points: about 70 columns of text.
+const VIEW_MIN: f32 = 560.0;
+
+/// A view of a split window that does not take the keys: what it shows, and the
+/// terminal its cursor is on, so it stays there when the board is sorted anew.
+struct View {
+    ui: Ui,
+    current: Option<u32>,
+}
+
 pub struct Control {
     pub hub: Arc<Hub>,
+    /// The view that takes the keys. In a split window the others stand in `rest`.
     pub ui: Ui,
+    /// The other views of a split window (`d`), left to right, without the one in `ui`.
+    rest: Vec<View>,
+    /// Where `ui` stands among the views, counted from the left.
+    at: usize,
+    /// What `ui` showed at the end of the last command: board or focus, and the terminal.
+    /// A view that goes to a terminal another view has open is put back to it.
+    last: (Mode, Option<u32>),
     /// Text the user copied, until the window puts it on the clipboard.
     pub copied: Option<String>,
     /// A link the user clicked, until the window hands it to the browser.
@@ -39,6 +57,9 @@ impl Control {
         Control {
             hub,
             ui: Ui::new(mode, 1.0),
+            rest: Vec::new(),
+            at: 0,
+            last: (mode, None),
             copied: None,
             link: None,
             waiting: 0,
@@ -91,29 +112,153 @@ impl Control {
 
     /// Call after the mode, the cursor or the session list changed: keeps the cursor on a
     /// session and tells each session whether the user is looking at it.
-    /// Puts the cursor back on the terminal it was on, after the list was sorted anew.
+    /// Puts each view's cursor back on the terminal it was on, after the list was sorted
+    /// anew.
     fn follow(&mut self) {
         let list = self.hub.list();
-        if let Some(i) = self
-            .current
-            .and_then(|id| list.iter().position(|s| s.id == id))
-        {
+        let at = |id: Option<u32>| id.and_then(|id| list.iter().position(|s| s.id == id));
+        if let Some(i) = at(self.current) {
             self.ui.cursor = i;
+        }
+        for v in &mut self.rest {
+            if let Some(i) = at(v.current) {
+                v.ui.cursor = i;
+            }
         }
     }
 
-    /// Gives every terminal the grid the view wants for it: the whole window's, or a
-    /// column's while it stands beside others. `grids` says, for the list in board order,
-    /// what each gets (the window knows the font) and the whole window's grid.
-    pub fn fit(&self, grids: impl Fn(&Ui, &[crate::board::Item]) -> (Vec<(u16, u16)>, (u16, u16))) {
+    /// How many views the window is split into.
+    pub fn views(&self) -> usize {
+        self.rest.len() + 1
+    }
+
+    /// The view at this place from the left: the one with the keys or another.
+    fn view(&self, k: usize) -> &Ui {
+        match k.cmp(&self.at) {
+            std::cmp::Ordering::Equal => &self.ui,
+            std::cmp::Ordering::Less => &self.rest[k].ui,
+            std::cmp::Ordering::Greater => &self.rest[k - 1].ui,
+        }
+    }
+
+    fn view_mut(&mut self, k: usize) -> &mut Ui {
+        match k.cmp(&self.at) {
+            std::cmp::Ordering::Equal => &mut self.ui,
+            std::cmp::Ordering::Less => &mut self.rest[k].ui,
+            std::cmp::Ordering::Greater => &mut self.rest[k - 1].ui,
+        }
+    }
+
+    /// The views without the keys, with their places from the left.
+    fn others(&self) -> impl Iterator<Item = (usize, &Ui)> {
+        (0..self.views())
+            .filter(|k| *k != self.at)
+            .map(|k| (k, self.view(k)))
+    }
+
+    /// Where each view stands in a window `w` wide: its left edge and its width, left to
+    /// right, a small gap between them.
+    pub fn view_rects(&self, w: f32) -> Vec<(f32, f32)> {
+        let n = self.views();
+        let gap = (6.0 * self.ui.scale).round();
+        let vw = ((w - gap * (n - 1) as f32) / n as f32).floor();
+        (0..n).map(|k| (k as f32 * (vw + gap), vw)).collect()
+    }
+
+    /// The view under this point of the window, if any (not the gap between two).
+    fn view_at(&self, x: f32, w: f32) -> Option<(usize, (f32, f32))> {
+        self.view_rects(w)
+            .into_iter()
+            .enumerate()
+            .find(|(_, (vx, vw))| x >= *vx && x < vx + vw)
+    }
+
+    /// The cell of the terminal in focus in the view with the keys under this point of
+    /// the window; a point beside that view counts as its nearest edge, as for a drag.
+    pub fn cell_at(&self, x: f32, y: f32, w: f32) -> Option<(u16, u16)> {
+        let (vx, vw) = self.view_rects(w)[self.at];
+        self.ui.cell_at((x - vx).clamp(0.0, (vw - 1.0).max(0.0)), y)
+    }
+
+    /// The terminal the mouse wheel turns at this point, in whichever view it is in,
+    /// and the cell under the point.
+    pub fn wheel_at(&self, x: f32, y: f32, w: f32) -> Option<(Arc<Session>, (u16, u16))> {
+        let (k, (vx, _)) = self.view_at(x, w)?;
+        let ui = self.view(k);
+        if ui.mode != Mode::Focus {
+            return None;
+        }
+        let session = self.hub.list().get(ui.cursor).cloned()?;
+        Some((session, ui.cell_at(x - vx, y).unwrap_or((0, 0))))
+    }
+
+    /// Paints every view of the window, each in its own strip.
+    pub fn draw<T: crate::board::Tile>(
+        &mut self,
+        r: &mut crate::render::Renderer,
+        sessions: &[T],
+        now: u64,
+    ) {
+        if self.rest.is_empty() {
+            return self.ui.draw(r, sessions, now);
+        }
+        let (w, _) = r.size();
+        for (k, (x, vw)) in self.view_rects(w).into_iter().enumerate() {
+            let ui = self.view_mut(k);
+            r.region(x, vw, |r| ui.draw(r, sessions, now));
+        }
+    }
+
+    /// True while any view zooms.
+    pub fn animating(&self, now: u64) -> bool {
+        (0..self.views()).any(|k| self.view(k).animating(now))
+    }
+
+    /// The text size and the screen's scale hold for every view.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        for k in 0..self.views() {
+            self.view_mut(k).zoom = zoom;
+        }
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        for k in 0..self.views() {
+            self.view_mut(k).scale = scale;
+        }
+    }
+
+    /// Gives every terminal the grid the view wants for it: its view's whole width, or a
+    /// column's while it stands beside others; one no view has open gets the grid it
+    /// would have in the view with the keys. `grids` says, for a view of the given width,
+    /// what each terminal in the list (board order) gets there (the window knows the
+    /// font) and that view's whole grid.
+    pub fn fit(
+        &self,
+        w: f32,
+        grids: impl Fn(&Ui, f32, &[crate::board::Item]) -> (Vec<(u16, u16)>, (u16, u16)),
+    ) {
         let list = self.hub.list();
-        let (each, full) = grids(&self.ui, &crate::board::items(&list));
+        let items = crate::board::items(&list);
+        let rects = self.view_rects(w);
+        let (mut each, full) = grids(&self.ui, rects[self.at].1, &items);
+        for (k, ui) in self.others() {
+            let (theirs, _) = grids(ui, rects[k].1, &items);
+            for i in ui.in_focus(&items) {
+                each[i] = theirs[i];
+            }
+        }
         self.hub.resize_each(full, &list, &each);
     }
 
     pub fn sync(&mut self) {
         let list = self.hub.list();
-        self.ui.cursor = self.ui.cursor.min(list.len().saturating_sub(1));
+        let last = list.len().saturating_sub(1);
+        self.ui.cursor = self.ui.cursor.min(last);
+        for v in &mut self.rest {
+            v.ui.cursor = v.ui.cursor.min(last);
+        }
+        let items = crate::board::items(&list);
+        self.settle(&items, &list);
         // Remember where the cursor is, and where it was before.
         let now = list.get(self.ui.cursor).map(|s| s.id);
         if now != self.current {
@@ -123,9 +268,164 @@ impl Control {
             self.before = was.or(self.before);
             self.current = now;
         }
-        for (i, s) in list.iter().enumerate() {
-            s.set_watched(WINDOW, self.ui.mode == Mode::Focus && i == self.ui.cursor);
+        for v in &mut self.rest {
+            v.current = list.get(v.ui.cursor).map(|s| s.id);
         }
+        self.share(&items);
+        let n = self.views();
+        for (i, s) in list.iter().enumerate() {
+            let seen = (0..n).any(|k| {
+                let ui = self.view(k);
+                ui.mode == Mode::Focus && ui.cursor == i
+            });
+            s.set_watched(WINDOW, seen);
+        }
+        self.last = (self.ui.mode, self.current);
+    }
+
+    /// A terminal is open in one view at most (decision 77): when the view with the keys
+    /// goes to one that another view has open, the keys go to that view, onto it, and
+    /// this view is put back to what it showed before.
+    fn settle(&mut self, items: &[crate::board::Item], list: &[Arc<Session>]) {
+        let c = self.ui.cursor;
+        let open =
+            self.ui.mode == Mode::Focus && items.get(c).is_some_and(|i| i.state != State::Dormant);
+        if !open {
+            return;
+        }
+        let Some(k) = self
+            .others()
+            .find(|(_, ui)| ui.in_focus(items).contains(&c))
+            .map(|(k, _)| k)
+        else {
+            return;
+        };
+        let (mode, id) = self.last;
+        match id
+            .and_then(|id| list.iter().position(|s| s.id == id))
+            .filter(|i| *i != c)
+        {
+            Some(i) => {
+                self.ui.cursor = i;
+                self.ui.put(mode);
+            }
+            None => self.ui.put(Mode::Overview),
+        }
+        let came_from = self.current;
+        self.current = list.get(self.ui.cursor).map(|s| s.id);
+        self.set_active(k);
+        self.ui.cursor = c;
+        self.current = list.get(c).map(|s| s.id);
+        // Back (`b`) goes to where the user came from.
+        self.before = came_from
+            .filter(|id| list.iter().any(|s| s.id == *id && !s.dormant))
+            .or(self.before);
+    }
+
+    /// Tells each view how many there are, whether it takes the keys, and what the others
+    /// have open. The view with the keys comes first, then the others from the left: each
+    /// leaves out, beside its terminal, what an earlier one has open and the terminals
+    /// the later ones are in.
+    fn share(&mut self, items: &[crate::board::Item]) {
+        let n = self.views();
+        let order: Vec<usize> = std::iter::once(self.at)
+            .chain((0..n).filter(|k| *k != self.at))
+            .collect();
+        let cursor = |ui: &Ui| {
+            let open = ui.mode == Mode::Focus
+                && items
+                    .get(ui.cursor)
+                    .is_some_and(|i| i.state != State::Dormant);
+            open.then_some(ui.cursor)
+        };
+        let cursors: Vec<Option<usize>> = order.iter().map(|k| cursor(self.view(*k))).collect();
+        let mut held: Vec<usize> = Vec::new();
+        for (p, k) in order.iter().enumerate() {
+            let later = cursors[p + 1..].iter().flatten().copied();
+            let taken: Vec<usize> = held.iter().copied().chain(later).collect();
+            let at = self.at;
+            let ui = self.view_mut(*k);
+            ui.taken = taken;
+            ui.views = n;
+            ui.keys_here = *k == at;
+            held.extend(ui.in_focus(items));
+        }
+        // What the other views have open, for the marks under the lights.
+        let open: Vec<Vec<usize>> = (0..n).map(|k| self.view(k).in_focus(items)).collect();
+        for k in 0..n {
+            let elsewhere: Vec<usize> = (0..n)
+                .filter(|j| *j != k)
+                .flat_map(|j| open[j].iter().copied())
+                .collect();
+            self.view_mut(k).elsewhere = elsewhere;
+        }
+    }
+
+    /// The keys go to the view at this place from the left.
+    fn set_active(&mut self, k: usize) {
+        if k == self.at || k >= self.views() {
+            return;
+        }
+        let mut all = std::mem::take(&mut self.rest);
+        let ui = std::mem::replace(&mut self.ui, Ui::new(Mode::Overview, 1.0));
+        all.insert(
+            self.at,
+            View {
+                ui,
+                current: self.current,
+            },
+        );
+        let mut view = all.remove(k);
+        view.ui.message = None;
+        self.ui = view.ui;
+        self.current = view.current;
+        self.rest = all;
+        self.at = k;
+    }
+
+    /// `d`: one more view, right of the one with the keys, on the board; it takes the
+    /// keys. Not past `VIEWS_MAX`, and not narrower than `VIEW_MIN`.
+    fn split(&mut self, w: f32) {
+        let n = self.views();
+        if n >= VIEWS_MAX {
+            self.ui.message = Some(format!("{VIEWS_MAX} views at most: z for one"));
+            return;
+        }
+        let gap = (6.0 * self.ui.scale).round();
+        let each = (w - gap * n as f32) / (n + 1) as f32;
+        if each < VIEW_MIN * self.ui.scale {
+            self.ui.message = Some("no room for another view: the window is too narrow".into());
+            return;
+        }
+        let fresh = self.ui.fresh_view();
+        let old = std::mem::replace(&mut self.ui, fresh);
+        self.rest.insert(
+            self.at,
+            View {
+                ui: old,
+                current: self.current,
+            },
+        );
+        self.at += 1;
+        self.sync();
+    }
+
+    /// `g`: the keys go to the next view, round and round.
+    fn across(&mut self) {
+        let n = self.views();
+        if n < 2 {
+            self.ui.message = Some("one view: d splits the window".into());
+            return;
+        }
+        self.set_active((self.at + 1) % n);
+        self.sync();
+    }
+
+    /// `z`: the view with the keys gets the whole window again.
+    fn alone(&mut self) {
+        self.rest.clear();
+        self.at = 0;
+        self.sync();
     }
 
     /// What the window should be called now, and whether one more terminal waits for the
@@ -192,6 +492,13 @@ impl Control {
                 None if focused.is_some() => self.ui.set_mode(Mode::Overview, self.hub.clock.now()),
                 None => {}
             }
+            // Another view whose terminal ended goes back to the board.
+            for v in &mut self.rest {
+                let gone = v.current.is_some_and(|id| !list.iter().any(|s| s.id == id));
+                if gone && v.ui.mode == Mode::Focus {
+                    v.ui.put(Mode::Overview);
+                }
+            }
             self.sync();
         }
         self.hub.deserted()
@@ -247,14 +554,58 @@ impl Control {
             }
             self.ui.update = note;
         }
+        // The other views of a split window know the same; news is said once, where the
+        // keys are.
+        let list = self.hub.list();
+        for v in &mut self.rest {
+            v.ui.others = self.ui.others.clone();
+            v.ui.launchers = self.ui.launchers.clone();
+            v.ui.team = self.ui.team.clone();
+            v.ui.meter = self.ui.meter.clone();
+            v.ui.meter_on = self.ui.meter_on;
+            v.ui.update = self.ui.update.clone();
+            if v.ui.mode == Mode::Focus {
+                if let Some(s) = list.get(v.ui.cursor) {
+                    self.hub.team_look(&s.group().key);
+                }
+            }
+        }
     }
 
     /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
         // The user is busy in remora: a restart when idle waits for calm.
         self.hub.note_input();
-        self.apply_cmd(cmd, w, h);
-        self.hub.set_line_open(0, self.ui.input.is_some());
+        self.apply_view(cmd, w, h);
+        let open = self.ui.input.is_some() || self.rest.iter().any(|v| v.ui.input.is_some());
+        self.hub.set_line_open(0, open);
+    }
+
+    /// What concerns the views of the window is done here; everything else goes to the
+    /// view with the keys, as if it were the whole window.
+    fn apply_view(&mut self, cmd: Cmd, w: f32, h: f32) {
+        // A question or the list of keys takes the next key, whichever it is.
+        let asking = self.ui.keys
+            || self.ui.confirm_close
+            || self.ui.confirm_quit.is_some()
+            || self.ui.input.is_some();
+        match cmd {
+            Cmd::Split if !asking => return self.split(w),
+            Cmd::Across if !asking => return self.across(),
+            Cmd::Alone if !asking => return self.alone(),
+            // A click in another view gives it the keys, and does nothing else there.
+            Cmd::Click(x, y) => match self.view_at(x, w) {
+                Some((k, _)) if k != self.at => {
+                    self.set_active(k);
+                    return self.sync();
+                }
+                Some((_, (vx, vw))) => return self.apply_cmd(Cmd::Click(x - vx, y), vw, h),
+                None => return,
+            },
+            _ => {}
+        }
+        let (_, vw) = self.view_rects(w)[self.at];
+        self.apply_cmd(cmd, vw, h);
     }
 
     /// Keeps an open line across a restart: what kind it is, what was typed, the model
@@ -1087,6 +1438,75 @@ worktree spare spike/search
         assert_eq!(at(&ctl), "spare");
     }
 
+    /// What the view at this place from the left shows: board or focus, and its terminal.
+    fn view_of(ctl: &Control, k: usize) -> (Mode, String) {
+        let ui = ctl.view(k);
+        (ui.mode, ctl.hub.list()[ui.cursor].name.clone())
+    }
+
+    #[test]
+    fn a_split_window_has_views_that_work_alone_and_never_open_a_terminal_twice() {
+        let mut ctl = work();
+        run(&mut ctl, "jump:2");
+        // d: a second view on the right, on the board, with the keys.
+        run(&mut ctl, "split");
+        assert_eq!((ctl.views(), ctl.at), (2, 1));
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        assert_eq!(view_of(&ctl, 1), (Mode::Overview, "billing-agent".into()));
+        assert!(ctl.ui.keys_here && !ctl.view(0).keys_here);
+        assert!(ctl.view(0).views == 2 && ctl.ui.views == 2);
+
+        // It works on its own: another worktree opens here, the left one stays.
+        run(&mut ctl, "jump:3");
+        assert_eq!(view_of(&ctl, 1), (Mode::Focus, "invoices-agent".into()));
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+
+        // Stepping onto the terminal the left view has open moves the keys there; this
+        // view stays as it was.
+        run(&mut ctl, "sibling:-1");
+        assert_eq!(at(&ctl), "billing-tests");
+        run(&mut ctl, "sibling:-1");
+        assert_eq!(ctl.at, 0, "the keys went to the left view");
+        assert_eq!(at(&ctl), "billing-agent");
+        assert_eq!(view_of(&ctl, 1), (Mode::Focus, "billing-tests".into()));
+        // Back goes to where one came from: in the right view, so the keys go along.
+        run(&mut ctl, "back");
+        assert_eq!((ctl.at, at(&ctl).as_str()), (1, "billing-tests"));
+
+        // g: the keys go round the views; on the board the view is put back on the board.
+        run(&mut ctl, "across");
+        assert_eq!((ctl.at, at(&ctl).as_str()), (0, "billing-agent"));
+        // Side by side leaves out what the other view has open.
+        run(&mut ctl, "beside");
+        let names: Vec<String> = ctl
+            .ui
+            .shown(&crate::board::items(&ctl.hub.list()))
+            .iter()
+            .map(|i| ctl.hub.list()[*i].name.clone())
+            .collect();
+        assert_eq!(names, ["billing-shell", "billing-agent"]);
+        run(&mut ctl, "beside");
+
+        // A click in the other view gives it the keys and nothing else.
+        run(&mut ctl, &format!("click:{},{}", W - 20.0, H / 2.0));
+        assert_eq!((ctl.at, at(&ctl).as_str()), (1, "billing-tests"));
+        run(&mut ctl, "click:20,400");
+        assert_eq!((ctl.at, at(&ctl).as_str()), (0, "billing-agent"));
+
+        // A third view does not fit this window.
+        run(&mut ctl, "split");
+        assert_eq!(ctl.views(), 2);
+        assert!(ctl.ui.message.as_deref().unwrap().contains("too narrow"));
+        // While a question is up, d is just a key that says no.
+        run(&mut ctl, "toggle close split");
+        assert_eq!(ctl.views(), 2);
+
+        // z: this view alone.
+        run(&mut ctl, "alone");
+        assert_eq!((ctl.views(), ctl.at, ctl.ui.views), (1, 0, 1));
+        assert!(ctl.ui.keys_here && ctl.ui.taken.is_empty());
+    }
+
     #[test]
     fn inside_a_terminal_one_can_step_to_its_neighbours_and_to_other_worktrees() {
         let mut ctl = work();
@@ -1098,10 +1518,16 @@ worktree spare spike/search
         run(&mut ctl, "sibling:1");
         assert_eq!(
             at(&ctl),
-            "billing-shell",
-            "round and round inside the worktree"
+            "invoices-agent",
+            "along the lights, on into the next worktree"
         );
-        run(&mut ctl, "sibling:-1 work:1");
+        run(&mut ctl, "sibling:1");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "shell"),
+            "past a worktree without a terminal, round to the first"
+        );
+        run(&mut ctl, "sibling:-1");
         assert_eq!(at(&ctl), "invoices-agent");
         run(&mut ctl, "work:-1");
         assert_eq!(
@@ -1111,6 +1537,23 @@ worktree spare spike/search
         );
         run(&mut ctl, "work:-1 work:-1");
         assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Overview, "spare"));
+        // On the board every tile counts, a worktree without a terminal too.
+        run(&mut ctl, "sibling:-1");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Overview, "invoices-agent")
+        );
+        run(&mut ctl, "sibling:1 sibling:1");
+        assert_eq!(at(&ctl), "shell");
+        // Side by side the step moves the keys from column to column, then on to the next
+        // worktree, whose terminals take the columns.
+        run(&mut ctl, "jump:2 beside sibling:1");
+        assert_eq!(at(&ctl), "billing-tests");
+        assert_eq!(ctl.ui.shown(&crate::board::items(&ctl.hub.list())).len(), 3);
+        run(&mut ctl, "sibling:1");
+        assert_eq!(at(&ctl), "invoices-agent");
+        assert_eq!(ctl.ui.shown(&crate::board::items(&ctl.hub.list())).len(), 1);
+        run(&mut ctl, "beside");
         // And back to where one was before.
         run(&mut ctl, "jump:1 jump:3 back");
         assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Focus, "shell"));
@@ -1391,7 +1834,7 @@ worktree spare spike/search
         ctl.sync();
         // A stand-in for the window's font: ten pixels a column, twenty a row.
         let (w, h) = (1200.0, 800.0);
-        let grids = |ui: &Ui, items: &[crate::board::Item]| {
+        let grids = |ui: &Ui, w: f32, items: &[crate::board::Item]| {
             let full = ((w / 10.0) as u16, (h / 20.0) as u16);
             let mut each = vec![full; items.len()];
             let shown = ui.shown(items);
@@ -1410,7 +1853,7 @@ worktree spare spike/search
             .unwrap();
         ctl.apply(Cmd::Open, w, h);
         ctl.apply(Cmd::Beside, w, h);
-        ctl.fit(grids);
+        ctl.fit(w, grids);
         assert_eq!(builder.grid(), (59, 40), "half the width, less the gap");
         assert_eq!(watcher.grid(), (59, 40));
         assert_eq!(
@@ -1419,9 +1862,25 @@ worktree spare spike/search
             "another worktree keeps the whole window"
         );
 
+        // A split window: each view's terminals get that view's width. The new view is on
+        // the board, and the docs terminal opened there gets half the window.
+        ctl.apply(Cmd::Split, w, h);
+        assert!(ctl.focus(other.id));
+        assert_eq!((ctl.at, ctl.view(0).mode), (1, Mode::Focus));
+        ctl.fit(w, grids);
+        assert_eq!(other.grid(), (59, 40), "half the window, less the gap");
+        assert_eq!(builder.grid(), (29, 40), "a column of the left half");
+        assert_eq!(watcher.grid(), (29, 40));
+        // One view again: the left one's columns get the whole window back.
+        ctl.apply(Cmd::Across, w, h);
+        ctl.apply(Cmd::Alone, w, h);
+        ctl.fit(w, grids);
+        assert_eq!(builder.grid(), (59, 40));
+        assert_eq!(other.grid(), (120, 40));
+
         // Off again: everyone has the whole window.
         ctl.apply(Cmd::Beside, w, h);
-        ctl.fit(grids);
+        ctl.fit(w, grids);
         assert_eq!(builder.grid(), (120, 40));
         assert_eq!(watcher.grid(), (120, 40));
         for s in ctl.hub.list() {

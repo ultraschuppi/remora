@@ -285,20 +285,32 @@ the same letter:
 
 - `1`-`9` go to a worktree, to whichever terminal presses most there. The same number
   again goes on to the next terminal of that worktree.
-- `Ctrl+Shift+Left/Right` step through the terminals of the worktree,
-  `Ctrl+Shift+Up/Down` through the worktrees.
+- `Ctrl+Shift+Left/Right` step along the lights in a terminal's top strip, one terminal at
+  a time, on across worktrees and round from the last to the first; worktrees without a
+  terminal are passed by. `Ctrl+Shift+Up/Down` step through the worktrees.
 - `f` finds a terminal by a few letters of worktree, branch or title, and the worktrees
   that are not on the board.
 - `b` goes back to the terminal you were in before.
 - `s` shows the worktree's terminals side by side (up to three), say a builder and the
   agent that watches its pull request; in focus again for one. Each gets the width of its
   column, so its program reflows to it. The keys go to the one with the bright line under
-  its strip: `Ctrl+Shift+Left/Right` or a click moves them. It is a choice of the moment,
-  not saved, and it follows you to the next worktree. The one that takes the keys still
-  says when a terminal elsewhere needs you. In the browser view the columns show the
-  terminals as the window sizes them, scaled down.
-- In a terminal's top strip the lights stand together by worktree; brackets mark the one
-  you are in.
+  its strip: `Ctrl+Shift+Left/Right` or a click moves them, and past the last column on
+  to the next worktree. It is a choice of the moment, not saved, and it follows you to
+  the next worktree. The one that takes the keys still says when a terminal elsewhere
+  needs you. In the browser view the columns show the terminals as the window sizes
+  them, scaled down.
+- On a wide screen `d` splits the window: one more view, right of the one you are in,
+  on the board, up to three, each at least about 70 columns wide. Each view is a whole
+  remora of its own: board, terminal, side by side, the same keys. The keys go to the
+  one with the bright line along its top; the others are dimmed and their bottom line
+  names only `Ctrl+Shift+G`, which (as `g` on the board, or a click) moves the keys to
+  the next view. `z` closes the other views. A terminal is open in one view at most:
+  going to one that another view has open (an arrow, `j`, a number, find, back) moves
+  the keys to that view, and the view you were in stays as it was. In the lights such
+  a terminal has a dim line under it. Nothing of it is saved, and the browser view
+  stays one view (another tab is another).
+- In a terminal's top strip the lights stand together by worktree; a lighter band marks
+  the worktree you are in, and a line under a light the terminal you are in.
 
 The pull request belongs to the worktree and stands once, in its heading:
 `#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`, `#7 merged`,
@@ -341,6 +353,9 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | `f` | find a terminal by a few letters (`/` too on the board) | both |
 | `b` | back to the terminal you were in before | both |
 | `s` | the worktree's terminals side by side; in focus again: one | both |
+| `d` | split the window: one more view, on the board (up to three; in the window only) | both |
+| `g` | the keys to the next view of a split window (a click does it too) | both |
+| `z` | this view alone: the others close | both |
 | `a` | an agent beside the selected terminal: a line for its model and first prompt | both |
 | `n` | a shell beside the selected terminal | both |
 | `w` | new worktree, with a first prompt for its agent | both |
@@ -351,7 +366,7 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | `p` | pick what the selected worktree stands under | board |
 | `x` | close the selected terminal (it asks; `y` says yes) | board |
 | `?` | every key | board |
-| arrows | move on the board; with `Ctrl+Shift` in a terminal: left/right the terminals of the worktree, up/down the worktrees | both |
+| arrows | move on the board; with `Ctrl+Shift` in a terminal: left/right along the lights, across worktrees, up/down the worktrees | both |
 | `o` with `Ctrl+Shift` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) | both |
 
 The browser keeps `Ctrl+Shift+N`, `T` and `W` for itself, so in the browser view those
@@ -470,3 +485,9 @@ looked at, also halfway through the zoom:
 - The hook path is tested with a stand-in program, not yet with a real Claude Code.
 - If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state;
   after five minutes without a sign the tile says "quiet" and for how long.
+
+## License
+
+remora is under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your choice. Unless you say otherwise, anything you
+contribute is under the same two licenses, with no other terms.

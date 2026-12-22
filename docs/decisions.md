@@ -438,3 +438,43 @@ Calls made by agents while building remora, newest last. One short entry each: w
     behind this worktree (`HERE_BAND`) and a line under this terminal's light, white
     when its card takes the keys, dim in a column beside it. The light itself keeps the
     plain mark of its state. Don't mark a position with a state hue or a glyph alone.
+
+75. **MIT OR Apache-2.0, held by "the remora authors".** The usual pair for Rust, and
+    what nearly every dependency uses: Apache-2.0 adds a patent grant and covers
+    contributions, MIT keeps the code usable in GPLv2 projects. The copyright line names
+    "the remora authors" and no person, as the rule against personal names asks; git
+    history says who wrote what. The bundled fonts keep their own licenses (OFL-1.1,
+    Ubuntu Font Licence, through `epaint_default_fonts`): a binary that is ever handed
+    out must carry those too.
+
+76. **Left and right walk every light, not one worktree.** `Ctrl+Shift+Left/Right`
+    went round inside the worktree in focus, so with one terminal per worktree (the
+    common case) it did nothing, while the strip shows a row of lights that invites
+    stepping along it. Now the arrows walk that row in its order, across worktrees and
+    round from the last to the first; up/down still jump by worktree, so the two are a
+    fine and a coarse step along one row. In focus a worktree without a terminal is
+    passed by, since there is nothing to show there; on the board every tile counts.
+    Side by side, the step moves the keys from column to column and past the last on
+    to the next worktree.
+
+77. **A wide window splits into views, each a whole remora** (the owner's idea, over a
+    docked board or a pinned layout). `d` adds a view right of the one with the keys,
+    on the board, up to `VIEWS_MAX` (3) and no narrower than `VIEW_MIN`; `g` moves the
+    keys to the next, `z` closes the others. A view is a `Ui` of its own (as a browser
+    view already was), so every key works there unchanged; `Control` keeps the one with
+    the keys in `ui` and the others in `rest`, and draws each into its strip
+    (`Renderer::region`). Rules that keep it honest:
+    - A terminal is open in one view at most. A pty has one size, and two views of one
+      terminal would fight over it and over the keys. Going to a terminal another view
+      has open moves the keys there and puts this view back as it was; side by side
+      leaves out what other views have open (`Ui::taken`).
+    - Which view takes the keys must be impossible to miss: a bright line along its
+      top; the others are dimmed and their bottom line names only `Ctrl+Shift+G`. A
+      click in another view only moves the keys, so a click cannot type or open
+      something by surprise. Each view keeps "N need you" and the lights, so no view
+      hides who waits; a light open in another view gets a dim line.
+    - Window matters are said once: the quit question asks in the view with the keys,
+      news (footer) goes there too, and a restart when idle waits for an open line
+      in any view.
+    - Nothing is saved, as for side by side (56): a restart opens one view. The
+      browser view stays one view; another tab is another.

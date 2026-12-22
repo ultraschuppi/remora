@@ -4,6 +4,11 @@
 # Image:    remora shot --scenario scenarios/worktrees.scn --at 9000 --out worktrees.png
 # Side by side (ctrl+shift+s) in the billing worktree:
 #   remora shot --scenario scenarios/worktrees.scn --at 9000 --do "jump:2 open beside wait:400" --out beside.png
+# One step along the lights (ctrl+shift+right), from the shell alone in its worktree on
+# into billing:
+#   remora shot --scenario scenarios/worktrees.scn --at 9000 --do "jump:1 sibling:1 wait:400" --out walk.png
+# A wide window split in two (d): billing on the left, invoices opened on the right:
+#   remora shot --scenario scenarios/worktrees.scn --at 9000 --size 2560x900 --do "jump:2 split jump:3 wait:400" --out split.png
 # Find off the board:
 #   remora shot --scenario scenarios/worktrees.scn --at 9000 --do "find type:spike" --out find.png
 

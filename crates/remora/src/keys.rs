@@ -163,6 +163,9 @@ pub fn letter_cmd(letter: &str) -> Option<Cmd> {
         "w" => Cmd::NewWork,
         "t" => Cmd::Thread,
         "r" => Cmd::Pr,
+        "d" => Cmd::Split,
+        "g" => Cmd::Across,
+        "z" => Cmd::Alone,
         _ => return None,
     })
 }

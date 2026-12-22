@@ -53,8 +53,9 @@ impl App {
         if let Some(gpu) = &self.gpu {
             let (w, h) = gpu.size();
             let r = &gpu.renderer;
-            self.ctl
-                .fit(|ui, items| (ui.grids(r, w, h, items), ui.grid(r, w, h)));
+            self.ctl.fit(w, |ui, vw, items| {
+                (ui.grids(r, vw, h, items), ui.grid(r, vw, h))
+            });
         }
         self.redraw();
     }
@@ -79,7 +80,7 @@ impl App {
     }
 
     fn set_zoom(&mut self, zoom: f32) {
-        self.ctl.ui.zoom = zoom.clamp(0.5, 4.0);
+        self.ctl.set_zoom(zoom.clamp(0.5, 4.0));
         self.fit();
     }
 
@@ -150,7 +151,7 @@ impl ApplicationHandler<()> for App {
             .with_title("remora")
             .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 760.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
-        self.ctl.ui.scale = window.scale_factor() as f32;
+        self.ctl.set_scale(window.scale_factor() as f32);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),
         ));
@@ -222,7 +223,7 @@ impl ApplicationHandler<()> for App {
             self.ctl.refresh();
         }
         let hub = &self.ctl.hub;
-        if self.ctl.ui.animating(hub.clock.now()) {
+        if self.ctl.animating(hub.clock.now()) {
             self.redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
         } else if waiting {
@@ -285,7 +286,7 @@ impl ApplicationHandler<()> for App {
                 self.fit();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.ctl.ui.scale = scale_factor as f32;
+                self.ctl.set_scale(scale_factor as f32);
                 self.fit();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -294,7 +295,7 @@ impl ApplicationHandler<()> for App {
                 // Dragging marks text, from where the button went down to here.
                 if let (Some((r1, c1)), Some((r2, c2))) = (
                     self.drag_from,
-                    self.ctl.ui.cell_at(self.mouse.0, self.mouse.1),
+                    self.ctl.cell_at(self.mouse.0, self.mouse.1, self.size().0),
                 ) {
                     if (r1, c1) != (r2, c2) || self.ctl.ui.selection.is_some() {
                         self.apply(Cmd::Select(r1, c1, r2, c2));
@@ -308,7 +309,7 @@ impl ApplicationHandler<()> for App {
             } => {
                 self.ctl.key_pressed();
                 self.apply(Cmd::Click(self.mouse.0, self.mouse.1));
-                self.drag_from = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
+                self.drag_from = self.ctl.cell_at(self.mouse.0, self.mouse.1, self.size().0);
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -316,22 +317,23 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 // Ctrl+click (Cmd+click on macOS) without a drag opens a link there.
-                let here = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
+                let here = self.ctl.cell_at(self.mouse.0, self.mouse.1, self.size().0);
                 let held = self.mods.control_key() || self.mods.super_key();
                 if let (true, Some(from), true) = (held, self.drag_from, self.drag_from == here) {
                     self.apply(Cmd::Link(from.0, from.1));
                 }
                 self.drag_from = None;
             }
-            WindowEvent::MouseWheel { delta, .. } if self.ctl.ui.mode == Mode::Focus => {
+            WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 3.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
                 };
                 let lines = lines.round() as i32;
-                let cell = self.ctl.ui.cell_at(self.mouse.0, self.mouse.1);
-                if let Some(session) = self.ctl.selected() {
-                    session.wheel(lines, cell.unwrap_or((0, 0)));
+                // The terminal under the mouse turns, in whichever view it is.
+                let (x, y, w) = (self.mouse.0, self.mouse.1, self.size().0);
+                if let Some((session, cell)) = self.ctl.wheel_at(x, y, w) {
+                    session.wheel(lines, cell);
                 }
                 self.redraw();
             }
@@ -365,10 +367,10 @@ impl ApplicationHandler<()> for App {
             WindowEvent::RedrawRequested => {
                 let list = self.ctl.hub.list();
                 let now = self.ctl.hub.clock.now();
-                let ui = &mut self.ctl.ui;
+                let ctl = &mut self.ctl;
                 if let Some(gpu) = &mut self.gpu {
                     let start = std::time::Instant::now();
-                    gpu.frame(BACKDROP, |r| ui.draw(r, &list, now));
+                    gpu.frame(BACKDROP, |r| ctl.draw(r, &list, now));
                     let ms = start.elapsed().as_secs_f32() * 1000.0;
                     self.ctl.hub.frame_drawn(ms);
                 }
