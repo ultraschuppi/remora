@@ -632,7 +632,10 @@ impl Ui {
         }
         let key = &items[c].group.key;
         let all: Vec<usize> = (0..items.len())
-            .filter(|i| items[*i].group.key == *key && items[*i].state != State::Dormant)
+            // The selected one stays even when dormant: a click looks it up in this list.
+            .filter(|i| {
+                *i == c || (items[*i].group.key == *key && items[*i].state != State::Dormant)
+            })
             .collect();
         if all.len() <= BESIDE_MAX {
             return all;
@@ -2596,6 +2599,18 @@ mod tests {
         assert!(cols[2].x + cols[2].w <= 1200.0 && cols[2].x + cols[2].w > 1190.0);
         assert!(cols[0].x + cols[0].w < cols[1].x, "a gap");
         assert!(cols.iter().all(|c| c.h == 800.0));
+    }
+
+    #[test]
+    fn a_click_side_by_side_on_a_dormant_tile_keeps_it() {
+        // docs (5) is a tile without a terminal: dormant, and alone in its worktree.
+        let items = board(&[("shop", 0, 1), ("billing", 0, 4), ("docs", 0, 0)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.beside = true;
+        ui.cursor = 5;
+        assert_eq!(ui.shown(&items), [5], "the selected one is always shown");
+        ui.apply(Cmd::Click(10.0, 10.0), &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.cursor, 5);
     }
 
     #[test]
