@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use remora_ui::hub::Hub;
+use remora_ui::scenario::Scenario;
 use remora_ui::session::{Clock, State};
 
 fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
@@ -80,4 +81,39 @@ fn outside_a_remora_terminal_the_hook_command_does_nothing() {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn a_question_keeps_its_name_and_goes_when_the_user_cancels_it() {
+    let hub = Hub::new(Clock::fixed(), || {});
+    Scenario::parse("session one\n@0 hi\n")
+        .unwrap()
+        .start(&hub)
+        .advance(&hub, 100);
+    let session = hub.list()[0].clone();
+    let ask = |tool: &str| {
+        session.hook(&format!(
+            r#"{{"hook_event_name":"PreToolUse","tool_name":"{tool}"}}"#
+        ));
+        session
+            .hook(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#);
+    };
+    for (tool, note, key) in [
+        ("AskUserQuestion", "question", &b"\x1b"[..]),
+        ("ExitPlanMode", "plan", b"\x1b"),
+        ("Bash", "permission: Bash", b"\x03"),
+    ] {
+        ask(tool);
+        assert_eq!(session.note().as_deref(), Some(note));
+        // An arrow key only moves in the prompt.
+        session.write(b"\x1b[B");
+        assert_eq!(session.state(), State::NeedsYou);
+        session.write(key);
+        assert_eq!(session.state(), State::Idle, "{tool}");
+        assert_eq!(session.note(), None);
+    }
+    // Without a prompt, Esc says nothing about the turn.
+    session.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    session.write(b"\x1b");
+    assert_eq!(session.state(), State::Working);
 }
