@@ -421,3 +421,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     chart, the trees and the log line now each keep a `System`. On Windows a `System`
     must list the CPUs first, or every process reads about 0%; and its first look at a
     new process sets no starting point, so that reading is off once.
+
+73. **A group's key goes through links** (#94). On macOS `/var` is `/private/var`: git
+    and the process table give the second, a user or a test the first, and the string
+    keys of `own` and `parents` missed each other (a worktree left the board instead of
+    keeping its tile; a new worktree stood at the top). `group_key` resolves the longest
+    part that exists (`real`), cached since the board asks every frame, never a root
+    alone (a made-up scenario folder stays as written), without Windows' `\\?\`. Keys
+    saved before are put through it when loaded.
