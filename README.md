@@ -299,8 +299,8 @@ the same letter:
   the next worktree. The one that takes the keys still says when a terminal elsewhere
   needs you. In the browser view the columns show the terminals as the window sizes
   them, scaled down.
-- In a terminal's top strip the lights stand together by worktree; brackets mark the one
-  you are in.
+- In a terminal's top strip the lights stand together by worktree; a lighter band marks
+  the worktree you are in, and a line under a light the terminal you are in.
 
 The pull request belongs to the worktree and stands once, in its heading:
 `#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`, `#7 merged`,
