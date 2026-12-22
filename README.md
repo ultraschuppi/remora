@@ -141,6 +141,17 @@ looking. Nothing of it turns a tile red. A failed or late answer shows `?`, neve
 last one. Only the user's own file names a program, never a repository.
 `crates/remora/examples/team_program.rs` is one with made-up data.
 
+## What remora itself uses
+
+Once a minute remora adds a line to `remora.log` in its state folder, newest week kept:
+
+    2026-12-22T08:00:00Z rss_mb=545 cpu_pct=77 terminals=12 children=31
+
+Memory of its own process, CPU since the last line in percent of one core (as `ps`
+counts), the terminals that run, and the processes below remora (shells, agents and what
+they started). On Linux `threads=` follows. Enough to compare a work day and to see memory
+grow with uptime or with terminals. Nothing of it shows on the board.
+
 ## What the agents cost
 
 `remora costs on` (`off` again; off unless turned on, kept in `settings.json` in its

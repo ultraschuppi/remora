@@ -179,13 +179,44 @@ impl Hub {
             self.load_own(dir.join("own-worktrees.json"));
             self.load_choices(dir.join("parent-choices.json"));
             *self.launchers_file.lock().unwrap() = Some(dir.join("launchers.json"));
-            self.watch_team(dir);
+            self.watch_team(dir.clone());
+            self.watch_resources(dir.join("remora.log"));
         }
         let weak = Arc::downgrade(self);
         let home = self.home.clone();
         std::thread::spawn(move || watch_worktrees(weak, home));
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || watch_prs(weak, git::fetch_pr));
+    }
+
+    /// Writes what remora uses to `file` once a minute (`resources`): memory, CPU, the
+    /// terminals that run and the processes below remora.
+    fn watch_resources(self: &Arc<Hub>, file: PathBuf) {
+        let weak = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            let Some(mut meter) = crate::resources::Meter::new() else {
+                return;
+            };
+            let mut log = crate::resources::Log::open(&file, crate::resources::KEEP_LINES);
+            loop {
+                std::thread::sleep(Duration::from_secs(crate::resources::EVERY_SECS));
+                let Some(hub) = weak.upgrade() else {
+                    return;
+                };
+                let terminals = hub
+                    .list()
+                    .iter()
+                    .filter(|s| !s.dormant && !s.exited())
+                    .count();
+                drop(hub);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                if let Some(sample) = meter.sample(terminals) {
+                    let _ = log.append(&crate::resources::line(now, &sample));
+                }
+            }
+        });
     }
 
     /// True when no terminal is left: only tiles that offer to start one, or nothing.
