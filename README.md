@@ -225,6 +225,13 @@ stand together by folder.
   shell there, `a` Claude Code, `x` takes it off the board (the worktree stays; `/` brings
   it back). Worktrees added or removed while remora runs appear and disappear within a
   few seconds.
+- **A worktree leaves the board with its last terminal**: `x` on the last terminal there
+  takes the worktree off too, as a second `x` would (the worktree stays; `/` brings it
+  back, and the header counts it among the other worktrees). Not when it holds work that
+  is nowhere else: then it stays as a hollow tile that says what, `3 uncommitted` or
+  `2 unpushed` (unpushed counts only until its pull request is merged, since a squash
+  merge leaves its commits on no remote). The main worktree and where remora started
+  always keep their tile (`scenarios/leaving.scn`, `docs/shots/leaving.png`).
 - **`n` and `a` start beside the selected terminal**, in its worktree.
 - **`w` makes a new worktree.** A line opens; type a branch name and, after a space, what
   the agent should do first: `feat/search add a search box`. remora runs

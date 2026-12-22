@@ -131,6 +131,9 @@ impl vt100::Callbacks for Titles {
 }
 
 struct Shared {
+    /// Why a tile without a terminal stays on the board: what its worktree holds that is
+    /// nowhere else (`git::unfinished`).
+    kept: Option<String>,
     /// Worktrees a command here added, not yet handed to the hub.
     spun_out: Vec<PathBuf>,
     /// The conversation of a Claude Code found running below this terminal's process,
@@ -231,6 +234,7 @@ pub fn default_command() -> Vec<String> {
 
 fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
     Arc::new(Mutex::new(Shared {
+        kept: None,
         parser: vt100::Parser::new_with_callbacks(
             nz(rows),
             nz(cols),
@@ -463,6 +467,11 @@ impl Session {
     }
 
     /// True when the session has ended and nothing is left to show.
+    /// The user closed it; its process may still be on its way out.
+    pub fn dismissed(&self) -> bool {
+        self.shared.lock().unwrap().dismissed
+    }
+
     pub fn gone(&self) -> bool {
         let s = self.shared.lock().unwrap();
         s.exited && s.dismissed
@@ -734,11 +743,18 @@ impl Session {
     }
 
     pub fn badge(&self) -> Option<Badge> {
-        self.shared.lock().unwrap().pr.as_ref().map(Pr::badge)
+        let s = self.shared.lock().unwrap();
+        with_kept(s.pr.as_ref().map(Pr::badge), s.kept.as_deref())
     }
 
     pub fn short_badge(&self) -> Option<Badge> {
-        self.shared.lock().unwrap().pr.as_ref().map(Pr::short_badge)
+        let s = self.shared.lock().unwrap();
+        with_kept(s.pr.as_ref().map(Pr::short_badge), s.kept.as_deref())
+    }
+
+    /// Says why a tile without a terminal stays: `3 uncommitted`.
+    pub fn set_kept(&self, why: Option<String>) {
+        self.shared.lock().unwrap().kept = why;
     }
 
     /// A worktree with no terminal in it, as a tile.
@@ -981,6 +997,23 @@ impl Tile for Arc<Session> {
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen)) {
         self.with_screen(|s| f(s));
     }
+}
+
+/// A badge with why a tile stays after it: `#19 merged · 3 uncommitted`.
+fn with_kept(badge: Option<Badge>, kept: Option<&str>) -> Option<Badge> {
+    let Some(kept) = kept else {
+        return badge;
+    };
+    Some(match badge {
+        Some(b) => Badge {
+            text: format!("{} \u{b7} {kept}", b.text),
+            ..b
+        },
+        None => Badge {
+            text: kept.to_string(),
+            tone: crate::board::Tone::Dim,
+        },
+    })
 }
 
 #[cfg(test)]

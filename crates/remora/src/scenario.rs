@@ -71,6 +71,8 @@ pub struct Scenario {
     pub scripts: Vec<Script>,
     /// Worktrees with no terminal: name, branch, pull request.
     pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
+    /// Why a tile without a terminal stays, by worktree name: `kept NAME WORDS`.
+    pub kept: Vec<(String, String)>,
     /// Worktrees that came from another: child, parent.
     pub nested: Vec<(String, String)>,
     /// Worktrees off the board: name, branch.
@@ -132,6 +134,7 @@ impl Scenario {
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut scripts: Vec<Script> = Vec::new();
         let mut worktrees = Vec::new();
+        let mut kept = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
         let mut team = None;
@@ -178,6 +181,13 @@ impl Scenario {
                     }
                     _ => return Err(err("expected `under CHILD PARENT`".into())),
                 }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("kept ") {
+                let (name, why) = rest
+                    .split_once(' ')
+                    .ok_or(err("expected `kept NAME WORDS`".into()))?;
+                kept.push((name.to_string(), why.to_string()));
                 continue;
             }
             if let Some(rest) = line.strip_prefix("other ") {
@@ -289,6 +299,7 @@ impl Scenario {
         Ok(Scenario {
             scripts,
             worktrees,
+            kept,
             nested,
             update,
             team,
@@ -321,7 +332,10 @@ impl Scenario {
         }
         for (name, branch, pr) in &self.worktrees {
             let dir = std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
-            hub.add_dormant(&dir, branch.as_deref()).set_pr(pr.clone());
+            let tile = hub.add_dormant(&dir, branch.as_deref());
+            tile.set_pr(pr.clone());
+            let why = self.kept.iter().find(|(n, _)| n == name);
+            tile.set_kept(why.map(|(_, why)| why.clone()));
         }
         hub.set_others(
             self.others
