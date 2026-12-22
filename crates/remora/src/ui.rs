@@ -1314,7 +1314,8 @@ impl Ui {
         let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
         let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
         session.screen(&mut |screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
-        if z >= 1.0 {
+        // Side by side, only the terminal that types holds the mark and the mouse.
+        if z >= 1.0 && selected {
             self.term
                 .set(Some((tx.round(), ty.round(), tm.cw, tm.ch, rows, cols)));
             if let Some(((r1, c1), (r2, c2))) = self.selection {
