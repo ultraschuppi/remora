@@ -413,3 +413,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     what is normal. `busy cpu N%` needs more than one core for 30 s (`BUSY_SECS`),
     measured every 5 s, since listing every process each second would be load itself.
     The browser view shows the host's chart; its `m` is its own and not kept.
+
+72. **One sysinfo `System` per pace** (#91). sysinfo gives a process's CPU over the time
+    since its `System` last looked (on Linux, the whole `System`'s time base), so the
+    one-second refresh of remora's own process made the five-second tree readings about
+    five times too high, and the minute line's `cpu_pct` only covered a second. The
+    chart, the trees and the log line now each keep a `System`. On Windows a `System`
+    must list the CPUs first, or every process reads about 0%; and its first look at a
+    new process sets no starting point, so that reading is off once.
