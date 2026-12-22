@@ -1,0 +1,11 @@
+# Weekly updates for the actions the workflows use, kept pinned to a commit.
+# Crates get no routine updates here; Dependabot security updates cover their advisories.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

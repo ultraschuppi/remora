@@ -513,3 +513,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
     rendered from `scenarios/tour.scn`, whose header holds the command for each, so a UI
     change can bring them up to date in one go. Keep new key docs in the README, the rest
     out of it.
+
+82. **`main` takes pull requests only; actions are pinned to a commit.** A ruleset on the
+    default branch refuses direct pushes, force-pushes and deletion, and asks for a pull
+    request with no approvals (one maintainer cannot approve their own). Admins may
+    bypass it only through a pull request, for an emergency, not as a habit: once the CI
+    checks are required, merge with `gh pr merge --auto` and let them pass, never with
+    `--admin`. Only GitHub's own actions, verified creators and `dtolnay/rust-toolchain`,
+    `Swatinem/rust-cache` and `taiki-e/install-action` may run; a new one needs adding
+    in the repository's Actions settings first. Each `uses:` names a commit with its tag
+    as a comment, which Dependabot keeps current (`.github/dependabot.yml`), so a moved
+    tag cannot change what runs. Crates get Dependabot security updates only, no routine
+    ones. Secret scanning with push protection refuses a push that holds a token, so
+    real terminal output pasted into a scenario or fixture fails loudly.
