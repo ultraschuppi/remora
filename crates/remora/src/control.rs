@@ -1094,10 +1094,16 @@ worktree spare spike/search
         run(&mut ctl, "sibling:1");
         assert_eq!(
             at(&ctl),
-            "billing-shell",
-            "round and round inside the worktree"
+            "invoices-agent",
+            "along the lights, on into the next worktree"
         );
-        run(&mut ctl, "sibling:-1 work:1");
+        run(&mut ctl, "sibling:1");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Focus, "shell"),
+            "past a worktree without a terminal, round to the first"
+        );
+        run(&mut ctl, "sibling:-1");
         assert_eq!(at(&ctl), "invoices-agent");
         run(&mut ctl, "work:-1");
         assert_eq!(
@@ -1107,6 +1113,23 @@ worktree spare spike/search
         );
         run(&mut ctl, "work:-1 work:-1");
         assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Overview, "spare"));
+        // On the board every tile counts, a worktree without a terminal too.
+        run(&mut ctl, "sibling:-1");
+        assert_eq!(
+            (ctl.ui.mode, at(&ctl).as_str()),
+            (Mode::Overview, "invoices-agent")
+        );
+        run(&mut ctl, "sibling:1 sibling:1");
+        assert_eq!(at(&ctl), "shell");
+        // Side by side the step moves the keys from column to column, then on to the next
+        // worktree, whose terminals take the columns.
+        run(&mut ctl, "jump:2 beside sibling:1");
+        assert_eq!(at(&ctl), "billing-tests");
+        assert_eq!(ctl.ui.shown(&crate::board::items(&ctl.hub.list())).len(), 3);
+        run(&mut ctl, "sibling:1");
+        assert_eq!(at(&ctl), "invoices-agent");
+        assert_eq!(ctl.ui.shown(&crate::board::items(&ctl.hub.list())).len(), 1);
+        run(&mut ctl, "beside");
         // And back to where one was before.
         run(&mut ctl, "jump:1 jump:3 back");
         assert_eq!((ctl.ui.mode, at(&ctl).as_str()), (Mode::Focus, "shell"));
