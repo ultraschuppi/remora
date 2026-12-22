@@ -2264,11 +2264,10 @@ mod tests {
             group_key(&link.join("shop-wt").join("cart")),
             group_key(&target.join("shop-wt").join("cart"))
         );
-        // Made-up folders, as scenarios have, stay as written.
-        assert_eq!(
-            group_key(Path::new("/home/me/src/shop")),
-            "/home/me/src/shop"
-        );
+        // Made-up folders stay as written. Not under /home: on macOS that is a link
+        // itself, and a key rightly goes through it (#94).
+        let made_up = "/remora-made-up/src/shop";
+        assert_eq!(group_key(Path::new(made_up)), made_up);
         assert!(!group_key(&target).contains('?'), "{}", group_key(&target));
         // Saved keys from before go through it too.
         let hub = Hub::new(Clock::fixed(), || {});
