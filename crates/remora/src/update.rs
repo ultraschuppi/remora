@@ -283,7 +283,13 @@ pub fn cargo_build(source: &Path, say: &mut dyn FnMut(&str)) -> Result<(), Strin
 }
 
 /// Windows does not let a running program be overwritten, but it can be renamed. When
-/// this remora runs from the very file the build writes, move it aside first.
+/// this remora runs from the very file the build writes, move it aside first. Only on
+/// Windows: elsewhere the build replaces the running file in place, and moving it aside
+/// leaves no program at that path for the whole build, so hooks that call it fail.
+#[cfg(not(windows))]
+fn move_running_aside(_source: &Path) {}
+
+#[cfg(windows)]
 fn move_running_aside(source: &Path) {
     let Ok(running) = std::env::current_exe() else {
         return;
