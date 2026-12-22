@@ -299,6 +299,16 @@ the same letter:
   the next worktree. The one that takes the keys still says when a terminal elsewhere
   needs you. In the browser view the columns show the terminals as the window sizes
   them, scaled down.
+- On a wide screen `d` splits the window: one more view, right of the one you are in,
+  on the board, up to three, each at least about 70 columns wide. Each view is a whole
+  remora of its own: board, terminal, side by side, the same keys. The keys go to the
+  one with the bright line along its top; the others are dimmed and their bottom line
+  names only `Ctrl+Shift+G`, which (as `g` on the board, or a click) moves the keys to
+  the next view. `z` closes the other views. A terminal is open in one view at most:
+  going to one that another view has open (an arrow, `j`, a number, find, back) moves
+  the keys to that view, and the view you were in stays as it was. In the lights such
+  a terminal has a dim line under it. Nothing of it is saved, and the browser view
+  stays one view (another tab is another).
 - In a terminal's top strip the lights stand together by worktree; a lighter band marks
   the worktree you are in, and a line under a light the terminal you are in.
 
@@ -343,6 +353,9 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | `f` | find a terminal by a few letters (`/` too on the board) | both |
 | `b` | back to the terminal you were in before | both |
 | `s` | the worktree's terminals side by side; in focus again: one | both |
+| `d` | split the window: one more view, on the board (up to three; in the window only) | both |
+| `g` | the keys to the next view of a split window (a click does it too) | both |
+| `z` | this view alone: the others close | both |
 | `a` | an agent beside the selected terminal: a line for its model and first prompt | both |
 | `n` | a shell beside the selected terminal | both |
 | `w` | new worktree, with a first prompt for its agent | both |

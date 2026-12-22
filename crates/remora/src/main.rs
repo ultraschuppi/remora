@@ -49,6 +49,7 @@ remora shot --out FILE.png [--software] ...
           the window as it looks MS milliseconds into a scenario, after STEPS:
           left right up down open toggle next close yes other jump:N click:X,Y scroll:N
           sibling:N work:N back find new-work type:TEXT erase cancel
+          beside split across alone
           select:ROW,COL,ROW,COL copy meter
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
@@ -226,13 +227,12 @@ fn shot(a: Args) -> Result<(), String> {
         // As the window does on every change: what the hub knows about a newer remora.
         ctl.refresh();
         let list = ctl.hub.list();
-        let ui = &mut ctl.ui;
         shot::render_png(
             a.software,
             &out,
             BACKDROP,
             |_| a.size,
-            |r| ui.draw(r, &list, now),
+            |r| ctl.draw(r, &list, now),
         )?
     } else if let Some(input) = &a.input {
         let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
