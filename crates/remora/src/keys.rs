@@ -162,6 +162,9 @@ pub fn letter_cmd(letter: &str) -> Option<Cmd> {
         "a" => Cmd::Agent,
         "w" => Cmd::NewWork,
         "t" => Cmd::Thread,
+        "d" => Cmd::Split,
+        "g" => Cmd::Across,
+        "z" => Cmd::Alone,
         _ => return None,
     })
 }

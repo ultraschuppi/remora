@@ -405,6 +405,12 @@ pub enum Cmd {
     Back,
     /// In focus: show the worktree's terminals side by side, or only the selected one.
     Beside,
+    /// Split the window: one more view of the board, beside the one that takes the keys.
+    Split,
+    /// The keys go to the next view of the window, round and round.
+    Across,
+    /// The view that takes the keys gets the whole window again; the others close.
+    Alone,
     /// Open the line that finds a terminal by a few letters.
     Find,
     /// Open the line that makes a new worktree.
@@ -457,6 +463,9 @@ impl Cmd {
             "copy" => Cmd::Copy,
             "back" => Cmd::Back,
             "beside" => Cmd::Beside,
+            "split" => Cmd::Split,
+            "across" => Cmd::Across,
+            "alone" => Cmd::Alone,
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
             "launch" => Cmd::Launch,

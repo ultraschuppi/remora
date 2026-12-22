@@ -225,11 +225,14 @@ struct Lights {
     band: (usize, usize),
     /// The piece that is this terminal's light.
     here: usize,
+    /// The pieces that are the lights of terminals another view of the window has open.
+    open: Vec<usize>,
 }
 
 impl Lights {
-    fn new(items: &[Item], index: usize) -> Lights {
+    fn new(items: &[Item], index: usize, elsewhere: &[usize]) -> Lights {
         let mut pieces = Vec::new();
+        let mut open = Vec::new();
         let (mut band, mut here) = ((0, 0), 0);
         let key = &items[index].group.key;
         for (i, item) in items.iter().enumerate() {
@@ -244,6 +247,8 @@ impl Lights {
             }
             if i == index {
                 here = pieces.len();
+            } else if elsewhere.contains(&i) {
+                open.push(pieces.len());
             }
             pieces.push((mark(item.state), light(item.state)));
             match (last, ours) {
@@ -256,7 +261,12 @@ impl Lights {
                 (true, false) => pieces.push(("   ", DIM)),
             }
         }
-        Lights { pieces, band, here }
+        Lights {
+            pieces,
+            band,
+            here,
+            open,
+        }
     }
 }
 
@@ -586,6 +596,15 @@ pub struct Ui {
     /// The model chosen last time, offered first next time (0: the default).
     last_model: usize,
     anim: Option<(f32, u64)>,
+    /// How many views the window is split into (`d`); the browser view has one.
+    pub views: usize,
+    /// Whether this view takes the keys. With one view it always does.
+    pub keys_here: bool,
+    /// The terminals another view of the window has open: this one never opens them too,
+    /// not even beside another (indexes of the board, as `shown` counts them).
+    pub taken: Vec<usize>,
+    /// Every terminal another view of the window has open, for the marks under the lights.
+    pub elsewhere: Vec<usize>,
 }
 
 impl Ui {
@@ -617,6 +636,51 @@ impl Ui {
             last_model: 0,
             anim: None,
             beside: false,
+            views: 1,
+            keys_here: true,
+            taken: Vec::new(),
+            elsewhere: Vec::new(),
+        }
+    }
+
+    /// Another view of the same board, for a split window: on the board, on the tile
+    /// this one has selected, and dressed as this one is (size, keys, what the header
+    /// knows).
+    pub fn fresh_view(&self) -> Ui {
+        let mut ui = Ui::new(Mode::Overview, self.scale);
+        ui.cursor = self.cursor;
+        ui.zoom = self.zoom;
+        ui.toggle_key = self.toggle_key;
+        ui.browser_key = self.browser_key;
+        ui.meter_on = self.meter_on;
+        ui.meter = self.meter.clone();
+        ui.update = self.update.clone();
+        ui.team = self.team.clone();
+        ui.others = self.others.clone();
+        ui.launchers = self.launchers.clone();
+        ui.last_model = self.last_model;
+        ui
+    }
+
+    /// Goes to the board or into the selected terminal at once, without the zoom: for a
+    /// view that is put back where it was.
+    pub fn put(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.anim = None;
+        self.selection = None;
+        self.confirm_close = false;
+    }
+
+    /// The terminals this view has open: the one in focus, or the columns side by side.
+    /// None on the board.
+    pub fn in_focus(&self, items: &[Item]) -> Vec<usize> {
+        let open = self.mode == Mode::Focus
+            && items
+                .get(self.cursor)
+                .is_some_and(|i| i.state != State::Dormant);
+        match open {
+            true => self.shown(items),
+            false => Vec::new(),
         }
     }
 
@@ -682,7 +746,10 @@ impl Ui {
         let all: Vec<usize> = (0..items.len())
             // The selected one stays even when dormant: a click looks it up in this list.
             .filter(|i| {
-                *i == c || (items[*i].group.key == *key && items[*i].state != State::Dormant)
+                *i == c
+                    || (items[*i].group.key == *key
+                        && items[*i].state != State::Dormant
+                        && !self.taken.contains(i))
             })
             .collect();
         if all.len() <= BESIDE_MAX {
@@ -1298,7 +1365,7 @@ impl Ui {
             1 => "1 needs you   ".to_string(),
             n => format!("{n} need you   "),
         };
-        let row = Lights::new(others, index);
+        let row = Lights::new(others, index, &self.elsewhere);
         let dots = &row.pieces;
         let dots_len: usize = dots.iter().map(|(text, _)| text.chars().count()).sum();
         let focus_chars = scrolled.chars().count() + notice.chars().count() + dots_len;
@@ -1378,6 +1445,11 @@ impl Ui {
             let reach = (m.cw / 3.0).round();
             let (dx, dw) = (at[row.here] - reach, m.cw + 2.0 * reach);
             r.rect(dx, rect.y + strip_h - line, dw, line, color, 1.0);
+            // Open in another view of the window: a dim line, so a step there (which
+            // moves the keys to that view) comes as no surprise.
+            for p in &row.open {
+                r.rect(at[*p] - reach, rect.y + strip_h - line, dw, line, DIM, 1.0);
+            }
             for (text, color) in dots {
                 rx += r.text(rx, ty, px, *color, text);
             }
@@ -1453,6 +1525,7 @@ impl Ui {
             let text = "no terminals    n  shell    a  agent    w  new worktree";
             let tw = r.text_width(px, text.chars().count());
             r.text((w - tw) / 2.0, (h - m.ch) / 2.0, px, DIM, text);
+            self.draw_view_mark(r);
             self.draw_bottom(r, &list);
             if self.keys {
                 self.draw_keys(r, &list);
@@ -1572,12 +1645,26 @@ impl Ui {
                 }
             }
         }
+        self.draw_view_mark(r);
         self.draw_bottom(r, &list);
         if self.keys {
             self.draw_keys(r, &list);
         }
         if let Some(input) = &self.input {
             self.line(r, input, sessions, &list);
+        }
+    }
+
+    /// In a split window, which view takes the keys: that one has a bright line along its
+    /// top, the others step back (decision 77). Nothing with one view.
+    fn draw_view_mark(&self, r: &mut Renderer) {
+        if self.views < 2 {
+            return;
+        }
+        let (w, h) = r.size();
+        match self.keys_here {
+            true => r.rect(0.0, 0.0, w, (2.0 * self.scale).round(), SELECTED, 1.0),
+            false => r.rect(0.0, 0.0, w, h, BACKDROP, 0.6),
         }
     }
 
@@ -1727,6 +1814,10 @@ impl Ui {
         if self.keys {
             return quiet(vec![hint("any key", "closes", 0)]);
         }
+        // The keys are in another view of the window: only how to bring them here.
+        if !self.keys_here {
+            return quiet(vec![chord("g", "keys here, or a click", 0)]);
+        }
         if let Some(input) = &self.input {
             // What went wrong ("no launcher takes this link") stands first; the line stays.
             return Bottom {
@@ -1809,6 +1900,9 @@ impl Ui {
             if self.browser_key || all {
                 keys.push(chord("o", "browser view", 4));
             }
+            for (key, does, rank) in self.view_keys(all) {
+                keys.push(hint(key, does, rank));
+            }
         }
         // Only in the list of all keys: the line has no room to spare for it.
         if all {
@@ -1859,6 +1953,27 @@ impl Ui {
         }
         if all || (self.browser_key && !web) {
             keys.push(chord("o", "browser view", 4));
+        }
+        for (key, does, rank) in self.view_keys(all) {
+            keys.push(chord(key, does, rank));
+        }
+        keys
+    }
+
+    /// The keys of a split window, the same letter on the board and with Ctrl+Shift: only
+    /// in the window, since a browser view is one view (another tab is another).
+    fn view_keys(&self, all: bool) -> Vec<(&'static str, &'static str, u8)> {
+        let window = self.toggle_key == "ctrl+tab";
+        let mut keys = Vec::new();
+        if !(all || window) {
+            return keys;
+        }
+        if all || self.views < VIEWS_MAX {
+            keys.push(("d", "split", 3));
+        }
+        if all || self.views > 1 {
+            keys.push(("g", "other view", 1));
+            keys.push(("z", "one view", 3));
         }
         keys
     }
@@ -2180,6 +2295,11 @@ impl Ui {
                 return Effect::None;
             }
             Cmd::Back => return Effect::Back,
+            // The window splits before this is asked (`Control`); a browser view does not.
+            Cmd::Split | Cmd::Across | Cmd::Alone => {
+                self.message = Some("one view here: another browser tab is another".into());
+                return Effect::None;
+            }
             Cmd::Keys => {
                 self.keys = true;
                 return Effect::None;
@@ -2298,7 +2418,7 @@ impl Ui {
 
     /// The tile so many steps on along the lights, in the order the strip shows them,
     /// across worktrees and round and round. In focus only terminals count: a worktree
-    /// without one has nothing to show there (decision 75).
+    /// without one has nothing to show there (decision 76).
     fn walk(&self, step: i32, items: &[Item]) -> usize {
         let focus = self.mode == Mode::Focus;
         let run: Vec<usize> = (0..items.len())
@@ -2436,6 +2556,8 @@ fn fits(words: &[String], hay: &str) -> bool {
 
 /// The most terminals side by side: more would be too narrow to read.
 const BESIDE_MAX: usize = 3;
+/// The most views a window splits into (`d`).
+pub const VIEWS_MAX: usize = 3;
 
 /// A prompt in lines of at most `cols` characters, nothing left out: its own line breaks
 /// kept, other control characters shown as spaces.
@@ -2520,7 +2642,7 @@ mod tests {
         // shop: 1, api: 1, web: 2 (the second in focus), docs: 1.
         let mut items = board(&[("shop", 0, 1), ("api", 1, 1), ("web", 1, 2), ("docs", 0, 1)]);
         items[3].state = State::NeedsYou;
-        let row = Lights::new(&items, 3);
+        let row = Lights::new(&items, 3, &[0]);
         let text = |range: std::ops::Range<usize>| -> String {
             row.pieces[range].iter().map(|(t, _)| *t).collect()
         };
@@ -2538,6 +2660,13 @@ mod tests {
         assert!(row.band.0 < row.here && row.here < row.band.1);
         // The same width as before the band, so the strip lays out as it did.
         assert_eq!(text(0..row.pieces.len()).chars().count(), 19);
+        // Shop is open in another view of the window: its light is marked, nothing else.
+        assert_eq!(row.open.len(), 1);
+        assert_eq!(
+            row.pieces[row.open[0]],
+            (mark(State::Idle), light(State::Idle))
+        );
+        assert_eq!(text(0..row.open[0]), "");
     }
 
     #[test]
@@ -2758,6 +2887,32 @@ mod tests {
 
     fn keys_of(hints: &[Hint]) -> Vec<&str> {
         hints.iter().map(|h| h.key.as_str()).collect()
+    }
+
+    #[test]
+    fn the_keys_of_a_split_window_show_in_the_window_and_the_other_views_name_only_g() {
+        let items = board(&[("shop", 0, 1), ("billing", 0, 2)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        let keys = keys_of(&ui.board_keys(&items, false)).join(" ");
+        assert!(keys.contains(" d ") && !keys.contains(" g ") && !keys.contains(" z "));
+        ui.views = 2;
+        let keys = keys_of(&ui.board_keys(&items, false)).join(" ");
+        assert!(keys.contains(" d ") && keys.contains(" g ") && keys.contains(" z "));
+        ui.views = VIEWS_MAX;
+        assert!(!keys_of(&ui.board_keys(&items, false)).contains(&"d"));
+        // In a terminal the same letters, with Ctrl+Shift.
+        ui.mode = Mode::Focus;
+        let focus = ui.focus_keys(&items, false);
+        assert!(focus.iter().any(|h| h.key == "g" && h.chord));
+        // A view without the keys says only how to bring them there.
+        ui.keys_here = false;
+        let line = ui.bottom(&items);
+        assert_eq!(keys_of(&line.hints), ["g"]);
+        assert!(line.hints[0].chord);
+        // A browser view is one view: no such keys.
+        let mut web = Ui::new(Mode::Overview, 1.0);
+        web.toggle_key = "ctrl+shift+h";
+        assert!(!keys_of(&web.board_keys(&items, false)).contains(&"d"));
     }
 
     #[test]
