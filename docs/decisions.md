@@ -532,3 +532,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     the user looks for. The faint band already says which family a worktree is in. One
     rule now: `gamma › delta`, in headings, find and the bar over a terminal. No `… ›`
     hint for more above, as level 2 has none either.
+82. **A worktree being made shows it is alive, in grey** (#112). Its heading says the
+    step (`fetching origin`, `making the worktree`, `starting the terminal`), dots that
+    move once a second and the seconds so far, so slow and stuck look different. Grey,
+    not yellow: making a worktree is not an agent at work, and yellow would count it as
+    "working". A thread wakes the board once a second only while one is being made.
+    `ctl worktree` and the browser view now take the same path as `w` in the window
+    (decision 70): the heading is there at once; `ctl` waits for the terminal (up to 10
+    minutes, and its client waits past that) so its answer stays the same. No git
+    progress percentage: `git worktree add` prints it only to a terminal.

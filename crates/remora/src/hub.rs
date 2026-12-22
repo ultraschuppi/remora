@@ -116,6 +116,9 @@ pub struct Hub {
     /// The folders of worktrees that `start_worktree` is still making, or could not
     /// make. Their tiles stay until the user closes them; nobody starts a terminal there.
     making: Mutex<Vec<PathBuf>>,
+    /// How each worktree `start_worktree` began came out: the terminal's id, or why
+    /// not. For `ctl worktree`, which waits for it (`await_worktree`).
+    made: Mutex<HashMap<PathBuf, Result<u32, String>>>,
 }
 
 /// Where updating this remora from its source checkout stands.
@@ -367,6 +370,7 @@ impl Hub {
             update: Mutex::new(Update::None),
             update_source: Mutex::new(None),
             making: Mutex::new(Vec::new()),
+            made: Mutex::new(HashMap::new()),
         })
     }
 
@@ -420,35 +424,82 @@ impl Hub {
             _ => "making the worktree",
         };
         tile.feed(tile_text(&plan.dir, name, &format!("\x1b[2m{doing}\u{2026}\x1b[0m")).as_bytes());
+        tile.set_making(Some(match plan.from_base {
+            crate::board::Base::Origin => STEP_FETCH,
+            _ => STEP_MAKE,
+        }));
+        self.made.lock().unwrap().remove(&plan.dir);
+        // A sign of life: the time on the tile moves while git runs (#112).
+        let ticker = Arc::downgrade(self);
+        let tile_id = tile.id;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some(hub) = ticker.upgrade() else {
+                return;
+            };
+            let busy = hub.get(tile_id).is_some_and(|t| t.making().is_some());
+            if !busy {
+                return;
+            }
+            hub.wake();
+        });
         let hub = self.clone();
         let (id, name) = (tile.id, name.to_string());
         let (prompt, model) = (prompt.map(str::to_string), model.map(str::to_string));
         std::thread::spawn(move || {
-            let made = make_worktree(&plan);
+            let step = |s: &str| {
+                if let Some(t) = hub.get(id) {
+                    t.set_making(Some(s));
+                }
+                hub.wake();
+            };
+            let made = make_worktree_with(&plan, step);
             // Closed while git ran: nothing starts there, and nothing is said.
             let tile = hub.get(id).filter(|s| !s.dismissed());
-            let failed = match made {
+            if made.is_ok() {
+                step(STEP_START);
+            }
+            let outcome = match made {
                 Ok(()) => {
                     hub.making.lock().unwrap().retain(|d| *d != plan.dir);
                     hub.wake_dormant_with(id, prompt.is_some(), prompt.as_deref(), model.as_deref())
-                        .err()
-                        .filter(|_| tile.is_some())
-                        .map(|e| format!("the worktree is there, but: {e}"))
+                        .map(|s| s.id)
+                        .map_err(|e| format!("the worktree is there, but: {e}"))
                 }
-                // The tile stays, with the reason, until the user closes it.
-                Err(e) if tile.is_some() => Some(format!("could not make it: {e}")),
-                Err(_) => {
-                    hub.making.lock().unwrap().retain(|d| *d != plan.dir);
-                    None
+                Err(e) => {
+                    if tile.is_none() {
+                        hub.making.lock().unwrap().retain(|d| *d != plan.dir);
+                    }
+                    Err(format!("could not make it: {e}"))
                 }
             };
-            if let (Some(tile), Some(e)) = (tile, failed) {
+            if let Some(tile) = &tile {
+                tile.set_making(None);
+            }
+            // The tile stays, with the reason, until the user closes it.
+            if let (Some(tile), Err(e)) = (&tile, &outcome) {
                 let said = format!("\x1b[31m{e}\x1b[0m\r\n\r\n  \x1b[1mx\x1b[0m hide");
                 tile.feed(tile_text(&plan.dir, &name, &said).as_bytes());
             }
+            hub.made.lock().unwrap().insert(plan.dir.clone(), outcome);
             hub.wake();
         });
         Ok(tile)
+    }
+
+    /// Waits until the worktree `start_worktree` began in `dir` is made and its terminal
+    /// started, at most `limit`: the terminal, or why there is none.
+    pub fn await_worktree(&self, dir: &Path, limit: Duration) -> Result<Arc<Session>, String> {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if let Some(outcome) = self.made.lock().unwrap().remove(dir) {
+                return outcome.and_then(|id| self.get(id).ok_or("it ended at once".into()));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("still being made: see its tile".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Checks a new worktree before git is asked: the name, the repository, and where it
@@ -1835,10 +1886,23 @@ struct WorktreePlan {
 /// Runs git for a new worktree: fetches origin first when it comes off origin. Slow in
 /// a big repository: never on the window's thread.
 fn make_worktree(plan: &WorktreePlan) -> Result<(), String> {
+    make_worktree_with(plan, |_| {})
+}
+
+/// The steps a worktree being made goes through, as its tile says them (#112).
+pub const STEP_FETCH: &str = "fetching origin";
+pub const STEP_MAKE: &str = "making the worktree";
+pub const STEP_START: &str = "starting the terminal";
+
+/// The same, saying each step as it begins.
+fn make_worktree_with(plan: &WorktreePlan, step: impl Fn(&str)) -> Result<(), String> {
     let start = match plan.from_base {
         crate::board::Base::Origin => Some(git::fetch_origin_default(&plan.main)?),
         _ => None,
     };
+    if start.is_some() {
+        step(STEP_MAKE);
+    }
     if let Some(home) = plan.dir.parent() {
         std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
     }
@@ -3662,6 +3726,9 @@ mod tests {
             text(&tile)
         );
         assert_eq!(tile.group().depth, 1, "under the worktree it comes off");
+        // Alive, in a step, for the heading (#112).
+        let (step, _) = tile.making().unwrap();
+        assert_eq!(step, STEP_MAKE);
         // The watcher keeps it, though git does not list it yet; nobody starts there.
         hub.sync_worktrees();
         assert!(hub.get(tile.id).is_some());
@@ -3685,6 +3752,10 @@ mod tests {
         });
         let made = hub.list()[1].clone();
         assert!(git::same_dir(&made.dir().unwrap(), &dir));
+        // What `ctl worktree` waits for: that terminal; the tile says nothing is made.
+        let waited = hub.await_worktree(&dir, Duration::from_secs(5)).unwrap();
+        assert_eq!(waited.id, made.id);
+        assert_eq!(tile.making(), None);
         let gone = root.join("shop-wt").join("feat-closed");
         wait_for("git made the closed one too", || {
             gone.join(".git").is_file()
@@ -3706,6 +3777,12 @@ mod tests {
         wait_for("the tile says why", || {
             text(&refused).contains("could not make it")
         });
+        assert_eq!(refused.making(), None, "no longer alive: it failed");
+        let why = hub
+            .await_worktree(&refused.start_dir.clone().unwrap(), Duration::from_secs(5))
+            .err()
+            .unwrap();
+        assert!(why.contains("could not make it"), "{why}");
         hub.sync_worktrees();
         assert!(hub.get(refused.id).is_some_and(|s| !s.exited()));
         hub.close(&refused);

@@ -132,6 +132,10 @@ These open a line over the board. In any line (find and `p` too):
 `feat/search-stats count searches without results`. remora runs `git worktree add` (the
 folder goes beside the repository, in `<repository>-wt/`) and starts Claude Code there
 with that prompt. With no prompt it starts a shell. remora never removes a worktree.
+Its heading is there at once and says what git is doing and for how long, such as
+`fetching origin ··· 23 s` (grey, `scenarios/making.scn`), until the terminal takes its
+place. `remora ctl worktree` and the browser view put up the same heading; `ctl` still
+waits for the terminal before it answers.
 
 ![the new-worktree line](docs/shots/worktree.png)
 

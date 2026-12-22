@@ -300,6 +300,8 @@ fn describe(session: &Session) -> Value {
         "cost": session.cost().map(|c| c.map_or(json!("?"), |n| json!(n))),
         "busy": session.busy(),
         "outside": session.outside(),
+        // Whole seconds: the board is sent again when this changes, once a second.
+        "making": session.making().map(|(step, ms)| json!({ "step": step, "ms": ms / 1000 * 1000 })),
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),
@@ -344,7 +346,7 @@ fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
     hub.get(id?)?.group_dir()
 }
 
-fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
+fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
     let mut subs: HashMap<u32, Receiver<Msg>> = HashMap::new();
     let mut last_list = String::new();
     loop {
@@ -445,7 +447,8 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
                         let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
                         let model = crate::board::MODELS.iter().copied().find(|m| *m == model);
                         let from = beside(hub, Some(id));
-                        hub.new_worktree(from.as_deref(), name, prompt, model, base)
+                        // Its tile is there at once, as in the window (#112).
+                        hub.start_worktree(from.as_deref(), name, prompt, model, base)
                             .err()
                     }
                     // `start ID shell` or `start ID agent [MODEL [PROMPT...]]`.
@@ -618,8 +621,15 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 Some(b) => crate::board::Base::parse(b).ok_or("base is here, main or origin")?,
                 None => crate::board::Base::Here,
             };
-            let session = hub.new_worktree(from.as_deref(), name, prompt, model, base)?;
+            // The tile is on the board at once and shows git at work (#112); the answer
+            // still waits for the terminal.
+            let tile = hub.start_worktree(from.as_deref(), name, prompt, model, base)?;
             hub.wake();
+            let dir = tile
+                .start_dir
+                .clone()
+                .ok_or("the new worktree has no folder")?;
+            let session = hub.await_worktree(&dir, std::time::Duration::from_secs(600))?;
             let dir = session.dir().map(|d| d.to_string_lossy().to_string());
             Ok(json!({ "id": session.id, "dir": dir, "link": web.link(session.id) }))
         }
@@ -840,8 +850,14 @@ pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> 
         "no running remora: the one started last is gone".to_string()
     }
     let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(gone)?;
+    // A new worktree waits for git, which can take minutes (#112): past the server's
+    // own limit, so its answer says what happened rather than "gone".
+    let wait = match body["cmd"].as_str() {
+        Some("worktree") => 620,
+        _ => 10,
+    };
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(wait)))
         .map_err(gone)?;
     let body = body.to_string();
     write!(

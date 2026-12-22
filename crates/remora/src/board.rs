@@ -323,6 +323,10 @@ pub trait Tile {
     fn outside(&self) -> Option<u32> {
         None
     }
+    /// A worktree being made here: the step, and how long it has taken so far (ms).
+    fn making(&self) -> Option<(String, u64)> {
+        None
+    }
 }
 
 /// Marked text in a terminal: first row and column, last row and column, in reading

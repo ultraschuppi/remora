@@ -149,6 +149,9 @@ struct Shared {
     /// The process outside remora that runs this folder's conversation, found at a
     /// restore (#103): the conversation was not started a second time.
     outside: Option<u32>,
+    /// A worktree being made for this dormant tile: the step git is in, and since when
+    /// (the hub's clock), so the board shows it is alive (#112).
+    making: Option<(String, u64)>,
     /// A command here pushed or worked on a pull request since its last lookup.
     pr_touched: bool,
     parser: vt100::Parser<Titles>,
@@ -271,6 +274,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         found_agent: None,
         found_model: None,
         outside: None,
+        making: None,
         pr_touched: false,
         kind: Kind::Other,
     }))
@@ -665,6 +669,26 @@ impl Session {
         self.shared.lock().unwrap().outside
     }
 
+    /// The step a worktree being made for this tile is in; the start stays the first
+    /// step's. `None` once it is made or failed.
+    pub fn set_making(&self, step: Option<&str>) {
+        let now = self.clock.now();
+        let mut s = self.shared.lock().unwrap();
+        s.making = step.map(|step| {
+            let since = s.making.as_ref().map_or(now, |(_, since)| *since);
+            (step.to_string(), since)
+        });
+    }
+
+    /// The step a worktree being made is in, and for how long it has been made (ms).
+    pub fn making(&self) -> Option<(String, u64)> {
+        let now = self.clock.now();
+        let s = self.shared.lock().unwrap();
+        s.making
+            .as_ref()
+            .map(|(step, since)| (step.clone(), now.saturating_sub(*since)))
+    }
+
     pub fn remember_agent(&self, resume: Option<&str>) {
         let mut s = self.shared.lock().unwrap();
         s.kind = Kind::Agent;
@@ -1043,6 +1067,9 @@ impl Tile for Arc<Session> {
     }
     fn outside(&self) -> Option<u32> {
         Session::outside(self)
+    }
+    fn making(&self) -> Option<(String, u64)> {
+        Session::making(self)
     }
     fn group(&self) -> Group {
         Session::group(self)

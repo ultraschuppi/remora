@@ -90,6 +90,15 @@ fn worktree_place(items: &[Item], i: usize) -> usize {
         .count()
 }
 
+/// What the heading of a worktree being made says (#112): the step, dots that move once
+/// a second, and how long it has taken, so slow and stuck look different. Grey: making
+/// a worktree is not an agent at work.
+fn making_words(step: &str, ms: u64) -> String {
+    let secs = ms / 1000;
+    let dots = "\u{b7}".repeat(1 + (secs % 3) as usize);
+    format!("{step} {dots:<3} {secs} s")
+}
+
 fn word(state: State) -> &'static str {
     match state {
         State::NeedsYou => "needs you",
@@ -1093,6 +1102,13 @@ impl Ui {
         let mut used = name.chars().count() + 2;
         let _ = selected;
         x += r.text(x, y, px, name_color, &name) + m.cw * 2.0;
+        // A worktree being made says so, and that it is alive, before anything else.
+        if let Some((step, ms)) = tiles[0].making() {
+            let words = making_words(&step, ms);
+            let words = clip(&words, left.saturating_sub(used));
+            x += r.text(x, y, px, DIM, &words) + m.cw * 2.0;
+            used += words.chars().count() + 2;
+        }
         if let Some(branch) = branch.filter(|_| used + branch_len <= left) {
             used += branch_len;
             x += r.text(x, y, px, DIM, &branch) + m.cw * 2.0;
@@ -3410,5 +3426,15 @@ mod tests {
                 "{a:?} and {b:?} look alike"
             );
         }
+    }
+
+    #[test]
+    fn a_worktree_being_made_says_its_step_and_time_with_moving_dots() {
+        let at = |ms| making_words("fetching origin", ms);
+        assert_eq!(at(0), "fetching origin \u{b7}   0 s");
+        assert_eq!(at(1500), "fetching origin \u{b7}\u{b7}  1 s");
+        assert_eq!(at(23_000), "fetching origin \u{b7}\u{b7}\u{b7} 23 s");
+        // Same width as the dots move, so the time does not jump about.
+        assert_eq!(at(0).chars().count() + 1, at(10_000).chars().count());
     }
 }
