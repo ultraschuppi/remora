@@ -1,7 +1,7 @@
 # Worktrees that came from each other, shown as families: a chain four deep, a worktree
 # with two children, and worktrees with none. Each family keeps its lines to itself, and
-# a heading under another names it: `beta › gamma`; three levels down, the family's root
-# stands in: `alpha › … › delta`. All names are made up.
+# a heading under another names the one it came from, at any depth: `beta › gamma`,
+# `gamma › delta`. All names are made up.
 #
 # Image:    remora shot --scenario scenarios/nesting.scn --at 5000 --out nesting.png
 
