@@ -382,6 +382,10 @@ impl Control {
                 Some(url) => self.link = Some(url),
                 None => self.ui.message = Some(crate::board::NO_THREAD.into()),
             },
+            Effect::Pr(i) => match list[i].pr().and_then(|p| p.url) {
+                Some(url) => self.link = Some(url),
+                None => self.ui.message = Some(crate::board::NO_PR.into()),
+            },
             Effect::Scroll(i, pages) => {
                 let (_, rows) = list[i].grid();
                 // One line stays in sight, to keep one's place.
@@ -1533,6 +1537,34 @@ worktree spare spike/search
         run(&mut ctl, "thread");
         assert_eq!(ctl.link, None, "no thread line in its body");
         assert_eq!(ctl.ui.message.as_deref(), Some(crate::board::NO_THREAD));
+    }
+
+    #[test]
+    fn g_opens_the_selected_pull_request() {
+        let text = "session docs\n%0 {\"number\":12,\"state\":\"open\",\"url\":\"https://code.example.com/acme/docs/pull/12\"}\nsession auth\n%0 {\"number\":13,\"state\":\"open\"}\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 100);
+        ctl.sync();
+        // The cursor follows the session it is on, so pick by session.
+        let pick = |ctl: &mut Control, name: &str| {
+            let list = ctl.hub.list();
+            let i = list.iter().position(|s| s.title() == name).unwrap();
+            ctl.ui.cursor = i;
+            ctl.current = Some(list[i].id);
+        };
+        pick(&mut ctl, "docs");
+        run(&mut ctl, "pr");
+        assert_eq!(
+            ctl.link.as_deref(),
+            Some("https://code.example.com/acme/docs/pull/12")
+        );
+        ctl.link = None;
+        pick(&mut ctl, "auth");
+        run(&mut ctl, "pr");
+        assert_eq!(ctl.link, None, "no link from gh");
+        assert_eq!(ctl.ui.message.as_deref(), Some(crate::board::NO_PR));
     }
 
     #[test]

@@ -415,6 +415,8 @@ pub enum Cmd {
     Launch,
     /// Open the review thread that the selected tile's pull request links to.
     Thread,
+    /// Open the selected tile's pull request.
+    Pr,
     /// Show every key there is, on the board and in a terminal, until the next key.
     Keys,
     /// Show or hide the small chart of remora's own load in the bottom line.
@@ -462,6 +464,7 @@ impl Cmd {
             "launch" => Cmd::Launch,
             "base" => Cmd::Base,
             "thread" => Cmd::Thread,
+            "pr" => Cmd::Pr,
             "keys" => Cmd::Keys,
             "meter" => Cmd::Meter,
             "erase" => Cmd::Erase,
@@ -542,6 +545,9 @@ impl Base {
 pub const NO_THREAD: &str =
     "no review thread: no pull request here, or no line in it that .remora/pr.json's thread_line names";
 
+/// What `g` says on a tile with no pull request.
+pub const NO_PR: &str = "no pull request here";
+
 /// What a command asks of whoever owns the sessions. Everything else a command does
 /// happens inside the view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -577,6 +583,8 @@ pub enum Effect {
     Thread(usize),
     /// The chart of remora's load was turned on (true) or off: keep the choice.
     Meter(bool),
+    /// Open the pull request of the tile at this index. Without one, the user gets `NO_PR`.
+    Pr(usize),
 }
 
 /// The user's choice of what a worktree stands under.

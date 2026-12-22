@@ -75,6 +75,8 @@ struct Mirror {
     short_badge: Option<Badge>,
     /// The review thread of its pull request.
     thread: Option<String>,
+    /// Its pull request.
+    pr_url: Option<String>,
     group: Group,
     parser: vt100::Parser<crate::board::Links>,
 }
@@ -206,6 +208,7 @@ impl Board {
                     tone: Tone::parse(item["badge"]["tone"].as_str().unwrap_or("")),
                 }),
                 thread: text("thread"),
+                pr_url: text("pr_url"),
                 parser,
             });
         }
@@ -465,6 +468,10 @@ impl App {
             Effect::Thread(i) => match self.board.borrow().mirrors[i].thread.clone() {
                 Some(url) => open_link(&url),
                 None => self.ui.message = Some(crate::board::NO_THREAD.into()),
+            },
+            Effect::Pr(i) => match self.board.borrow().mirrors[i].pr_url.clone() {
+                Some(url) => open_link(&url),
+                None => self.ui.message = Some(crate::board::NO_PR.into()),
             },
             Effect::Copy(i, span) => {
                 let board = self.board.borrow();

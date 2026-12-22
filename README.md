@@ -345,6 +345,7 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | `n` | a shell beside the selected terminal | both |
 | `w` | new worktree, with a first prompt for its agent | both |
 | `l` | an agent from a link, by your launchers | both |
+| `g` | the worktree's pull request, in the browser | both |
 | `t` | the review thread of the worktree's pull request | both |
 | `1`-`9` | go to that worktree; again: its next terminal | both |
 | `p` | pick what the selected worktree stands under | board |

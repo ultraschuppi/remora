@@ -97,6 +97,8 @@ pub struct Pr {
     pub deployed: Option<crate::deploy::Deployed>,
     /// `owner/name`, from the pull request's link.
     pub repo: Option<String>,
+    /// The pull request's own page.
+    pub url: Option<String>,
     /// Once merged: the merge commit and when (RFC 3339), for team programs.
     pub merge_sha: Option<String>,
     pub merged_at: Option<String>,
@@ -142,7 +144,7 @@ impl PrRules {
     /// The fields `gh pr view --json` must give for these rules.
     fn fields(&self) -> String {
         let mut fields = String::from(
-            "number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,autoMergeRequest",
+            "number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,autoMergeRequest,url",
         );
         if self.thread_line.is_some() {
             fields.push_str(",body");
@@ -186,6 +188,7 @@ impl Pr {
             tested: v["tested"].as_bool(),
             deployed: crate::deploy::Deployed::from_short(&v["deployed"]),
             repo: v["repo"].as_str().map(str::to_string),
+            url: v["url"].as_str().and_then(plain_link),
             merge_sha: v["merge_sha"].as_str().map(str::to_string),
             merged_at: v["merged_at"].as_str().map(str::to_string),
         })
@@ -273,6 +276,7 @@ impl Pr {
                 let mut parts = u.strip_prefix("https://")?.split('/').skip(1);
                 Some(format!("{}/{}", parts.next()?, parts.next()?))
             }),
+            url: v["url"].as_str().and_then(plain_link),
             merge_sha: v["mergeCommit"]["oid"].as_str().map(str::to_string),
             merged_at: v["mergedAt"]
                 .as_str()
