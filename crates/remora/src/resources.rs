@@ -261,35 +261,55 @@ impl Log {
 
 /// Measures remora's own process. CPU is what was used since the last call, so the
 /// first sample after `new` covers the time since then.
+/// Measures remora and the processes below it. sysinfo gives a process's CPU over the
+/// time since its `System` was last refreshed, so each pace has a `System` of its own: one
+/// shared by the second, the five seconds and the minute made the slower figures about
+/// five or sixty times too high (#91).
 pub struct Meter {
-    system: sysinfo::System,
+    /// Refreshed every second: the chart.
+    second: sysinfo::System,
+    /// Every `TREE_EVERY_SECS`: the terminals' process trees.
+    trees: sysinfo::System,
+    /// Every minute: the log line.
+    minute: sysinfo::System,
     me: sysinfo::Pid,
 }
 
 impl Meter {
     pub fn new() -> Option<Meter> {
-        let system = sysinfo::System::new().ok()?;
+        // Windows multiplies a process's share of the machine by the CPUs this `System`
+        // knows, none until it lists them: every process read as about 0%.
+        let system = || {
+            let mut s = sysinfo::System::new().ok()?;
+            s.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+            Some(s)
+        };
         let mut meter = Meter {
-            system,
+            second: system()?,
+            trees: system()?,
+            minute: system()?,
             me: sysinfo::Pid::from_u32(std::process::id()),
         };
-        meter.refresh();
+        Self::refresh_me(&mut meter.second, meter.me);
+        Self::refresh_me(&mut meter.minute, meter.me);
+        meter.all_cpu();
         Some(meter)
     }
 
-    fn refresh(&mut self) {
+    fn refresh_me(system: &mut sysinfo::System, me: sysinfo::Pid) {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[self.me]),
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[me]),
             true,
             ProcessRefreshKind::nothing().with_memory().with_cpu(),
         );
     }
 
-    /// Own CPU (percent of one core) and memory (MiB) now: cheap, once a second.
+    /// Own CPU (percent of one core) and memory (MiB) since the last call: cheap, once a
+    /// second.
     pub fn own(&mut self) -> Option<(f32, u64)> {
-        self.refresh();
-        let me = self.system.process(self.me)?;
+        Self::refresh_me(&mut self.second, self.me);
+        let me = self.second.process(self.me)?;
         Some((me.cpu_usage().max(0.0), me.memory() / (1024 * 1024)))
     }
 
@@ -297,12 +317,12 @@ impl Meter {
     /// percent of one core). Lists every process on the machine, so not too often.
     pub fn all_cpu(&mut self) -> Vec<(u32, u32, f32)> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-        self.system.refresh_processes_specifics(
+        self.trees.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_cpu(),
         );
-        self.system
+        self.trees
             .processes()
             .iter()
             .filter_map(|(pid, p)| Some((pid.as_u32(), p.parent()?.as_u32(), p.cpu_usage())))
@@ -311,8 +331,8 @@ impl Meter {
 
     /// A sample now, with the terminals that run given.
     pub fn sample(&mut self, terminals: usize) -> Option<Sample> {
-        self.refresh();
-        let me = self.system.process(self.me)?;
+        Self::refresh_me(&mut self.minute, self.me);
+        let me = self.minute.process(self.me)?;
         let children = below(self.me.as_u32(), &crate::hooks::processes());
         Some(Sample {
             rss_mb: me.memory() / (1024 * 1024),
@@ -504,5 +524,59 @@ mod tests {
         assert_eq!(busy.take(1, 180.0, 140), None);
         busy.keep(&[]);
         assert!(busy.since.is_empty());
+    }
+
+    /// Keeps one core busy: run alone, by `burner`, as a process of its own.
+    #[test]
+    #[ignore = "a helper: spins until killed"]
+    fn spin() {
+        let mut n = 0u64;
+        loop {
+            n = std::hint::black_box(n.wrapping_add(1));
+        }
+    }
+
+    /// A process that keeps one core busy, until it is killed: this test binary, running
+    /// `spin` alone. The same on every platform.
+    fn burner() -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "resources::tests::spin",
+                "--test-threads=1",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_tree_read_every_few_seconds_is_not_inflated_by_the_reads_every_second() {
+        let mut meter = Meter::new().unwrap();
+        let mut child = burner();
+        let pid = child.id();
+        // Seen once, then the start: on Windows sysinfo's first look at a process sets no
+        // starting point, so its second reading counts from boot. A terminal is seen
+        // many times; only a new one's first reading is off.
+        meter.all_cpu();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        meter.all_cpu();
+        // The chart's pace in between, as in the hub.
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            meter.own();
+        }
+        let procs = meter.all_cpu();
+        child.kill().unwrap();
+        let _ = child.wait();
+        let cpu = tree_cpu(pid, &procs);
+        // One core: about 100%, never the five times that #91 saw. Loose below for a
+        // busy machine.
+        assert!(
+            (25.0..=150.0).contains(&cpu),
+            "one busy process read as {cpu}%"
+        );
     }
 }
