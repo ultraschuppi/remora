@@ -376,3 +376,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     The main worktree and where remora started keep theirs. The parent is dropped (the
     owner's call), and the reason is not kept across a restart. A terminal the user
     closed no longer counts as live while its process ends.
+
+68. **remora logs what it uses, once a minute, to `remora.log`** (#82). No data existed on
+    the cost of terminals, rendering and the web view in one process. One line a minute:
+    own memory, CPU since the last line (percent of one core, as `ps`), running
+    terminals, processes below remora; threads only where `sysinfo` knows them (Linux),
+    never a made-up number. Newest week kept, trimmed only past a tenth over, so the
+    file is not rewritten every minute. No user interface: it is for comparing and for
+    spotting leaks.
