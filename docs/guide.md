@@ -1,0 +1,227 @@
+# remora: everything besides the keys
+
+The [README](../README.md) covers how to drive remora from the keyboard. This page covers
+the rest: what remora remembers, how it updates, what the badges mean, and what you can
+configure. The state folder named below is described at the end.
+
+## Lights
+
+| Light | Means |
+|---|---|
+| red | an agent waits for you: a question, a permission, a plan to approve, or a turn cut off by a restart (**interrupted**) |
+| yellow | working |
+| blue | finished, and you have not looked yet |
+| grey | idle, or ended |
+| hollow | a worktree with no terminal in it |
+
+Claude Code started with `a`, `w` or `l` reports its state through hooks, so its light
+says what the agent says. Any other terminal is judged by its output alone, which can
+tell working from quiet and nothing more. If Claude Code dies without its SessionEnd
+hook, its tile says `quiet` and for how long after five minutes without a sign.
+
+![every light](shots/states.png)
+
+## After a restart
+
+remora remembers which terminals run: the folder of each, and for Claude Code the
+conversation. Started again with no program named (after closing the window, a crash or
+a reboot) it opens a shell or Claude Code in each of those folders, and each agent picks
+up its conversation (`claude --resume`). A shell in which you started Claude Code by hand
+comes back as that agent too, without `remora hooks install`: remora finds the `claude`
+running below the shell and reads its conversation from Claude Code's
+`sessions/<pid>.json`.
+
+An agent that was mid-turn when remora stopped comes back **interrupted**, in red: the
+conversation is back, but the turn was cut off and does not go on by itself. It counts as
+needing you until the agent starts a new turn. A turn shorter than a few seconds may not
+have been written down yet, and then comes back as plain idle.
+
+To make that rare, closing the window while agents are mid-turn asks first and names them
+(`y` quits, any other key keeps it open). `remora ctl restart` refuses while agents are
+mid-turn; `--when-idle` waits until none is, `--yes` restarts anyway. A line that is open
+at a restart (`a`, `w`, `l`, find, parent) opens again with what you had typed.
+
+Not brought back: what was running inside a shell, and scrollback. A terminal you closed
+is forgotten, a folder that no longer exists is skipped, a program named on the command
+line is not remembered. `--fresh` starts with nothing running and leaves the remembered
+list alone.
+
+remora opens on the board and starts nothing on its own. Only a program named on the
+command line (`remora -- COMMAND`) starts by itself; then remora opens inside it and ends
+when it ends. If Claude Code is not on the PATH, name it in `REMORA_CLAUDE`.
+
+### A conversation that runs outside remora
+
+Claude Code can keep a conversation running after its terminal closes. When remora finds
+a saved conversation already running like that, it does not start it a second time (two
+processes on one conversation would both write to it). The folder gets a shell whose
+title says `agent runs outside remora, pid N`, with a grey light. To take it back, stop
+that process, then run `remora ctl new --resume ID` in the folder.
+
+## Updating
+
+remora is built from source; there are no downloads. A build notes the commit, branch and
+folder of its checkout (`remora --version`). Every ten minutes remora runs `git fetch`
+there; when the branch has moved on, the board's header says so (`3 new commits for
+remora: remora update`).
+
+`remora update` (also `remora ctl update`, from any terminal, one inside remora too) pulls
+and builds while everything keeps running. It never pulls over uncommitted changes and
+only moves the branch forward. Then the header says `remora 4f2c9e1 is built: remora ctl
+restart`.
+
+`remora auto-update on` (`off` again) does all of that by itself and restarts once remora
+is idle: no agent in a turn, no open line, and no key or click for 30 seconds. The header
+counts down, and any key puts it off. A checkout on another branch or with uncommitted
+changes pauses it, and the header says why. It never switches a branch.
+
+## Worktrees on the board
+
+- **Which worktrees show:** the one remora started in, the repository's main worktree,
+  those made with `w`, those a remora terminal worked in, and those you brought in with
+  find. Others are only counted in the header (`297 other worktrees: / to find`).
+  `--all-worktrees` shows every one.
+- **Nesting:** a worktree made off another stands under it, and its heading names it
+  (`beta › gamma`). remora learns this from `w`, from an agent's `git worktree add`, from
+  folders inside folders, or from names (`shop-auth-tests` under `shop-auth`). `p` on the
+  board overrides it.
+
+  ![nested worktrees](shots/nesting.png)
+- **Leaving:** closing the last terminal of a worktree takes the worktree off the board
+  (it stays on disk; find brings it back), unless it holds work that is nowhere else; then
+  it stays as a hollow tile that says `3 uncommitted` or `2 unpushed`. remora never
+  removes a worktree.
+
+  ![a worktree that keeps its tile](shots/leaving.png)
+- **Colour strip:** a thin strip (light mint, dark violet, light pink, in turn) marks
+  each worktree's heading and its terminals, so a terminal in focus shows where it is
+  from. No state uses these hues.
+
+## Pull requests
+
+The pull request belongs to the worktree and stands once in its heading:
+`#24 checks pass · approved`, `#31 checks fail`, `#27 draft checks run`, `#7 merged`,
+`#34 checks pass · conflict`. A failing check is orange, not red: red is reserved for an
+agent that waits for you. remora asks `gh` about every 90 seconds per worktree with a live
+terminal, and at once after an agent runs `git push` or `gh pr`. Without `gh` or a
+sign-in the heading simply says nothing.
+
+A team can tell remora more in `.remora/pr.json` of its repository (each key optional):
+
+    {"thread_line": "Review thread: ", "ready_label": "ready-for-merge",
+     "done_comment": "## Tried on test",
+     "deploys": [{"stage": "test", "workflow": "deploy-test.yaml"},
+                 {"stage": "live", "workflow": "release-live.yaml"}]}
+
+- `thread_line`: the line of the PR body that holds the review thread's link; `t` opens it.
+- `ready_label`: the label that means the team's review is done (`reviewed`,
+  `merge: click`, `auto-merge`).
+- `done_comment`: a comment starting with it means the merged change was tried
+  (`tested` / `not tested`).
+- `deploys`: stages in order, each with the GitHub Actions workflow that deploys the
+  commit it runs on. A merged PR then says `merged · not deployed`, `on test`, ...
+  `on live`.
+
+remora only reads these, with `gh`, and writes nothing.
+
+![deploy stages](shots/deploys.png)
+
+## Launchers (`l`)
+
+remora ships no launchers. They come from two files, read again when they change:
+
+- yours, `launchers.json` in the state folder, offered everywhere (marked `mine`);
+- a repository's, `.remora/launchers.json` in its worktree, offered when a terminal of
+  that worktree is selected (marked `repo`). Its prompt is someone else's words, so it is
+  at most 400 characters and always shown whole before `Enter`.
+
+```json
+[
+  {"label": "Help", "match": "https://chat.example.com/archives/",
+   "prompt": "/thread-helper {url} {text}"},
+  {"label": "Steward", "match": "https://github.com/acme/shop/pull/{n}",
+   "prompt": "/steward {n}", "model": "opus"}
+]
+```
+
+- `match`: the start of the link, with holes like `{n}` (letters, digits, `.`, `_`, `-`).
+- `prompt`: the first prompt; may use `{url}`, `{text}` (words after the link) and holes.
+- `model`: `opus`, `sonnet`, `haiku`, `fable` or `default`.
+
+## Costs and load
+
+- `remora costs on` (`off` again) shows an estimate of each agent's conversation cost on
+  its tile (`working · Bash · ~$3.18`) and the sum on its worktree, priced from Claude
+  Code's transcripts at list prices. It is not your bill. Off, no transcript is read.
+
+  ![costs](shots/costs.png)
+- The end of the board's bottom line has a small load chart: remora's own CPU for the
+  last half minute, then `cpu 8% · 412M · 12ms` (CPU, memory, 95th percentile of output
+  waiting for a frame; yellow past 100 ms). `m` hides or shows it. A tile whose processes
+  used more than one core for half a minute says `busy cpu 180%`.
+
+  ![the load chart and a busy tile](shots/load.png)
+- Once a minute remora appends a line to `remora.log` in the state folder (memory, CPU,
+  terminals, child processes, frame times), keeping the newest week.
+
+## A team's own tools
+
+A program you name in `team-programs.json` in the state folder can tell remora things it
+cannot know: a single sign-on about to end, a feature switch that changed. See
+[team-programs.md](team-programs.md). Nothing from it turns a tile red.
+
+![team program notes](shots/team.png)
+
+## When remora is not in front
+
+The window and browser tab are named after who waits: `2 need you · remora`. When one
+more terminal starts waiting while the window is not in front, it asks for attention the
+way the system does (a flashing taskbar entry, a bouncing dock icon), once per new wait.
+
+## Agent hooks
+
+Claude Code runs `remora hook` on its hook events. It passes the event name, tool name and
+folder (never prompts, tool input or transcripts) to the remora it runs in. Anywhere else
+it does nothing. The hooks only report; remora never answers a prompt for you.
+
+- Agents started with `a`, `w` or `l` need no setup: the hooks are passed with
+  `claude --settings` for that run.
+- `remora hooks install` adds the same hooks to `~/.claude/settings.json`, so `claude`
+  typed by hand in a remora terminal reports too. It changes only its own entries and
+  keeps a backup; `remora hooks uninstall` removes them, `remora hooks show` prints them.
+
+## From the command line
+
+    remora ctl list                    # number, state, title, folder
+    remora ctl new --agent             # Claude Code in the folder you are in
+    remora ctl new --resume ID         # Claude Code picking up conversation ID
+    remora ctl new --cwd ../other -- npm test
+    remora ctl worktree feat/search --prompt "add a search box" --model sonnet
+    remora ctl focus 3                 # zoom the window into terminal 3
+    remora ctl next                    # ... into the next one that waits for you
+    remora ctl close 3
+    remora ctl link                    # the browser view's link
+    remora ctl restart [--when-idle | --yes]
+
+`remora ctl` never types into a terminal. `remora serve` runs terminals without a window,
+for the browser view and `ctl` alone.
+
+## The browser view
+
+The same board and terminals in a browser, served on 127.0.0.1 only. `Ctrl+Shift+O` in
+the window opens it on the selected terminal; `remora ctl link` prints the link. Every
+request needs the key, and the Host and Origin headers must name the listener. Building
+it needs one more step:
+
+    rustup target add wasm32-unknown-unknown
+    cargo install wasm-bindgen-cli --version 0.2.130 --locked
+    cargo xtask web
+
+## State folder
+
+`remora-terminals` in the system's place for app state (`%LOCALAPPDATA%`,
+`~/Library/Application Support`, `$XDG_STATE_HOME` or `~/.local/state`);
+`REMORA_STATE_DIR` picks another. One remora runs per state folder; to run two, give the
+second its own. It holds `settings.json`, `launchers.json`, `team-programs.json`,
+`remora.log`, the remembered terminals and the key for `ctl` (`instance.json`, readable
+only by you). The listener uses port 47391, or any free port when that is taken.
