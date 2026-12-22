@@ -545,7 +545,7 @@ impl Base {
 pub const NO_THREAD: &str =
     "no review thread: no pull request here, or no line in it that .remora/pr.json's thread_line names";
 
-/// What `g` says on a tile with no pull request.
+/// What `r` says on a tile with no pull request.
 pub const NO_PR: &str = "no pull request here";
 
 /// What a command asks of whoever owns the sessions. Everything else a command does

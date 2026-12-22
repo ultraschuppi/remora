@@ -1801,7 +1801,7 @@ impl Ui {
             keys.push(hint("a", "agent", 1));
             keys.push(hint("l", "link", 2));
             keys.push(hint("w", "new worktree", 1));
-            keys.push(hint("g", "pull request", 2));
+            keys.push(hint("r", "pull request", 2));
             keys.push(hint("t", "thread", 4));
             if in_worktree {
                 keys.push(hint("p", "parent", 4));
@@ -1847,7 +1847,7 @@ impl Ui {
         keys.push(chord("f", "find", 1));
         keys.push(chord("b", "back", 2));
         keys.push(chord("l", "link", 2));
-        keys.push(chord("g", "pull request", 2));
+        keys.push(chord("r", "pull request", 2));
         keys.push(chord("a", "agent", 2));
         if window {
             keys.push(chord("n", "shell", 2));

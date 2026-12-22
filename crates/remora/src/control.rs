@@ -1540,7 +1540,7 @@ worktree spare spike/search
     }
 
     #[test]
-    fn g_opens_the_selected_pull_request() {
+    fn r_opens_the_selected_pull_request() {
         let text = "session docs\n%0 {\"number\":12,\"state\":\"open\",\"url\":\"https://code.example.com/acme/docs/pull/12\"}\nsession auth\n%0 {\"number\":13,\"state\":\"open\"}\n";
         let hub = Hub::new(Clock::fixed(), || {});
         let mut player = Scenario::parse(text).unwrap().start(&hub);
