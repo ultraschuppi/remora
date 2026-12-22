@@ -541,3 +541,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     (decision 70): the heading is there at once; `ctl` waits for the terminal (up to 10
     minutes, and its client waits past that) so its answer stays the same. No git
     progress percentage: `git worktree add` prints it only to a terminal.
+
+83. **Pull requests and `main` run the pre-commit checks on GitHub** (`checks.yml`, once
+    the repository went public and its minutes stopped being a quota). fmt, clippy with
+    warnings as errors and `cargo test -p remora` run on Windows, macOS and Linux;
+    `cargo xtask web` runs once on Linux. The local checks in CLAUDE.md stay: CI catches
+    the platforms a change was not tried on, it does not replace looking at the shots.
+    Its first Linux run found that sysinfo lists threads as processes, so a terminal's
+    busy threads were counted twice. `build.yml` stays manual, for downloadable builds.
+    There are still no releases, and updates still come from the source checkout
+    (decision 44); releases would change that.

@@ -1,5 +1,5 @@
 name: build
-# Manual only for now: testing happens locally until CI becomes relevant.
+# Manual: builds binaries and the browser view to download. Checks run in checks.yml.
 on:
   workflow_dispatch:
 
