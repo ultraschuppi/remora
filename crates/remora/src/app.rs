@@ -343,7 +343,7 @@ impl ApplicationHandler<()> for App {
                 if self.shortcut(&event) {
                     return;
                 }
-                if self.ctl.ui.mode == Mode::Overview {
+                if self.ctl.ui.mode == Mode::Overview || self.ctl.ui.asking() {
                     self.apply(keys::overview_cmd(&event.logical_key));
                     return;
                 }

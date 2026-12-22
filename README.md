@@ -364,7 +364,7 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | `t` | the review thread of the worktree's pull request | both |
 | `1`-`9` | go to that worktree; again: its next terminal | both |
 | `p` | pick what the selected worktree stands under | board |
-| `x` | close the selected terminal (it asks; `y` says yes) | board |
+| `x` | close the selected terminal (it asks; `y` says yes; an ended one closes at once) | both |
 | `?` | every key | board |
 | arrows | move on the board; with `Ctrl+Shift` in a terminal: left/right along the lights, across worktrees, up/down the worktrees | both |
 | `o` with `Ctrl+Shift` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) | both |
