@@ -514,7 +514,8 @@ impl Hub {
             let mut parents = self.parents.lock().unwrap();
             for (child, parent) in map {
                 if let Some(parent) = parent.as_str().filter(|_| Path::new(&child).is_dir()) {
-                    parents.insert(child, parent.to_string());
+                    // Keys written before they went through links (#94) count too.
+                    parents.insert(group_key(Path::new(&child)), group_key(Path::new(parent)));
                 }
             }
         }
@@ -534,6 +535,13 @@ impl Hub {
             }
         }
         own.retain(|dir| Path::new(dir).is_dir());
+        let own = own.iter().fold(Vec::new(), |mut all: Vec<String>, d| {
+            let key = group_key(Path::new(d));
+            if !all.contains(&key) {
+                all.push(key);
+            }
+            all
+        });
         *self.own.lock().unwrap() = own;
         *self.own_file.lock().unwrap() = Some(file);
         self.save_own();
@@ -2075,8 +2083,9 @@ pub fn below(order: &[(String, u8)], key: &str) -> Vec<String> {
 }
 
 /// A folder as the key of a group: one spelling whichever way it was written, with
-/// either kind of slash and with `..` taken out.
+/// either kind of slash, with `..` taken out, and through links (`real`).
 pub fn group_key(dir: &Path) -> String {
+    let dir = real(dir);
     let text = dir.to_string_lossy().replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
     for part in text.trim_end_matches('/').split('/') {
@@ -2089,6 +2098,57 @@ pub fn group_key(dir: &Path) -> String {
         }
     }
     parts.join("/")
+}
+
+/// A folder as the file system has it, through links: on macOS `/var/folders/...` is
+/// `/private/var/folders/...`, and git and the process table give the second while a
+/// user or a test may give the first (#94). The longest part that exists is resolved
+/// and the rest kept as written. Never a root alone: on Windows `/` would turn a made-up
+/// scenario folder into `C:/...`. Kept once resolved, since the board asks every frame.
+pub fn real(dir: &Path) -> PathBuf {
+    use std::collections::HashMap;
+    static SEEN: Mutex<Option<HashMap<PathBuf, PathBuf>>> = Mutex::new(None);
+    if let Some(known) = SEEN.lock().unwrap().get_or_insert_default().get(dir) {
+        return known.clone();
+    }
+    let mut rest = Vec::new();
+    let mut found = None;
+    for part in dir.ancestors() {
+        if part.parent().is_none() || part.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(resolved) = part.canonicalize() {
+            found = Some(plain(resolved));
+            break;
+        }
+        rest.push(part.file_name().unwrap_or_default().to_os_string());
+    }
+    let resolved = match found {
+        Some(mut base) => {
+            base.extend(rest.iter().rev());
+            base
+        }
+        None => dir.to_path_buf(),
+    };
+    let mut seen = SEEN.lock().unwrap();
+    let seen = seen.get_or_insert_default();
+    if seen.len() > 4096 {
+        seen.clear();
+    }
+    seen.insert(dir.to_path_buf(), resolved.clone());
+    resolved
+}
+
+/// Windows' resolved paths without the `\\?\` that marks them: `C:\x`, `\\server\x`.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(local) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(local)
+    } else {
+        path
+    }
 }
 
 #[cfg(test)]
@@ -2172,6 +2232,52 @@ mod tests {
         b.feed(b"x");
         hub.frame_drawn(2.0);
         assert!(hub.lag.lock().unwrap().take_p95().1.is_some());
+    }
+
+    #[test]
+    fn a_folder_is_one_group_whether_reached_through_a_link_or_not() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-link");
+        let _ = std::fs::remove_dir_all(&root);
+        let (target, link) = (root.join("private-var"), root.join("var"));
+        std::fs::create_dir_all(target.join("shop")).unwrap();
+        // As macOS has /var -> /private/var: a junction on Windows (no rights needed).
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        assert_eq!(
+            group_key(&link.join("shop")),
+            group_key(&target.join("shop"))
+        );
+        // A folder not made yet: through the part that is there.
+        assert_eq!(
+            group_key(&link.join("shop-wt").join("cart")),
+            group_key(&target.join("shop-wt").join("cart"))
+        );
+        // Made-up folders, as scenarios have, stay as written.
+        assert_eq!(
+            group_key(Path::new("/home/me/src/shop")),
+            "/home/me/src/shop"
+        );
+        assert!(!group_key(&target).contains('?'), "{}", group_key(&target));
+        // Saved keys from before go through it too.
+        let hub = Hub::new(Clock::fixed(), || {});
+        let file = root.join("own.json");
+        let old = group_key(&link.join("shop")).replace("private-var", "var");
+        std::fs::write(&file, json!([old]).to_string()).unwrap();
+        hub.load_own(file);
+        assert!(hub.is_own(&target.join("shop")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2592,7 +2698,9 @@ mod tests {
         // as `claude --model opus` typed into that shell would be.
         let command: Vec<String> = match cfg!(windows) {
             true => vec!["cmd", "/k", "cmd /k rem --model opus"],
-            false => vec!["sh", "-c", "sh -c 'sleep 60' claude --model opus"],
+            // Two commands: a shell runs a lone last command in its own place (`exec`),
+            // and its arguments, `--model opus` among them, would be gone (#94).
+            false => vec!["sh", "-c", "sh -c 'sleep 60; :' claude --model opus"],
         }
         .into_iter()
         .map(str::to_string)
@@ -2611,13 +2719,6 @@ mod tests {
             claude = std::iter::once(top)
                 .chain(below)
                 .find(|p| hooks::model_in(&hooks::args_of(*p)).is_some());
-            if claude.is_none() {
-                for (p, parent) in &procs {
-                    if *p == top || *parent == top {
-                        eprintln!("DEBUG {p} <- {parent}: {:?}", hooks::args_of(*p));
-                    }
-                }
-            }
             claude.is_some()
         });
         let claude = claude.unwrap();
