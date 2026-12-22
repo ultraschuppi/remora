@@ -144,7 +144,7 @@ impl PrRules {
     /// The fields `gh pr view --json` must give for these rules.
     fn fields(&self) -> String {
         let mut fields = String::from(
-            "number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,autoMergeRequest,url",
+            "number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,autoMergeRequest",
         );
         if self.thread_line.is_some() {
             fields.push_str(",body");

@@ -369,8 +369,9 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | arrows | move on the board; with `Ctrl+Shift` in a terminal: left/right along the lights, across worktrees, up/down the worktrees | both |
 | `o` with `Ctrl+Shift` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) | both |
 
-The browser keeps `Ctrl+Shift+N`, `T` and `W` for itself, so in the browser view those
-three work only as letters on the board; its bottom line leaves them out.
+The browser keeps `Ctrl+Shift+N`, `T`, `W` and `R` (reload) for itself, so in the
+browser view those four work only as letters on the board; its bottom line leaves them
+out.
 
 What a terminal needs keeps its usual keys:
 

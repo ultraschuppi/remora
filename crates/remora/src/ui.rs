@@ -1917,7 +1917,7 @@ impl Ui {
 
     /// The keys inside a terminal in focus: Ctrl+Shift and the board's letter; with `all`,
     /// every one there is. The browser view leaves out what the browser keeps for itself
-    /// (Ctrl+Shift+N, T and W) and what only the window can do.
+    /// (Ctrl+Shift+N, T, W, and R, which reloads) and what only the window can do.
     fn focus_keys(&self, items: &[Item], all: bool) -> Vec<Hint> {
         let web = self.toggle_key != "ctrl+tab";
         let window = all || !web;
@@ -1944,9 +1944,9 @@ impl Ui {
         keys.push(chord("f", "find", 1));
         keys.push(chord("b", "back", 2));
         keys.push(chord("l", "link", 2));
-        keys.push(chord("r", "pull request", 2));
         keys.push(chord("a", "agent", 2));
         if window {
+            keys.push(chord("r", "pull request", 2));
             keys.push(chord("n", "shell", 2));
             keys.push(chord("w", "worktree", 2));
             keys.push(chord("t", "thread", 3));
@@ -3072,10 +3072,10 @@ mod tests {
         let line = ui.bottom(&items);
         assert!(line.hints.iter().any(|h| h.does == "one at a time"));
 
-        // The browser keeps Ctrl+Shift+N, T and W, and has no browser view to open.
+        // The browser keeps Ctrl+Shift+N, T, W and R, and has no browser view to open.
         ui.toggle_key = "ctrl+shift+h";
         let keys = keys_of(&ui.bottom(&items).hints).join(" ");
-        for key in [" n ", " w ", " t ", " o "] {
+        for key in [" n ", " w ", " t ", " r ", " o "] {
             assert!(!keys.contains(key), "{key} in {keys}");
         }
     }
