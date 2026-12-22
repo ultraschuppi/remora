@@ -1,0 +1,1 @@
+{"items_every_s":60,"logins":[{"id":"acme-sso","label":"acme-sso"},{"id":"acme-metrics","label":"acme-metrics"},{"id":"acme-gate","label":"acme-gate"},{"id":"acme-chat","label":"acme-chat"}],"logins_every_s":300,"name":"Acme","protocol":1}
