@@ -425,11 +425,30 @@ impl Session {
         self.pty.is_none()
     }
 
+    /// The user's input to the terminal.
     pub fn write(&self, bytes: &[u8]) {
+        self.cancel_prompt(bytes);
         if let Some(pty) = &self.pty {
             let mut w = pty.writer.lock().unwrap();
             let _ = w.write_all(bytes);
             let _ = w.flush();
+        }
+    }
+
+    /// Esc or Ctrl+C on an open prompt cancels it and ends the turn, and Claude Code runs
+    /// no hook for that: the key is all there is to see.
+    fn cancel_prompt(&self, bytes: &[u8]) {
+        if bytes != b"\x1b" && bytes != b"\x03" {
+            return;
+        }
+        let mut s = self.shared.lock().unwrap();
+        let Some(agent) = &mut s.agent else {
+            return;
+        };
+        if agent.working && agent.need.is_some() {
+            agent.working = false;
+            agent.need = None;
+            agent.tool = None;
         }
     }
 
@@ -906,7 +925,11 @@ impl Session {
                 agent.need = None;
             }
             "Notification" => match text("notification_type").as_deref() {
-                Some("permission_prompt") => {
+                // Claude Code sends this for a question or a plan too: the name from
+                // the tool says more.
+                Some("permission_prompt")
+                    if !matches!(agent.need.as_deref(), Some("question" | "plan")) =>
+                {
                     agent.need = Some(match &agent.tool {
                         Some(tool) => format!("permission: {tool}"),
                         None => "permission".into(),

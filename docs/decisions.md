@@ -478,3 +478,6 @@ Calls made by agents while building remora, newest last. One short entry each: w
       in any view.
     - Nothing is saved, as for side by side (56): a restart opens one view. The
       browser view stays one view; another tab is another.
+78. A cancelled prompt is read from the user's own key. Claude Code 2.1.355 runs no hook when
+    Esc dismisses a question (seen with every hook event logged), so Esc or Ctrl+C sent to a
+    terminal with an open prompt clears it. No screen reading: the wording changes too easily.
