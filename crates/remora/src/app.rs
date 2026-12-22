@@ -366,7 +366,10 @@ impl ApplicationHandler<()> for App {
                 let now = self.ctl.hub.clock.now();
                 let ui = &mut self.ctl.ui;
                 if let Some(gpu) = &mut self.gpu {
+                    let start = std::time::Instant::now();
                     gpu.frame(BACKDROP, |r| ui.draw(r, &list, now));
+                    let ms = start.elapsed().as_secs_f32() * 1000.0;
+                    self.ctl.hub.frame_drawn(ms);
                 }
             }
             _ => {}

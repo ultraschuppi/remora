@@ -386,3 +386,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     never a made-up number. Newest week kept, trimmed only past a tenth over, so the
     file is not rewritten every minute. No user interface: it is for comparing and for
     spotting leaks.
+
+69. **Lag is measured and logged, not charted on the board** (#87). A global chart says
+    remora is busy, not which session needs the user, and costs a redraw a second on an
+    idle board. So: frame time (around `gpu.frame`) and output → paint (the first chunk
+    no frame has drawn yet, to the next frame drawn) go into the `remora.log` line as the
+    minute's p95, and a minute without frames leaves them out rather than writing 0.
+    Proposed, waiting for the ticket's author: live numbers in the `?` box only, and a
+    `busy cpu` word on a tile whose process tree burns more than a core for 30 s.

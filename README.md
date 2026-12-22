@@ -149,8 +149,11 @@ Once a minute remora adds a line to `remora.log` in its state folder, newest wee
 
 Memory of its own process, CPU since the last line in percent of one core (as `ps`
 counts), the terminals that run, and the processes below remora (shells, agents and what
-they started). On Linux `threads=` follows. Enough to compare a work day and to see memory
-grow with uptime or with terminals. Nothing of it shows on the board.
+they started). On Linux `threads=` follows. In the window, two lag figures follow, each
+the 95th percentile over the minute: `frame_p95_ms` (drawing one frame) and `paint_p95_ms`
+(output waiting for the next frame drawn). A minute without frames leaves them out. Enough
+to compare a work day and to see memory grow with uptime or with terminals. Nothing of it
+shows on the board.
 
 ## What the agents cost
 
