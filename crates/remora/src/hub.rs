@@ -1137,6 +1137,28 @@ impl Hub {
     /// agents with their conversations. Skips folders that are gone. Returns how many
     /// terminals it started.
     pub fn restore(&self, text: &str) -> usize {
+        // Tests run side by side and share conversation ids: they never look at the
+        // machine's processes here (`restore_with` is tested with its own holder).
+        if cfg!(test) {
+            return self.restore_with(text, |_| None);
+        }
+        self.restore_with(text, |id| {
+            // A Claude Code of the remora that just ended may still be on its way out.
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let holder = hooks::conversation_holder(id);
+                if holder.is_none() || std::time::Instant::now() >= deadline {
+                    return holder;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        })
+    }
+
+    /// The same, with `holder` saying which process already runs a conversation: that
+    /// one is never started a second time (#103). Its folder gets a shell that says so,
+    /// and stays in the saved list, so the next start looks again.
+    pub fn restore_with(&self, text: &str, holder: impl Fn(&str) -> Option<u32>) -> usize {
         let Ok(value) = serde_json::from_str::<Value>(text) else {
             return 0;
         };
@@ -1150,7 +1172,10 @@ impl Hub {
                 continue;
             };
             let agent = item["agent"].as_bool() == Some(true);
-            let resumed = agent
+            let outside = agent
+                .then(|| item["resume"].as_str().and_then(&holder))
+                .flatten();
+            let resumed = (agent && outside.is_none())
                 .then(|| {
                     let model = item["model"].as_str();
                     self.spawn_agent_resuming(Some(&dir), item["resume"].as_str(), model)
@@ -1168,6 +1193,7 @@ impl Hub {
                 if agent {
                     shell.remember_agent(resume);
                 }
+                shell.set_outside(outside);
                 started += 1;
             }
         }
@@ -1433,6 +1459,20 @@ impl Hub {
     pub fn find_agents(&self) {
         if let Some(dir) = hooks::claude_dir() {
             self.find_agents_in(&dir.join("sessions"));
+        }
+        // A conversation that ran outside remora and has ended: the note goes.
+        let outside: Vec<_> = self
+            .list()
+            .into_iter()
+            .filter(|s| s.outside().is_some())
+            .collect();
+        if !outside.is_empty() {
+            let alive: Vec<u32> = hooks::processes().iter().map(|(pid, _)| *pid).collect();
+            for s in outside {
+                if s.outside().is_some_and(|pid| !alive.contains(&pid)) {
+                    s.set_outside(None);
+                }
+            }
         }
     }
 
@@ -3273,6 +3313,50 @@ mod tests {
             &["sh", "-c", "sleep 600", "agent"]
         };
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn a_conversation_running_outside_remora_is_not_started_a_second_time() {
+        let root = std::env::temp_dir().join(crate::test_dir()).join("outside");
+        let (held, free) = (root.join("held"), root.join("free"));
+        for d in [&held, &free] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let saved = json!({ "sessions": [
+            { "dir": held, "agent": true, "resume": "held-1", "turn_open": true },
+            { "dir": free, "agent": true, "resume": "free-1" },
+        ]});
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        hub.set_agent_program(Some(lasting_agent()));
+        let holder = |id: &str| (id == "held-1").then_some(4242);
+        assert_eq!(hub.restore_with(&saved.to_string(), holder), 2);
+        let list = hub.list();
+        let at = |d: &Path| list.iter().find(|s| s.dir().as_deref() == Some(d)).unwrap();
+        let (shell, agent) = (at(&held), at(&free));
+        // Not started again: a shell that says where it runs, grey, not "interrupted".
+        assert!(
+            !shell.command.iter().any(|a| a == "held-1"),
+            "{:?}",
+            shell.command
+        );
+        assert_eq!(shell.outside(), Some(4242));
+        assert_ne!(shell.state(), State::NeedsYou);
+        assert_eq!(shell.note(), None);
+        // Still written down, so the next start looks again.
+        let again = shell.saved().unwrap();
+        assert!(again.agent);
+        assert_eq!(again.resume.as_deref(), Some("held-1"));
+        // The other conversation comes back as before.
+        assert!(agent.command.join(" ").ends_with("--resume free-1"));
+        assert_eq!(agent.outside(), None);
+        // Once that process is gone, the note goes: a pid that runs nothing.
+        shell.set_outside(Some(u32::MAX - 7));
+        hub.find_agents();
+        assert_eq!(shell.outside(), None);
+        for s in hub.list() {
+            s.kill();
+        }
+        hub.cleanup();
     }
 
     #[test]

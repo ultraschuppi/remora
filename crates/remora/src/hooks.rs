@@ -472,8 +472,138 @@ pub fn claude_below(top: u32, procs: &[(u32, u32)], sessions: &Path) -> Option<(
     None
 }
 
+/// A running process: its pid, its program's name and its arguments.
+pub struct Proc {
+    pub pid: u32,
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// Every running process with its name and arguments (empty when they cannot be read).
+pub fn processes_with_args() -> Vec<Proc> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    system
+        .processes()
+        .iter()
+        .map(|(pid, p)| Proc {
+            pid: pid.as_u32(),
+            name: p.name().to_string_lossy().to_string(),
+            args: p
+                .cmd()
+                .iter()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect(),
+        })
+        .collect()
+}
+
+/// Every `sessions/PID.json` Claude Code keeps: (the pid it names, its conversation).
+pub fn session_files(sessions: &Path) -> Vec<(u32, String)> {
+    let Ok(dir) = std::fs::read_dir(sessions) else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path()).ok()?;
+            let file = serde_json::from_str::<Value>(&text).ok()?;
+            let pid = u32::try_from(file.get("pid")?.as_u64()?).ok()?;
+            Some((pid, file.get("sessionId")?.as_str()?.to_string()))
+        })
+        .collect()
+}
+
+/// The Claude Code process that already runs conversation `id`, if any: one whose
+/// `sessions/PID.json` names it and that still runs as Claude Code, or one started
+/// with `--resume ID` or `--session-id ID`. Session ids are long and random, so a match
+/// is that conversation; a stale file of a pid now used by another program is not.
+pub fn holder_of(id: &str, files: &[(u32, String)], procs: &[Proc]) -> Option<u32> {
+    if id.is_empty() {
+        return None;
+    }
+    let claude = |p: &Proc| {
+        p.name.to_lowercase().contains("claude")
+            || p.args.iter().any(|a| a.to_lowercase().contains("claude"))
+    };
+    let by_file = files
+        .iter()
+        .filter(|(_, sid)| sid == id)
+        .find_map(|(pid, _)| procs.iter().find(|p| p.pid == *pid && claude(p)));
+    let by_args = || {
+        procs.iter().find(|p| {
+            // On Windows the arguments can come as the whole line in one piece.
+            let split: Vec<&str> = p.args.iter().flat_map(|a| a.split_whitespace()).collect();
+            split
+                .windows(2)
+                .any(|w| matches!(w[0], "--resume" | "-r" | "--session-id") && w[1] == id)
+                || split.iter().any(|a| {
+                    a.strip_prefix("--resume=")
+                        .or_else(|| a.strip_prefix("--session-id="))
+                        == Some(id)
+                })
+        })
+    };
+    by_file.or_else(by_args).map(|p| p.pid)
+}
+
+/// The same, looked up on this machine now.
+pub fn conversation_holder(id: &str) -> Option<u32> {
+    let files = claude_dir()
+        .map(|d| session_files(&d.join("sessions")))
+        .unwrap_or_default();
+    holder_of(id, &files, &processes_with_args())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{holder_of, Proc};
+
+    fn proc(pid: u32, name: &str, args: &[&str]) -> Proc {
+        Proc {
+            pid,
+            name: name.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_conversation_that_runs_elsewhere_is_found_and_only_that() {
+        let id = "5f0c2a9e-41aa-4c1e-9d3b-7e2b8a6c0f11";
+        let daemon = proc(
+            700,
+            "claude",
+            &["claude", "--bg-pty-host", "--settings", "/tmp/gone.json"],
+        );
+        let resumed = proc(800, "node", &["node", "/opt/claude/cli.js", "--resume", id]);
+        let other = proc(900, "bash", &["bash"]);
+        // Its sessions file names it, and that pid is still Claude Code.
+        let files = vec![(700, id.to_string()), (900, "other".to_string())];
+        assert_eq!(holder_of(id, &files, &[daemon, other]), Some(700));
+        // Started with --resume, as one line on Windows too.
+        assert_eq!(holder_of(id, &[], &[resumed]), Some(800));
+        let line = proc(
+            801,
+            "claude.exe",
+            &[&format!("claude.exe --session-id {id}")],
+        );
+        assert_eq!(holder_of(id, &[], &[line]), Some(801));
+        // A stale file whose pid now belongs to another program says nothing.
+        let reused = proc(700, "bash", &["bash"]);
+        assert_eq!(holder_of(id, &[(700, id.to_string())], &[reused]), None);
+        // Another conversation, or none.
+        let elsewhere = proc(802, "claude", &["claude", "--resume", "other-id"]);
+        assert_eq!(holder_of(id, &[], &[elsewhere]), None);
+        assert_eq!(holder_of("", &[(700, String::new())], &[]), None);
+    }
+
     #[test]
     fn a_push_or_a_gh_pr_command_is_said_but_never_shown() {
         for command in [

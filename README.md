@@ -406,6 +406,17 @@ The web view needs one more build step:
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
     cargo xtask web
 
+## A conversation that runs outside remora
+
+Claude Code can keep a conversation running after its terminal closes (in a background
+process of its own). When remora starts again and finds a saved conversation already
+running like that, it does not start it a second time: two processes on one
+conversation would both write to it. The folder gets a shell instead, and its title says
+`agent runs outside remora, pid N`. Its light stays grey, because remora gets no word
+from that process. To take it back into remora, stop that process, then
+`remora ctl new --resume ID` in the folder (`scenarios/outside.scn`). The note goes once
+the process ends, and the next start looks again.
+
 ## From outside
 
     remora ctl list                    # number, state, title, folder

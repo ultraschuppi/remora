@@ -146,6 +146,9 @@ struct Shared {
     found_agent: Option<String>,
     /// The `--model` of the Claude Code found running below the terminal.
     found_model: Option<String>,
+    /// The process outside remora that runs this folder's conversation, found at a
+    /// restore (#103): the conversation was not started a second time.
+    outside: Option<u32>,
     /// A command here pushed or worked on a pull request since its last lookup.
     pr_touched: bool,
     parser: vt100::Parser<Titles>,
@@ -267,6 +270,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         spun_out: Vec::new(),
         found_agent: None,
         found_model: None,
+        outside: None,
         pr_touched: false,
         kind: Kind::Other,
     }))
@@ -651,6 +655,16 @@ impl Session {
 
     /// Keeps the conversation of an agent that could not be started this time, so it is
     /// not forgotten: the next start tries again.
+    /// The conversation of this folder runs in that process outside remora; `None` once
+    /// it ended.
+    pub fn set_outside(&self, pid: Option<u32>) {
+        self.shared.lock().unwrap().outside = pid;
+    }
+
+    pub fn outside(&self) -> Option<u32> {
+        self.shared.lock().unwrap().outside
+    }
+
     pub fn remember_agent(&self, resume: Option<&str>) {
         let mut s = self.shared.lock().unwrap();
         s.kind = Kind::Agent;
@@ -1026,6 +1040,9 @@ impl Tile for Arc<Session> {
     }
     fn busy(&self) -> Option<u32> {
         Session::busy(self)
+    }
+    fn outside(&self) -> Option<u32> {
+        Session::outside(self)
     }
     fn group(&self) -> Group {
         Session::group(self)

@@ -310,6 +310,11 @@ fn label(session: &dyn Tile, state: State) -> String {
         (State::Working, Some(tool)) => format!("working \u{b7} {tool}"),
         _ => word(state).to_string(),
     };
+    // Its conversation was not started again: say where it is (#103).
+    let label = match session.outside() {
+        Some(pid) => format!("{label} \u{b7} agent runs outside remora, pid {pid}"),
+        None => label,
+    };
     let label = match session.cost() {
         Some(Some(n)) => format!("{label} \u{b7} {}", usd(n)),
         Some(None) => format!("{label} \u{b7} ?"),
@@ -1463,7 +1468,16 @@ impl Ui {
         }
         if let Some(badge) = badge.filter(|_| z >= 1.0) {
             if room > used + badge.text.chars().count() {
-                r.text(x, ty, px, tone(badge.tone), &badge.text);
+                x += r.text(x, ty, px, tone(badge.tone), &badge.text) + m.cw * 2.0;
+                used += badge.text.chars().count() + 2;
+            }
+        }
+        // In focus the right end shows the lights, not the label: the one thing the
+        // label says that the title line must not lose goes here (#103).
+        if let Some(pid) = session.outside().filter(|_| wide) {
+            let text = format!("agent runs outside remora, pid {pid}");
+            if room > used + text.chars().count() {
+                r.text(x, ty, px, DIM, &text);
             }
         }
         let mut rx = rect.x + rect.w - pad - right_w;

@@ -319,6 +319,10 @@ pub trait Tile {
     fn busy(&self) -> Option<u32> {
         None
     }
+    /// The process outside remora that runs this folder's conversation (#103).
+    fn outside(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Marked text in a terminal: first row and column, last row and column, in reading

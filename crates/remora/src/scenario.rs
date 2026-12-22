@@ -67,6 +67,8 @@ pub struct Script {
     pub branch: Option<String>,
     /// What its processes burn, as if measured long enough: `busy PERCENT`.
     pub busy: Option<u32>,
+    /// Its conversation runs in a process outside remora: `outside PID`.
+    pub outside: Option<u32>,
 }
 
 pub struct Scenario {
@@ -168,6 +170,7 @@ impl Scenario {
                     events: Vec::new(),
                     branch: None,
                     busy: None,
+                    outside: None,
                 });
                 continue;
             }
@@ -197,6 +200,17 @@ impl Scenario {
                     rest.trim()
                         .parse()
                         .map_err(|_| err("expected `busy PERCENT`".into()))?,
+                );
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("outside ") {
+                let script = scripts
+                    .last_mut()
+                    .ok_or_else(|| err("outside before any session".into()))?;
+                script.outside = Some(
+                    rest.trim()
+                        .parse()
+                        .map_err(|_| err("expected `outside PID`".into()))?,
                 );
                 continue;
             }
@@ -357,6 +371,7 @@ impl Scenario {
                 session.state_branch(branch);
             }
             session.set_busy(script.busy);
+            session.set_outside(script.outside);
             for (at, event) in &script.events {
                 all.push((*at, session.clone(), event.clone()));
             }

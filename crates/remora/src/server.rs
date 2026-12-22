@@ -299,6 +299,7 @@ fn describe(session: &Session) -> Value {
         // A number, "?" when unknown, missing without an agent.
         "cost": session.cost().map(|c| c.map_or(json!("?"), |n| json!(n))),
         "busy": session.busy(),
+        "outside": session.outside(),
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),
