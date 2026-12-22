@@ -356,7 +356,8 @@ impl Hub {
         let (prompt, model) = (prompt.map(str::to_string), model.map(str::to_string));
         std::thread::spawn(move || {
             let made = make_worktree(&plan);
-            let tile = hub.get(id);
+            // Closed while git ran: nothing starts there, and nothing is said.
+            let tile = hub.get(id).filter(|s| !s.dismissed());
             let failed = match made {
                 Ok(()) => {
                     hub.making.lock().unwrap().retain(|d| *d != plan.dir);
@@ -880,9 +881,10 @@ impl Hub {
         prompt: Option<&str>,
         model: Option<&str>,
     ) -> Result<Arc<Session>, String> {
+        // A tile the user closed is not woken, even before it is reaped.
         let tile = self
             .get(id)
-            .filter(|s| s.dormant)
+            .filter(|s| s.dormant && !s.dismissed())
             .ok_or("not a dormant tile")?;
         let dir = tile.start_dir.clone();
         if dir
@@ -3417,6 +3419,11 @@ mod tests {
             .err()
             .unwrap();
         assert!(twice.contains("already"), "{twice}");
+        // A second one, closed while git still runs: no terminal starts there later.
+        let closed = hub
+            .start_worktree(Some(&main), "feat/closed", None, None, Base::Here)
+            .unwrap();
+        hub.close(&closed);
 
         // Git is done: a terminal in the new worktree, in the tile's place.
         std::fs::write(&go, "").unwrap();
@@ -3425,6 +3432,17 @@ mod tests {
         });
         let made = hub.list()[1].clone();
         assert!(git::same_dir(&made.dir().unwrap(), &dir));
+        let gone = root.join("shop-wt").join("feat-closed");
+        wait_for("git made the closed one too", || {
+            gone.join(".git").is_file()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !hub.list()
+                .iter()
+                .any(|s| !s.dormant && s.dir().is_some_and(|d| git::same_dir(&d, &gone))),
+            "a terminal started in a worktree the user closed"
+        );
         assert_eq!(git::branch_of(&dir).as_deref(), Some("feat/slow"));
 
         // What git refuses (a branch that is there) shows in the tile, which stays until
