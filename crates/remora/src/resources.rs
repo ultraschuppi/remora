@@ -538,45 +538,64 @@ mod tests {
 
     /// A process that keeps one core busy, until it is killed: this test binary, running
     /// `spin` alone. The same on every platform.
-    fn burner() -> std::process::Child {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "resources::tests::spin",
-                "--test-threads=1",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap()
+    /// A child process that spins one core until it is dropped, also when a test fails.
+    struct Burner(std::process::Child);
+
+    impl Drop for Burner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn burner() -> Burner {
+        Burner(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "resources::tests::spin",
+                    "--test-threads=1",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
     }
 
     #[test]
     fn a_tree_read_every_few_seconds_is_not_inflated_by_the_reads_every_second() {
         let mut meter = Meter::new().unwrap();
-        let mut child = burner();
-        let pid = child.id();
+        let child = burner();
+        let pid = child.0.id();
         // Seen once, then the start: on Windows sysinfo's first look at a process sets no
         // starting point, so its second reading counts from boot. A terminal is seen
         // many times; only a new one's first reading is off.
         meter.all_cpu();
         std::thread::sleep(std::time::Duration::from_millis(300));
         meter.all_cpu();
-        // The chart's pace in between, as in the hub.
-        for _ in 0..10 {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            meter.own();
+        // The chart's pace in between, as in the hub. Read three times: on a loaded
+        // machine (the whole test suite at once) the child can be slow to start
+        // spinning, which reads low. Too high is the bug and fails at once.
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                meter.own();
+            }
+            let cpu = tree_cpu(pid, &meter.all_cpu());
+            // One core: about 100%, never the five times that #91 saw.
+            assert!(cpu <= 150.0, "one busy process read as {cpu}%");
+            seen.push(cpu);
+            if cpu >= 25.0 {
+                break;
+            }
         }
-        let procs = meter.all_cpu();
-        child.kill().unwrap();
-        let _ = child.wait();
-        let cpu = tree_cpu(pid, &procs);
-        // One core: about 100%, never the five times that #91 saw. Loose below for a
-        // busy machine.
+        drop(child);
         assert!(
-            (25.0..=150.0).contains(&cpu),
-            "one busy process read as {cpu}%"
+            seen.iter().any(|cpu| *cpu >= 25.0),
+            "one busy process read as {seen:?}%"
         );
     }
 }
