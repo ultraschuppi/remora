@@ -311,7 +311,7 @@ the same letter:
   stays one view (another tab is another).
 - In a terminal's top strip the lights stand together by worktree; a lighter band marks
   the worktree you are in, and a line under a light the terminal you are in.
-- A thin strip of quiet colour (teal, violet, orchid, in turn down the board) stands at
+- A thin strip of quiet colour (light mint, dark violet, light pink, in turn down the board) stands at
   the left of each worktree's heading and of each of its terminals' title lines, so a
   terminal in focus shows which worktree it is from. Two worktrees next to each other
   never share one; no state or badge uses these hues.
