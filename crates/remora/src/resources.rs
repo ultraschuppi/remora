@@ -315,16 +315,19 @@ impl Meter {
 
     /// Every process with its parent and its CPU since the last call: (process, parent,
     /// percent of one core). Lists every process on the machine, so not too often.
+    /// Threads are left out: on Linux sysinfo lists each one as a process below its own,
+    /// whose CPU already counts them, so a tree read each busy thread twice.
     pub fn all_cpu(&mut self) -> Vec<(u32, u32, f32)> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
         self.trees.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing().with_cpu(),
+            ProcessRefreshKind::nothing().with_cpu().without_tasks(),
         );
         self.trees
             .processes()
             .iter()
+            .filter(|(_, p)| p.thread_kind().is_none())
             .filter_map(|(pid, p)| Some((pid.as_u32(), p.parent()?.as_u32(), p.cpu_usage())))
             .collect()
     }
