@@ -394,3 +394,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     minute's p95, and a minute without frames leaves them out rather than writing 0.
     Proposed, waiting for the ticket's author: live numbers in the `?` box only, and a
     `busy cpu` word on a tile whose process tree burns more than a core for 30 s.
+
+70. **A new worktree from the window does not wait for git.** `git worktree add` (and
+    the fetch for "off origin") ran on the window's thread: seconds in a big repository,
+    a minute on a slow disk, and the window froze. `start_worktree` checks the name and
+    folder at once, puts a dormant tile there that says what happens, runs git on a
+    thread of its own, and starts the terminal in the tile's place. The watcher leaves
+    that tile alone, and no terminal starts in it, while the folder is being made. What
+    git refuses stays in the tile until `x`. `ctl` and the web view keep the waiting
+    `new_worktree`: they are not the window's thread.
