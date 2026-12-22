@@ -333,9 +333,10 @@ impl Control {
                 let prompt = Some(prompt.trim()).filter(|p| !p.is_empty());
                 let model = self.ui.submitted_model.take();
                 let base = std::mem::take(&mut self.ui.submitted_base);
+                // Git runs apart: the window never waits for a checkout or a fetch.
                 match self
                     .hub
-                    .new_worktree(from.as_deref(), name, prompt, model, base)
+                    .start_worktree(from.as_deref(), name, prompt, model, base)
                 {
                     Ok(session) => {
                         self.focus(session.id);

@@ -109,6 +109,9 @@ pub struct Hub {
     /// The checkout an update pulls and builds. Only a real run sets it (`watch_updates`):
     /// a scenario or a test must never touch the checkout it was built from.
     update_source: Mutex<Option<PathBuf>>,
+    /// The folders of worktrees that `start_worktree` is still making, or could not
+    /// make. Their tiles stay until the user closes them; nobody starts a terminal there.
+    making: Mutex<Vec<PathBuf>>,
 }
 
 /// Where updating this remora from its source checkout stands.
@@ -294,13 +297,15 @@ impl Hub {
             countdown: Mutex::new(None),
             update: Mutex::new(Update::None),
             update_source: Mutex::new(None),
+            making: Mutex::new(Vec::new()),
         })
     }
 
     /// Makes a new worktree with a new branch of this name, coming from the worktree
     /// around `from` (or around where remora started), and starts work in it: Claude
     /// Code with the prompt, or a shell when there is none. The worktree goes beside the
-    /// repository, into `<repository>-wt/<name>`.
+    /// repository, into `<repository>-wt/<name>`. Waits for git: see `start_worktree`
+    /// for the window.
     pub fn new_worktree(
         &self,
         from: Option<&Path>,
@@ -309,6 +314,81 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
+        let plan = self.plan_worktree(from, name, from_base)?;
+        make_worktree(&plan)?;
+        self.mark_own(&plan.dir);
+        // It stands under the worktree it was made off, the main one too.
+        self.set_parent(&plan.dir, &plan.parent);
+        // The worktree is made either way; should its terminal fail to start, the watcher
+        // shows it as a bare one.
+        match prompt {
+            Some(prompt) => self.spawn_agent_with(Some(&plan.dir), None, Some(prompt), model),
+            None => self.spawn(&[], Some(&plan.dir)),
+        }
+    }
+
+    /// The same without waiting for git, which can take seconds in a big repository or
+    /// over a slow network: the tile of the new worktree is there at once and says what
+    /// happens, git runs on a thread of its own, and the terminal takes the tile's place
+    /// when the worktree is there. What git refuses shows in the tile. Only a name that
+    /// cannot be, or a folder that is already there, is an error here.
+    pub fn start_worktree(
+        self: &Arc<Self>,
+        from: Option<&Path>,
+        name: &str,
+        prompt: Option<&str>,
+        model: Option<&str>,
+        from_base: crate::board::Base,
+    ) -> Result<Arc<Session>, String> {
+        let plan = self.plan_worktree(from, name, from_base)?;
+        self.making.lock().unwrap().push(plan.dir.clone());
+        // Before the tile, so that it stands where the terminal will.
+        self.mark_own(&plan.dir);
+        self.set_parent(&plan.dir, &plan.parent);
+        let tile = self.add_dormant(&plan.dir, Some(name));
+        let doing = match plan.from_base {
+            crate::board::Base::Origin => "fetching origin, then making the worktree",
+            _ => "making the worktree",
+        };
+        tile.feed(tile_text(&plan.dir, name, &format!("\x1b[2m{doing}\u{2026}\x1b[0m")).as_bytes());
+        let hub = self.clone();
+        let (id, name) = (tile.id, name.to_string());
+        let (prompt, model) = (prompt.map(str::to_string), model.map(str::to_string));
+        std::thread::spawn(move || {
+            let made = make_worktree(&plan);
+            let tile = hub.get(id);
+            let failed = match made {
+                Ok(()) => {
+                    hub.making.lock().unwrap().retain(|d| *d != plan.dir);
+                    hub.wake_dormant_with(id, prompt.is_some(), prompt.as_deref(), model.as_deref())
+                        .err()
+                        .filter(|_| tile.is_some())
+                        .map(|e| format!("the worktree is there, but: {e}"))
+                }
+                // The tile stays, with the reason, until the user closes it.
+                Err(e) if tile.is_some() => Some(format!("could not make it: {e}")),
+                Err(_) => {
+                    hub.making.lock().unwrap().retain(|d| *d != plan.dir);
+                    None
+                }
+            };
+            if let (Some(tile), Some(e)) = (tile, failed) {
+                let said = format!("\x1b[31m{e}\x1b[0m\r\n\r\n  \x1b[1mx\x1b[0m hide");
+                tile.feed(tile_text(&plan.dir, &name, &said).as_bytes());
+            }
+            hub.wake();
+        });
+        Ok(tile)
+    }
+
+    /// Checks a new worktree before git is asked: the name, the repository, and where it
+    /// goes. Quick: it runs no git command that writes or goes to the network.
+    fn plan_worktree(
+        &self,
+        from: Option<&Path>,
+        name: &str,
+        from_base: crate::board::Base,
+    ) -> Result<WorktreePlan, String> {
         use crate::board::Base;
         let fine = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
         if name.is_empty() || name.starts_with(['-', '/', '.']) || !name.chars().all(fine) {
@@ -329,27 +409,21 @@ impl Hub {
             .ok_or("the repository has no folder name")?;
         let home = main.with_file_name(format!("{}-wt", repo.to_string_lossy()));
         let dir = home.join(name.replace('/', "-"));
-        if dir.exists() {
+        if dir.exists() || self.making.lock().unwrap().contains(&dir) {
             return Err(format!("{} is already there", dir.display()));
         }
         // What it comes off from, and so what it stands under on the board.
-        let (start, parent) = match from_base {
-            Base::Here => (None, base.clone()),
-            Base::Main => (None, main.clone()),
-            Base::Origin => (Some(git::fetch_origin_default(&main)?), main.clone()),
+        let parent = match from_base {
+            Base::Here => base,
+            Base::Main | Base::Origin => main.clone(),
         };
-        std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
-        git::add_worktree(&parent, name, &dir, start.as_deref())?;
-        self.mark_own(&dir);
-        // It stands under the worktree it was made off, the main one too.
-        self.set_parent(&dir, &parent);
-        let session = match prompt {
-            Some(prompt) => self.spawn_agent_with(Some(&dir), None, Some(prompt), model),
-            None => self.spawn(&[], Some(&dir)),
-        };
-        // The worktree is made either way; should its terminal fail to start, the watcher
-        // shows it as a bare one.
-        session
+        Ok(WorktreePlan {
+            branch: name.to_string(),
+            dir,
+            parent,
+            main,
+            from_base,
+        })
     }
 
     /// Keeps which worktree came from which, for the next run.
@@ -811,6 +885,12 @@ impl Hub {
             .filter(|s| s.dormant)
             .ok_or("not a dormant tile")?;
         let dir = tile.start_dir.clone();
+        if dir
+            .as_ref()
+            .is_some_and(|d| self.making.lock().unwrap().contains(d))
+        {
+            return Err("no worktree here yet: see its tile".into());
+        }
         let session = if agent {
             self.spawn_agent_with(dir.as_deref(), None, prompt, model)?
         } else {
@@ -836,6 +916,7 @@ impl Hub {
     pub fn close(&self, session: &Session) {
         if let (true, Some(dir)) = (session.dormant, &session.start_dir) {
             self.take_off(dir);
+            self.making.lock().unwrap().retain(|d| d != dir);
         }
         if !session.dormant {
             self.last_one_leaves(session);
@@ -1621,6 +1702,39 @@ fn tail_hooks(hub: Weak<Hub>) {
     }
 }
 
+/// A new worktree, checked and not yet made (`plan_worktree`).
+struct WorktreePlan {
+    branch: String,
+    dir: PathBuf,
+    /// What it stands under on the board.
+    parent: PathBuf,
+    /// The main worktree of the repository.
+    main: PathBuf,
+    from_base: crate::board::Base,
+}
+
+/// Runs git for a new worktree: fetches origin first when it comes off origin. Slow in
+/// a big repository: never on the window's thread.
+fn make_worktree(plan: &WorktreePlan) -> Result<(), String> {
+    let start = match plan.from_base {
+        crate::board::Base::Origin => Some(git::fetch_origin_default(&plan.main)?),
+        _ => None,
+    };
+    if let Some(home) = plan.dir.parent() {
+        std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    }
+    git::add_worktree(&plan.parent, &plan.branch, &plan.dir, start.as_deref())
+}
+
+/// What the tile of a worktree that is being made shows: where, which branch, and
+/// `said`.
+fn tile_text(dir: &Path, branch: &str, said: &str) -> String {
+    format!(
+        "\x1b[2J\x1b[H\x1b[2m{}\x1b[0m\r\n\r\n  branch \x1b[1m{branch}\x1b[0m\r\n\r\n  {said}",
+        dir.display()
+    )
+}
+
 /// Keeps the tiles in line with the worktrees on disk, until the hub is gone.
 fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
     loop {
@@ -1782,9 +1896,14 @@ impl Hub {
         });
         *self.others.lock().unwrap() = others;
         let hidden = self.hidden.lock().unwrap().clone();
+        let making = self.making.lock().unwrap().clone();
         let mut changed = false;
         for s in sessions.iter().filter(|s| s.dormant && !s.exited()) {
             let dir = s.start_dir.clone().unwrap_or_default();
+            // A worktree being made is no worktree yet, but its tile stays.
+            if making.contains(&dir) {
+                continue;
+            }
             if has(&live, &dir) || !has(&known, &dir) {
                 s.kill();
                 changed = true;
@@ -3225,6 +3344,103 @@ mod tests {
             .is_err());
 
         for s in [first, auth, sub, beside, off_main, off_origin] {
+            s.kill();
+        }
+        hub.cleanup();
+    }
+    #[test]
+    fn a_new_worktree_from_the_window_gets_its_tile_before_git_is_done() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("start-worktree");
+        wait_for("the old folders went away", || {
+            !root.exists() || std::fs::remove_dir_all(&root).is_ok()
+        });
+        let main = root.join("shop");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        // A checkout that takes as long as the test wants: it waits for a file.
+        let hooks = root.join("hooks");
+        let go = root.join("go");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        let wait = format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            go.display()
+        );
+        std::fs::write(&hook, wait).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        let first = hub.spawn(&[], Some(&main)).unwrap();
+        let tile = hub
+            .start_worktree(Some(&main), "feat/slow", None, None, Base::Here)
+            .unwrap();
+        let dir = root.join("shop-wt").join("feat-slow");
+        let text = |s: &Session| s.with_screen(|screen| screen.contents());
+
+        // Back at once, while git still checks out: a tile that says so.
+        assert!(tile.dormant && !go.exists());
+        assert!(
+            text(&tile).contains("making the worktree"),
+            "{}",
+            text(&tile)
+        );
+        assert_eq!(tile.group().depth, 1, "under the worktree it comes off");
+        // The watcher keeps it, though git does not list it yet; nobody starts there.
+        hub.sync_worktrees();
+        assert!(hub.get(tile.id).is_some());
+        let early = hub.wake_dormant(tile.id, false).err().unwrap();
+        assert!(early.contains("yet"), "{early}");
+        let twice = hub
+            .start_worktree(Some(&main), "feat/slow", None, None, Base::Here)
+            .err()
+            .unwrap();
+        assert!(twice.contains("already"), "{twice}");
+
+        // Git is done: a terminal in the new worktree, in the tile's place.
+        std::fs::write(&go, "").unwrap();
+        wait_for("the terminal took the tile's place", || {
+            hub.list().get(1).is_some_and(|s| !s.dormant)
+        });
+        let made = hub.list()[1].clone();
+        assert!(git::same_dir(&made.dir().unwrap(), &dir));
+        assert_eq!(git::branch_of(&dir).as_deref(), Some("feat/slow"));
+
+        // What git refuses (a branch that is there) shows in the tile, which stays until
+        // it is closed.
+        let refused = hub
+            .start_worktree(Some(&main), "main", None, None, Base::Here)
+            .unwrap();
+        wait_for("the tile says why", || {
+            text(&refused).contains("could not make it")
+        });
+        hub.sync_worktrees();
+        assert!(hub.get(refused.id).is_some_and(|s| !s.exited()));
+        hub.close(&refused);
+        assert!(hub.making.lock().unwrap().is_empty());
+
+        for s in [first, made] {
             s.kill();
         }
         hub.cleanup();
