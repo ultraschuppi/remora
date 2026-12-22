@@ -517,9 +517,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
 82. **`main` takes pull requests only; actions are pinned to a commit.** A ruleset on the
     default branch refuses direct pushes, force-pushes and deletion, and asks for a pull
     request with no approvals (one maintainer cannot approve their own). Admins may
-    bypass it only through a pull request, for an emergency, not as a habit: once the CI
-    checks are required, merge with `gh pr merge --auto` and let them pass, never with
-    `--admin`. Only GitHub's own actions, verified creators and `dtolnay/rust-toolchain`,
+    bypass it only through a pull request, for an emergency, not as a habit. The checks of
+    `checks.yml` are required (`fmt`, `test (…)` on each system, `web`; a renamed job must
+    be renamed in the ruleset too, or every pull request waits for a check that never
+    comes): merge with `gh pr merge --auto --merge` and let them pass, never `--admin`. Only GitHub's own actions, verified creators and `dtolnay/rust-toolchain`,
     `Swatinem/rust-cache` and `taiki-e/install-action` may run; a new one needs adding
     in the repository's Actions settings first. Each `uses:` names a commit with its tag
     as a comment, which Dependabot keeps current (`.github/dependabot.yml`), so a moved
