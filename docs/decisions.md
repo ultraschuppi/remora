@@ -356,3 +356,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     the branch and the whole badge, as it is what needs the user; the title gives way in
     the middle. Metric lines wait for protocol 2. Pins live in the program, seen times in
     remora. `remora login` is the only way a login starts.
+
+66. **Deep in a family, a heading names the family's root** (#71 item 4). A chain of
+    worktrees agents made off each other reached depth 6 and was slow to scan. The owner
+    kept decision 47 (the tree shows who made what) and chose not to cut the tree: the
+    board has no indent (decision 51), so depth costs nothing there but the heading. Up
+    to two levels under the top a heading names its direct parent; deeper, the root:
+    `alpha › … › delta`, so a tile says whose family it is in. Find and the bar over a
+    terminal read the same.
