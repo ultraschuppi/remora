@@ -197,6 +197,8 @@ other key stays.
 - [docs/development.md](docs/development.md): building, scenarios, rendering shots, how
   the code is laid out, known gaps.
 - [docs/decisions.md](docs/decisions.md): decisions made so far and why.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute, also with AI tools.
+- [SECURITY.md](SECURITY.md): reporting a security problem privately.
 
 ## License
 
