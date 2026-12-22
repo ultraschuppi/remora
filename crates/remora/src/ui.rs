@@ -134,7 +134,7 @@ struct Plan {
 
 /// The name of the worktree each tile's worktree stands under; None at the top. From
 /// the board order, in which a worktree follows the one it stands under. At any depth the
-/// direct parent (decision 81, in place of 66).
+/// direct parent (decision 84, in place of 66).
 pub fn parent_names(items: &[Item]) -> Vec<Option<String>> {
     let mut stack: Vec<(u8, String)> = Vec::new();
     let mut out = Vec::with_capacity(items.len());
@@ -145,7 +145,7 @@ pub fn parent_names(items: &[Item]) -> Vec<Option<String>> {
             while stack.last().is_some_and(|(depth, _)| *depth >= group.depth) {
                 stack.pop();
             }
-            // The direct parent at any depth (decision 81, in place of 66): the family's
+            // The direct parent at any depth (decision 84, in place of 66): the family's
             // root was the same on nearly every deep heading, and the band already says
             // which family a worktree is in.
             parent = match group.depth {
