@@ -52,5 +52,6 @@ anything that needs a real agent).
 `README.md` is the keyboard guide; `docs/guide.md` the rest for users; `docs/development.md`
 describes the modules and how to render shots. `docs/decisions.md` records the calls agents made and
 why; add to it when you decide something a later agent might undo by accident.
+`CONTRIBUTING.md` is what outside pull requests are held to; review them against it.
 
 CI on GitHub is manual-only for now; testing is local.

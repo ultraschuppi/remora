@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Using remora
+    url: https://github.com/ultraschuppi/remora/blob/main/docs/guide.md
+    about: Lights, keys, restarts, updating, launchers and the state folder are described in the guide.
+  - name: Security problem
+    url: https://github.com/ultraschuppi/remora/security/advisories/new
+    about: Please report security problems privately, not as an issue.
