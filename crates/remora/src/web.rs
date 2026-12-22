@@ -70,6 +70,7 @@ struct Mirror {
     cost: Option<Option<u64>>,
     busy: Option<u32>,
     outside: Option<u32>,
+    making: Option<(String, u64)>,
     place: Option<String>,
     fixed: bool,
     badge: Option<Badge>,
@@ -100,6 +101,9 @@ impl Tile for Mirror {
     }
     fn outside(&self) -> Option<u32> {
         self.outside
+    }
+    fn making(&self) -> Option<(String, u64)> {
+        self.making.clone()
     }
     fn place(&self) -> Option<String> {
         self.place.clone()
@@ -195,6 +199,10 @@ impl Board {
                     .map(|c| c.as_u64()),
                 busy: item["busy"].as_u64().map(|n| n.min(100_000) as u32),
                 outside: item["outside"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                making: item["making"]["step"].as_str().map(|step| {
+                    let step: String = step.chars().take(60).collect();
+                    (step, item["making"]["ms"].as_u64().unwrap_or(0))
+                }),
                 place: text("place"),
                 fixed: item["fixed"].as_bool().unwrap_or(false),
                 group: Group {

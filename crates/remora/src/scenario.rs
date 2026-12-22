@@ -20,6 +20,8 @@
 //!                           could not be read); shown as with `remora costs on`
 //! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
 //!                           request as above)
+//! making docs-site fetching origin
+//!                           that worktree is still being made, in this step, from time 0
 //! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
 //!                           its branch); find offers it
 //! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
@@ -77,6 +79,8 @@ pub struct Scenario {
     pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
     /// Why a tile without a terminal stays, by worktree name: `kept NAME WORDS`.
     pub kept: Vec<(String, String)>,
+    /// Worktrees still being made, by name: `making NAME STEP`.
+    pub making: Vec<(String, String)>,
     /// remora's own load, a second each, oldest first: `load CPU MB [PAINT_MS]`.
     pub load: Vec<crate::resources::Bucket>,
     /// Worktrees that came from another: child, parent.
@@ -141,6 +145,7 @@ impl Scenario {
         let mut scripts: Vec<Script> = Vec::new();
         let mut worktrees = Vec::new();
         let mut kept = Vec::new();
+        let mut making = Vec::new();
         let mut load = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
@@ -228,6 +233,13 @@ impl Scenario {
                     }),
                     _ => return Err(err("expected `load CPU MB [PAINT_MS]`".into())),
                 }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("making ") {
+                let (name, step) = rest
+                    .split_once(' ')
+                    .ok_or(err("expected `making NAME STEP`".into()))?;
+                making.push((name.to_string(), step.to_string()));
                 continue;
             }
             if let Some(rest) = line.strip_prefix("kept ") {
@@ -347,6 +359,7 @@ impl Scenario {
             scripts,
             worktrees,
             kept,
+            making,
             load,
             nested,
             update,
@@ -389,6 +402,9 @@ impl Scenario {
             tile.set_pr(pr.clone());
             let why = self.kept.iter().find(|(n, _)| n == name);
             tile.set_kept(why.map(|(_, why)| why.clone()));
+            if let Some((_, step)) = self.making.iter().find(|(n, _)| n == name) {
+                tile.set_making(Some(step));
+            }
         }
         hub.set_others(
             self.others

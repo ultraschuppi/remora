@@ -1,0 +1,13 @@
+# A worktree that git is still making (#112): its heading says the step, dots that move
+# once a second, and how long it has taken, so slow and stuck look different. Grey,
+# because making a worktree is not an agent at work. All names are made up.
+#
+# Image:    remora shot --scenario scenarios/making.scn --at 23000 --out making.png
+
+session shop 80x16
+@0 \e]0;shop: tidy the cart\x07
+^0 {"hook_event_name":"Stop","cwd":"/src/shop"}
+@0 > tidy the cart totals\n\nDone.\n
+
+worktree search feat/search
+making search fetching origin
