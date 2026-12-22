@@ -65,6 +65,29 @@ fn light(state: State) -> [u8; 3] {
     }
 }
 
+/// Quiet hues that tell worktrees apart (#104, decision 79): at least 30 degrees from every hue a state
+/// or a badge uses (red, orange, yellow, green, blue), and dull, so they never read as
+/// a light. Only ever a thin strip at the left edge, never text or a tint.
+const WORKTREE_HUES: [[u8; 3]; 3] = [
+    [0x52, 0x86, 0x82], // teal
+    [0x7a, 0x70, 0xb4], // violet
+    [0xa0, 0x62, 0xa2], // orchid
+];
+
+/// The hue of the worktree at this place on the board, counted from 0: by place, not
+/// by name, so two worktrees next to each other never share one.
+fn worktree_hue(place: usize) -> [u8; 3] {
+    WORKTREE_HUES[place % WORKTREE_HUES.len()]
+}
+
+/// The place on the board of the worktree that item `i` stands in, counted from 0:
+/// the same count as the worktree's number, less one.
+fn worktree_place(items: &[Item], i: usize) -> usize {
+    (1..=i.min(items.len().saturating_sub(1)))
+        .filter(|k| items[*k].group.key != items[k - 1].group.key)
+        .count()
+}
+
 fn word(state: State) -> &'static str {
     match state {
         State::NeedsYou => "needs you",
@@ -1015,6 +1038,18 @@ impl Ui {
         }
         let y = head.y + ((head.h - m.ch) / 2.0).round();
         let pad = (8.0 * s).round();
+        // The worktree's hue, as at the left edge of each of its terminals.
+        let edge = (3.0 * s).round();
+        let bar = (m.ch + 2.0 * s).round();
+        let hue = worktree_hue(number - 1);
+        r.rect(
+            head.x,
+            head.y + ((head.h - bar) / 2.0).round(),
+            edge,
+            bar,
+            hue,
+            1.0,
+        );
         let mut x = head.x + pad;
         if number <= 9 {
             x += r.text(x, y, px, DIM, &number.to_string()) + m.cw;
@@ -1348,6 +1383,9 @@ impl Ui {
         let pad = (8.0 * s).round();
         let ty = rect.y + ((strip_h - m.ch) / 2.0).round();
         r.rect(rect.x, rect.y, rect.w, strip_h, STRIP, 1.0);
+        let edge = (3.0 * s).round();
+        let hue = worktree_hue(worktree_place(others, index));
+        r.rect(rect.x, rect.y, edge, strip_h, hue, 1.0);
         let state = session.state();
         let mut x = rect.x + pad;
         x += r.text(x, ty, px, light(state), mark(state)) + m.cw;
@@ -3299,5 +3337,52 @@ mod tests {
             Effect::Close(1)
         );
         assert!(!ui.confirm_close);
+    }
+
+    /// Hue in degrees and saturation (0-1) of a colour.
+    fn hue_sat(c: [u8; 3]) -> (f32, f32) {
+        let [r, g, b] = c.map(|v| v as f32 / 255.0);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let d = max - min;
+        let hue = if d == 0.0 {
+            0.0
+        } else if max == r {
+            60.0 * ((g - b) / d).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / d + 2.0)
+        } else {
+            60.0 * ((r - g) / d + 4.0)
+        };
+        (hue, if max == 0.0 { 0.0 } else { d / max })
+    }
+
+    #[test]
+    fn a_worktree_hue_never_reads_as_a_light_and_neighbours_differ() {
+        let taken = [
+            light(State::NeedsYou),
+            light(State::Working),
+            light(State::Unseen),
+            tone(Tone::Good),
+            tone(Tone::Bad),
+            tone(Tone::Wait),
+        ];
+        for hue in WORKTREE_HUES {
+            let (h, sat) = hue_sat(hue);
+            for t in taken {
+                let (th, tsat) = hue_sat(t);
+                let apart = (h - th).abs().min(360.0 - (h - th).abs());
+                assert!(apart >= 30.0, "{hue:?} is {apart} degrees from {t:?}");
+                assert!(sat < tsat, "{hue:?} is as loud as {t:?}");
+            }
+        }
+        // By place on the board: the hue of a tile is its worktree's heading's.
+        let items = board(&[("shop", 0, 1), ("billing", 0, 3), ("docs", 0, 1)]);
+        let places: Vec<usize> = (0..items.len())
+            .map(|i| worktree_place(&items, i))
+            .collect();
+        assert_eq!(places, [0, 1, 1, 1, 2]);
+        for p in 0..5 {
+            assert_ne!(worktree_hue(p), worktree_hue(p + 1));
+        }
     }
 }
