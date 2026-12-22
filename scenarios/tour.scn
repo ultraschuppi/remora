@@ -1,0 +1,93 @@
+# The setup the README's pictures are drawn from: one repository, "shop", with work in
+# four worktrees. Two agents wait for you (a permission, a question), one works, one has
+# finished, a shell runs tests, and one worktree has nobody in it. "search-typos" was made
+# off "search". All names are made up.
+#
+# Try it:   remora --scenario scenarios/tour.scn
+#
+# The pictures in docs/shots, rendered on Windows at --size 1400x860 --at 9000 unless
+# said otherwise:
+#   board.png        (no --do)
+#   keys.png         --do "keys"
+#   focus.png        --do "next wait:400"
+#   beside.png       --do "jump:2 open beside wait:400"
+#   split.png        --size 2400x860 --do "jump:2 split wait:400"
+#   find.png         --do "find type:typo"
+#   worktree.png     --do "jump:2 new-work type:feat/search-stats+count+searches+without+results"
+#   agent.png        --do "jump:4 agent type:add+a+screenshot+to+the+pull+request"
+#   link.png         --do "jump:2 launch type:https://chat.example.com/t/C7/p41+why+so+slow down"
+# e.g. remora shot --scenario scenarios/tour.scn --size 1400x860 --at 9000 --out shots/board.png
+
+launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
+launcher {"label":"Dig in","match":"https://chat.example.com/t/","prompt":"/analyze-thread {url} {text}","model":"opus"}
+launcher {"label":"Steward","match":"https://code.example.com/acme/shop/pull/{n}","prompt":"/steward {n}","repo":"/home/me/src/shop"}
+
+# Worktrees of the repository that remora has nothing to do with: counted, not shown.
+other agent-c41d worktree-agent-c41d
+other old-release release/1.9
+other spike-cache spike/cache
+
+session main-shell 90x22
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ git pull --ff-only\nUpdating 8c1e2f0..b7d94a3\nFast-forward\n src/cart/totals.rs | 12 \e[32m++++++\e[0m\e[31m------\e[0m\n 1 file changed, 6 insertions(+), 6 deletions(-)\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $
+
+session search-agent 90x22
+branch feat/search
+@0 \e]0;search: product search index\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/search"}
+%0 {"number":42,"state":"open","checks":"passing"}
+@0 \e[1m> add a search index for products, updated when a product changes\e[0m\n\n
+@+400 \e[32m●\e[0m Read src/products/store.rs\n
+@+400 \e[32m●\e[0m Read src/api/routes.rs\n
+@+600 \n  Products are only found by id today. I will keep an inverted index of\n  names and tags in memory and update it from the product events.\n\n
+@+600 \e[32m●\e[0m Write src/search/index.rs \e[2m(+142)\e[0m\n
+@+500 \e[32m●\e[0m Edit src/products/store.rs \e[2m(+14 -3)\e[0m\n\n
+^+2000 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run ./scripts/load-test.sh search\n\n  \e[1;33mAllow this command?\e[0m\n  ./scripts/load-test.sh search \e[2m(starts 64 clients)\e[0m\n\n    \e[1m1\e[0m  Yes\n    \e[1m2\e[0m  Yes, and don't ask again for this script\n    \e[1m3\e[0m  No, tell the agent what to do instead\n
+^+100 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session search-tests 90x22
+branch feat/search
+@0 \e]0;search: tests for ranking\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/search"}
+@0 \e[1m> write tests for the search ranking\e[0m\n\n
+@+600 \e[32m●\e[0m Read src/search/index.rs\n
+^+1200 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+@+0 \e[32m●\e[0m Edit tests/search.rs \e[2m(+64)\e[0m\n
+^+800 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run cargo test search\n
+@+400x60 \r\e[33m  running\e[0m 31 tests \e[2m(esc to stop)\e[0m
+
+session search-shell 90x22
+branch feat/search
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+@0 \e]0;cargo watch\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/search\e[0m $ cargo watch -x 'test --lib'\n
+@+800 \e[32m   Compiling\e[0m shop v0.4.0\n
+@+900 \e[32m    Finished\e[0m test profile in 6.1s\n     Running unittests src/lib.rs\n\nrunning 188 tests\n
+@+600 test result: \e[32mok\e[0m. 188 passed; 0 failed; 0 ignored\n\n\e[2m[watching for changes]\e[0m\n
+
+session typos-agent 90x22
+branch feat/search-typos
+@0 \e]0;search-typos: forgive typos\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/search-typos"}
+%0 {"number":44,"state":"draft","checks":"pending"}
+@0 \e[1m> let the search find products despite small typos\e[0m\n\n
+@+700 \e[32m●\e[0m Read src/search/index.rs\n
+@+500 \e[32m●\e[0m Search "fuzzy" \e[2m(3 matches in 2 files)\e[0m\n\n
+^+3000 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}
+@+0   \e[1;33mQuestion for you\e[0m\n  How many typos should a match forgive?\n\n    \e[1m1\e[0m  One (fast, few odd matches)\n    \e[1m2\e[0m  Two (finds more, slower on long names)\n\n\e[1m> \e[0m
+
+session checkout-agent 90x22
+branch feat/checkout-ui
+@0 \e]0;checkout-ui: one-page checkout\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/checkout-ui"}
+%0 {"number":39,"state":"open","checks":"passing","review":"approved"}
+@0 \e[1m> put the checkout on one page: address, shipping, payment\e[0m\n\n
+@+500 \e[32m●\e[0m Write web/src/checkout.ts \e[2m(+192)\e[0m\n\e[32m●\e[0m Edit web/src/cart.ts \e[2m(+11 -2)\e[0m\n\e[32m●\e[0m Run npm test\n  \e[32mok\e[0m 54 passed\n\n
+^+2500 {"hook_event_name":"Stop"}
+@+0   The checkout is one page now, each step opens below the last.\n  Preview: https://preview.example.com/shop/39\n\n\e[1m> \e[0m
+
+under search-typos search
+worktree spike-vector spike/vector

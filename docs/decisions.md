@@ -504,3 +504,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     next start looks again. Unit tests skip the machine's processes (they share ids);
     `holder_of` and `restore_with` are tested on their own. Not yet: a list of such
     sessions remora never knew, which the ticket sketches.
+81. **The README is a keyboard guide; everything else lives in `docs/`** (the owner asked
+    for docs focused on keyboard use, with pictures). The README goes by what you want to
+    do (get to the terminal that needs you, side by side, split, start work, close) and
+    names the board letter and its `Ctrl+Shift` form side by side in each table.
+    Configuration, restarts, updates, badges and `ctl` are in `docs/guide.md`; build,
+    shots, module map and known gaps in `docs/development.md`. Every README picture is
+    rendered from `scenarios/tour.scn`, whose header holds the command for each, so a UI
+    change can bring them up to date in one go. Keep new key docs in the README, the rest
+    out of it.
