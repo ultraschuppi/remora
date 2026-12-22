@@ -203,7 +203,8 @@ stand together by folder.
 ![overview sorted by worktree](docs/shots/worktrees.png)
 
 - **A worktree that came from another** follows it, and its heading names it:
-  `beta › gamma` (also in find and in the bar over a terminal in focus). A worktree and
+  `beta › gamma` (also in find and in the bar over a terminal in focus); three levels down
+  and deeper it names the family's root instead: `alpha › … › delta`. A worktree and
   all under it are one family: it starts on a line of its own, shares its lines with no
   other, and sits on a faint band, so a family that wraps still reads as one
   (`scenarios/nesting.scn`, `docs/shots/nesting.png`). remora goes
