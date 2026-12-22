@@ -469,3 +469,9 @@ looked at, also halfway through the zoom:
 - The hook path is tested with a stand-in program, not yet with a real Claude Code.
 - If Claude Code dies without its SessionEnd hook, its terminal keeps the last agent state;
   after five minutes without a sign the tile says "quiet" and for how long.
+
+## License
+
+remora is under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your choice. Unless you say otherwise, anything you
+contribute is under the same two licenses, with no other terms.
