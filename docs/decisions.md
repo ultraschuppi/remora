@@ -518,7 +518,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     default branch refuses direct pushes, force-pushes and deletion, and asks for a pull
     request with no approvals (one maintainer cannot approve their own). Admins may
     bypass it only through a pull request, for an emergency, not as a habit. The checks of
-    `checks.yml` are required (`fmt`, `test (…)` on each system, `web`; a renamed job must
+    `checks.yml` are required (`fmt`, `test (…)` on Windows and Linux, `web`; macOS runs
+    but is not required, as GitHub often has no macOS runner to give for a quarter of an
+    hour, the owner's call on 2026-12-22; a renamed job must
     be renamed in the ruleset too, or every pull request waits for a check that never
     comes): merge with `gh pr merge --auto --merge` and let them pass, never `--admin`. Only GitHub's own actions, verified creators and `dtolnay/rust-toolchain`,
     `Swatinem/rust-cache` and `taiki-e/install-action` may run; a new one needs adding
@@ -527,21 +529,6 @@ Calls made by agents while building remora, newest last. One short entry each: w
     tag cannot change what runs. Crates get Dependabot security updates only, no routine
     ones. Secret scanning with push protection refuses a push that holds a token, so
     real terminal output pasted into a scenario or fixture fails loudly.
-81. **A heading names its direct parent at any depth, not the family's root** (#113,
-    replaces 66). On a full board nearly every deep heading began with the same
-    `alpha › … ›`, which said nothing, and hid the worktree this one came from: the one
-    the user looks for. The faint band already says which family a worktree is in. One
-    rule now: `gamma › delta`, in headings, find and the bar over a terminal. No `… ›`
-    hint for more above, as level 2 has none either.
-82. **A worktree being made shows it is alive, in grey** (#112). Its heading says the
-    step (`fetching origin`, `making the worktree`, `starting the terminal`), dots that
-    move once a second and the seconds so far, so slow and stuck look different. Grey,
-    not yellow: making a worktree is not an agent at work, and yellow would count it as
-    "working". A thread wakes the board once a second only while one is being made.
-    `ctl worktree` and the browser view now take the same path as `w` in the window
-    (decision 70): the heading is there at once; `ctl` waits for the terminal (up to 10
-    minutes, and its client waits past that) so its answer stays the same. No git
-    progress percentage: `git worktree add` prints it only to a terminal.
 
 83. **Pull requests and `main` run the pre-commit checks on GitHub** (`checks.yml`, once
     the repository went public and its minutes stopped being a quota). fmt, clippy with
@@ -552,3 +539,18 @@ Calls made by agents while building remora, newest last. One short entry each: w
     busy threads were counted twice. `build.yml` stays manual, for downloadable builds.
     There are still no releases, and updates still come from the source checkout
     (decision 44); releases would change that.
+84. **A heading names its direct parent at any depth, not the family's root** (#113,
+    replaces 66). On a full board nearly every deep heading began with the same
+    `alpha › … ›`, which said nothing, and hid the worktree this one came from: the one
+    the user looks for. The faint band already says which family a worktree is in. One
+    rule now: `gamma › delta`, in headings, find and the bar over a terminal. No `… ›`
+    hint for more above, as level 2 has none either.
+85. **A worktree being made shows it is alive, in grey** (#112). Its heading says the
+    step (`fetching origin`, `making the worktree`, `starting the terminal`), dots that
+    move once a second and the seconds so far, so slow and stuck look different. Grey,
+    not yellow: making a worktree is not an agent at work, and yellow would count it as
+    "working". A thread wakes the board once a second only while one is being made.
+    `ctl worktree` and the browser view now take the same path as `w` in the window
+    (decision 70): the heading is there at once; `ctl` waits for the terminal (up to 10
+    minutes, and its client waits past that) so its answer stays the same. No git
+    progress percentage: `git worktree add` prints it only to a terminal.
