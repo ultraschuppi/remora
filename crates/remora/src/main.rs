@@ -59,9 +59,10 @@ remora shot --out FILE.png [--software] ...
 remora ctl COMMAND
     Ask the running remora (the one started last) to do something:
       list [--json]          the terminals: number, state, title, folder
-      new [--agent [--model MODEL] [--prompt TEXT]] [--cwd DIR] [-- COMMAND...]
+      new [--agent [--model MODEL] [--prompt TEXT] [--resume ID]] [--cwd DIR] [-- COMMAND...]
                              a new terminal, in this folder unless --cwd says otherwise:
-                             your shell, Claude Code with --agent, or COMMAND
+                             your shell, Claude Code with --agent, or COMMAND; --resume
+                             picks up Claude Code's conversation ID (and means --agent)
       worktree NAME [--from DIR] [--prompt TEXT] [--model MODEL] [--base here|main|origin]
                              a new worktree with a new branch NAME, off the worktree of
                              this folder (--base main: off the main worktree; origin: off
@@ -370,11 +371,15 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             let mut agent = false;
             let mut cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let mut command: Vec<String> = Vec::new();
-            let (mut prompt, mut model) = (None, None);
+            let (mut prompt, mut model, mut resume) = (None, None, None);
             let mut it = rest.iter();
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--agent" => agent = true,
+                    "--resume" => {
+                        resume = Some(it.next().ok_or("--resume needs a session id")?.clone());
+                        agent = true;
+                    }
                     "--prompt" => prompt = Some(it.next().ok_or("--prompt needs a text")?.clone()),
                     "--model" => model = Some(it.next().ok_or("--model needs a model")?.clone()),
                     // Relative to where the command was typed, not to where remora runs.
@@ -387,7 +392,7 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 }
             }
             json!({"cmd": "new", "agent": agent, "cwd": cwd, "command": command,
-                   "prompt": prompt, "model": model})
+                   "prompt": prompt, "model": model, "resume": resume})
         }
         "worktree" => {
             // Off the worktree the command is typed in: an agent there makes a child of its own.
