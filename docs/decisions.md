@@ -403,3 +403,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     that tile alone, and no terminal starts in it, while the folder is being made. What
     git refuses stays in the tile until `x`. `ctl` and the web view keep the waiting
     `new_worktree`: they are not the window's thread.
+
+71. **The load chart is in the bottom line after all, and tiles say `busy cpu`** (#87).
+    The owner chose the chart over numbers only in `?`, revising 69. To keep its cost and
+    its claim small: a bar a second, the redraw only while it shows (`m` hides it, kept
+    in `settings.json`), drawn after the keys and taking the place of rank-4 keys only
+    (`ui::CHART_OUTRANKS`); in a terminal in focus it rarely fits, and that is fine. It
+    turns yellow past a fixed 100 ms of output waiting for a frame, not by a guess of
+    what is normal. `busy cpu N%` needs more than one core for 30 s (`BUSY_SECS`),
+    measured every 5 s, since listing every process each second would be load itself.
+    The browser view shows the host's chart; its `m` is its own and not kept.

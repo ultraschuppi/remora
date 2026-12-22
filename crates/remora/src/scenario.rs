@@ -65,6 +65,8 @@ pub struct Script {
     pub events: Vec<(u64, Event)>,
     /// The branch its work is on, when the scenario says.
     pub branch: Option<String>,
+    /// What its processes burn, as if measured long enough: `busy PERCENT`.
+    pub busy: Option<u32>,
 }
 
 pub struct Scenario {
@@ -73,6 +75,8 @@ pub struct Scenario {
     pub worktrees: Vec<(String, Option<String>, Option<Pr>)>,
     /// Why a tile without a terminal stays, by worktree name: `kept NAME WORDS`.
     pub kept: Vec<(String, String)>,
+    /// remora's own load, a second each, oldest first: `load CPU MB [PAINT_MS]`.
+    pub load: Vec<crate::resources::Bucket>,
     /// Worktrees that came from another: child, parent.
     pub nested: Vec<(String, String)>,
     /// Worktrees off the board: name, branch.
@@ -135,6 +139,7 @@ impl Scenario {
         let mut scripts: Vec<Script> = Vec::new();
         let mut worktrees = Vec::new();
         let mut kept = Vec::new();
+        let mut load = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
         let mut team = None;
@@ -162,6 +167,7 @@ impl Scenario {
                     rows,
                     events: Vec::new(),
                     branch: None,
+                    busy: None,
                 });
                 continue;
             }
@@ -180,6 +186,33 @@ impl Scenario {
                         nested.push((child.to_string(), parent.to_string()))
                     }
                     _ => return Err(err("expected `under CHILD PARENT`".into())),
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("busy ") {
+                let script = scripts
+                    .last_mut()
+                    .ok_or_else(|| err("busy before any session".into()))?;
+                script.busy = Some(
+                    rest.trim()
+                        .parse()
+                        .map_err(|_| err("expected `busy PERCENT`".into()))?,
+                );
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("load ") {
+                let n: Vec<f32> = rest
+                    .split_whitespace()
+                    .map(|w| w.parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| err("expected `load CPU MB [PAINT_MS]`".into()))?;
+                match n[..] {
+                    [cpu, mb] | [cpu, mb, _] => load.push(crate::resources::Bucket {
+                        cpu,
+                        rss_mb: mb as u64,
+                        paint_ms: n.get(2).copied(),
+                    }),
+                    _ => return Err(err("expected `load CPU MB [PAINT_MS]`".into())),
                 }
                 continue;
             }
@@ -300,6 +333,7 @@ impl Scenario {
             scripts,
             worktrees,
             kept,
+            load,
             nested,
             update,
             team,
@@ -322,9 +356,13 @@ impl Scenario {
             if let Some(branch) = &script.branch {
                 session.state_branch(branch);
             }
+            session.set_busy(script.busy);
             for (at, event) in &script.events {
                 all.push((*at, session.clone(), event.clone()));
             }
+        }
+        for bucket in &self.load {
+            hub.push_load(*bucket);
         }
         let folder = |name: &str| std::path::PathBuf::from(format!("/home/me/src/shop-wt/{name}"));
         for (child, parent) in &self.nested {

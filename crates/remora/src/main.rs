@@ -28,7 +28,7 @@ remora [--port N | --no-web] [--fresh] [--all-worktrees] [--scenario FILE] [-- C
     terminal. The bottom line shows the ones that work there; ? on the board all.
     h board <-> terminal   j next waiting   f find   b back   s side by side
     a agent   n shell   w new worktree   l agent from a link   t review thread
-    1-9 worktree           on the board: arrows move, x close, p parent
+    1-9 worktree           on the board: arrows move, x close, p parent, m load chart
     Ctrl+Shift+C / V  copy the marked text (drag to mark) / paste (macOS: Cmd+C / V)
     Shift+PageUp/Down scroll the terminal back and forth
     Ctrl + - 0        text size
@@ -49,7 +49,7 @@ remora shot --out FILE.png [--software] ...
           the window as it looks MS milliseconds into a scenario, after STEPS:
           left right up down open toggle next close yes other jump:N click:X,Y scroll:N
           sibling:N work:N back find new-work type:TEXT erase cancel
-          select:ROW,COL,ROW,COL copy
+          select:ROW,COL,ROW,COL copy meter
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal

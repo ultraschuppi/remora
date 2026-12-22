@@ -188,6 +188,7 @@ impl ApplicationHandler<()> for App {
             }
         }
         if !self.scripted {
+            self.ctl.keep_settings();
             self.ctl.hub.watch_places();
             self.ctl.hub.watch_updates();
             // Once, after a restart into a newer remora: what came in.

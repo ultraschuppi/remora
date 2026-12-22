@@ -152,8 +152,20 @@ counts), the terminals that run, and the processes below remora (shells, agents 
 they started). On Linux `threads=` follows. In the window, two lag figures follow, each
 the 95th percentile over the minute: `frame_p95_ms` (drawing one frame) and `paint_p95_ms`
 (output waiting for the next frame drawn). A minute without frames leaves them out. Enough
-to compare a work day and to see memory grow with uptime or with terminals. Nothing of it
-shows on the board.
+to compare a work day and to see memory grow with uptime or with terminals.
+
+On the board, the end of the bottom line has a small chart: a bar a second for the last
+half minute, remora's own CPU against one core (or the most in view, if more), then
+`cpu 8% · 412M · 12ms`: CPU now, memory, and the 95th percentile of output waiting for a
+frame. It turns yellow when that wait passes 100 ms. The bars may take the place of the
+least needed keys (`t`, `p`, `b`, `o`, all in `?`), the label never does a key's. `m`
+hides it, or shows it again, and remora keeps that choice in `settings.json`.
+
+A tile whose processes (its shell and everything below it) burned more than one core for
+half a minute says so: `working · busy cpu 180%`. It is measured every 5 seconds and the
+word goes as soon as the load drops.
+
+![The load chart and a busy tile](docs/shots/load.png)
 
 ## What the agents cost
 

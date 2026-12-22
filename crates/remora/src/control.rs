@@ -29,6 +29,9 @@ pub struct Control {
     before: Option<u32>,
     /// Set once the window may close.
     pub quit: bool,
+    /// True in a real run: the user's choices are kept in the state folder. A scenario
+    /// or a test never writes there.
+    pub keeps_settings: bool,
 }
 
 impl Control {
@@ -42,7 +45,14 @@ impl Control {
             current: None,
             before: None,
             quit: false,
+            keeps_settings: false,
         }
+    }
+
+    /// In a real run: the user's own choices, from the state folder, are kept from now on.
+    pub fn keep_settings(&mut self) {
+        self.keeps_settings = true;
+        self.ui.meter_on = crate::update::meter_on();
     }
 
     /// A key or click in the window: a restart when idle waits for calm, and a message
@@ -213,6 +223,11 @@ impl Control {
             }
         }
         self.ui.team = self.hub.team_view();
+        self.ui.meter = self.hub.meter();
+        // The hub redraws for a new second of load only while the chart is there.
+        self.hub
+            .meter_shown
+            .store(self.ui.meter_on, std::sync::atomic::Ordering::Relaxed);
         let update = self.hub.update();
         // While a restart when idle counts down, the header says so, and how to stop it.
         let warning = self.hub.restart_note();
@@ -321,6 +336,13 @@ impl Control {
         let list = self.hub.list();
         let tiles = crate::board::items(&list);
         match self.ui.apply(cmd, &tiles, w, h, self.hub.clock.now()) {
+            Effect::Meter(on) => {
+                if self.keeps_settings {
+                    if let Err(e) = crate::update::set_meter(on) {
+                        self.ui.message = Some(format!("could not keep that: {e}"));
+                    }
+                }
+            }
             Effect::Back => {
                 if let Some(id) = self.before {
                     self.focus(id);
@@ -643,6 +665,31 @@ mod tests {
             ctl.ui.cursor, 1,
             "the cursor stays in place, now on the next session"
         );
+    }
+
+    #[test]
+    fn the_load_and_busy_words_of_a_scenario_reach_the_board() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        let text =
+            "session build\nbusy 180\n@0 x\nsession docs\n@0 y\nload 5 400\nload 250 410 140\n";
+        Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        ctl.refresh();
+        let meter = ctl.ui.meter.clone().unwrap();
+        assert_eq!(meter.bars, [0.02, 1.0]);
+        assert_eq!(meter.label, "cpu 250% \u{b7} 410M \u{b7} 140ms");
+        assert!(meter.loud);
+        let list = ctl.hub.list();
+        assert_eq!((list[0].busy(), list[1].busy()), (Some(180), None));
+        // A scenario keeps no settings: `m` only hides the chart here.
+        run(&mut ctl, "meter");
+        assert!(!ctl.ui.meter_on && !ctl.keeps_settings);
+        ctl.refresh();
+        assert!(!ctl
+            .hub
+            .meter_shown
+            .load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

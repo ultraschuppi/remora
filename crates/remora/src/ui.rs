@@ -229,9 +229,13 @@ fn label(session: &dyn Tile, state: State) -> String {
         (State::Working, Some(tool)) => format!("working \u{b7} {tool}"),
         _ => word(state).to_string(),
     };
-    match session.cost() {
+    let label = match session.cost() {
         Some(Some(n)) => format!("{label} \u{b7} {}", usd(n)),
         Some(None) => format!("{label} \u{b7} ?"),
+        None => label,
+    };
+    match session.busy() {
+        Some(cpu) => format!("{label} \u{b7} busy cpu {cpu}%"),
         None => label,
     }
 }
@@ -360,6 +364,37 @@ pub fn line_width(lead: &str, hints: &[Hint]) -> usize {
     n
 }
 
+/// The rank of the keys the load chart's bars may take the place of: the ones least
+/// needed, which `?` lists anyway.
+pub const CHART_OUTRANKS: u8 = 4;
+
+/// The keys of the bottom line and what of the load chart fits after them in `room`: its
+/// label and bars, its bars alone, or nothing. The bars take the place of keys of rank
+/// `CHART_OUTRANKS` only; the label never takes a key's place. Three characters apart.
+pub fn line_and_chart(
+    lead: &str,
+    hints: &[Hint],
+    room: usize,
+    label: usize,
+    bars: usize,
+) -> (Vec<Hint>, bool, bool) {
+    let after = |kept: &[Hint]| {
+        let free = room.saturating_sub(line_width(lead, kept) + 3);
+        (free >= bars + 1 + label, free >= bars)
+    };
+    let all = fit_hints(lead, hints, room);
+    if let (label, true) = after(&all) {
+        return (all, label, true);
+    }
+    let fewer = fit_hints(lead, hints, room.saturating_sub(bars + 3));
+    let lost = all.iter().filter(|h| !fewer.contains(h));
+    if lost.clone().all(|h| h.rank >= CHART_OUTRANKS) {
+        let (label, bars) = after(&fewer);
+        return (fewer, label, bars);
+    }
+    (all, false, false)
+}
+
 /// The keys that fit in `room` characters after the lead, in their order: whole keys
 /// give way, highest rank first and the last of equal rank first, never a key cut short.
 pub fn fit_hints(lead: &str, hints: &[Hint], room: usize) -> Vec<Hint> {
@@ -472,6 +507,10 @@ pub struct Ui {
     pub update: Option<String>,
     /// What the team programs say: header lines and words on worktree headings.
     pub team: crate::board::TeamView,
+    /// remora's own load, for the small chart at the end of the bottom line.
+    pub meter: Option<crate::board::Meter>,
+    /// Whether that chart shows (`m`).
+    pub meter_on: bool,
     /// The worktrees of the repository that are not on the board, for find.
     pub others: Vec<Other>,
     /// The user's launchers, for `l`.
@@ -513,6 +552,8 @@ impl Ui {
             confirm_quit: None,
             update: None,
             team: Default::default(),
+            meter: None,
+            meter_on: true,
             others: Vec::new(),
             launchers: Vec::new(),
             message: None,
@@ -1508,7 +1549,44 @@ impl Ui {
         let bottom = self.bottom(list);
         let room = ((w - 2.0 * margin) / m.cw).max(0.0) as usize;
         let lead = clip(&bottom.lead, room);
-        let hints = fit_hints(&lead, &bottom.hints, room);
+        let meter = self.meter.as_ref().filter(|_| self.meter_on);
+        let bar = (4.0 * s).round().max(2.0);
+        let (hints, with_label, with_bars) = match meter {
+            Some(meter) => line_and_chart(
+                &lead,
+                &bottom.hints,
+                room,
+                meter.label.chars().count(),
+                (meter.bars.len() as f32 * bar / m.cw).ceil() as usize,
+            ),
+            None => (fit_hints(&lead, &bottom.hints, room), false, false),
+        };
+        if let Some(meter) = meter {
+            let bars_w = meter.bars.len() as f32 * bar;
+            let label = meter.label.chars().count();
+            let color = if meter.loud { tone(Tone::Wait) } else { DIM };
+            let mut x = w - margin;
+            if with_label {
+                x -= label as f32 * m.cw;
+                r.text(x, y, px, color, &meter.label);
+                x -= m.cw;
+            }
+            if with_bars {
+                x -= bars_w;
+                for (k, b) in meter.bars.iter().enumerate() {
+                    let tall = (b * m.ch).round().max(1.0);
+                    let left = x + k as f32 * bar;
+                    r.rect(
+                        left,
+                        y + m.ch - tall,
+                        bar - (1.0 * s).round().max(1.0),
+                        tall,
+                        color,
+                        1.0,
+                    );
+                }
+            }
+        }
         let mut x = margin;
         if !lead.is_empty() {
             let color = if bottom.loud { TEXT } else { DIM };
@@ -1682,6 +1760,10 @@ impl Ui {
             if self.browser_key || all {
                 keys.push(chord("o", "browser view", 4));
             }
+        }
+        // Only in the list of all keys: the line has no room to spare for it.
+        if all {
+            keys.push(hint("m", "load chart, or none", 4));
         }
         if !all {
             keys.push(hint("?", "all keys", 0));
@@ -2049,6 +2131,10 @@ impl Ui {
             Cmd::Keys => {
                 self.keys = true;
                 return Effect::None;
+            }
+            Cmd::Meter => {
+                self.meter_on = !self.meter_on;
+                return Effect::Meter(self.meter_on);
             }
             Cmd::Sibling(step) if n > 0 => {
                 // Round and round inside the worktree.
@@ -2608,6 +2694,48 @@ mod tests {
     }
 
     #[test]
+    fn the_load_chart_takes_only_the_least_needed_keys_place_and_its_label_none() {
+        let hints = vec![
+            hint("enter", "open", 0),
+            hint("t", "thread", CHART_OUTRANKS),
+            hint("/", "find", 1),
+        ];
+        let all = line_width("", &hints);
+        let (label, bars) = (12, 8);
+        // Room for everything: keys, bars and label.
+        let (kept, l, b) = line_and_chart("", &hints, all + 3 + bars + 1 + label, label, bars);
+        assert_eq!((kept.len(), l, b), (3, true, true));
+        // A little less: the label goes, never a key.
+        let (kept, l, b) = line_and_chart("", &hints, all + 3 + bars, label, bars);
+        assert_eq!((kept.len(), l, b), (3, false, true));
+        // Less: the bars take the place of the least needed key.
+        let (kept, l, b) = line_and_chart("", &hints, all, label, bars);
+        assert_eq!((keys_of(&kept), l, b), (vec!["enter", "/"], false, true));
+        // Never the place of a key that is needed more.
+        let needed = vec![hint("enter", "open", 0), hint("/", "find", 1)];
+        let tight = line_width("", &needed);
+        let (kept, l, b) = line_and_chart("", &needed, tight, label, bars);
+        assert_eq!((kept, l, b), (needed, false, false));
+    }
+
+    #[test]
+    fn m_turns_the_load_chart_off_and_on() {
+        let items = board(&[("shop", 0, 1)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        assert!(ui.meter_on, "on unless the user turned it off");
+        assert_eq!(
+            ui.apply(Cmd::Meter, &items, 1200.0, 800.0, 0),
+            Effect::Meter(false)
+        );
+        assert_eq!(
+            ui.apply(Cmd::Meter, &items, 1200.0, 800.0, 0),
+            Effect::Meter(true)
+        );
+        assert!(keys_of(&ui.board_keys(&items, true)).contains(&"m"));
+        assert!(!keys_of(&ui.board_keys(&items, false)).contains(&"m"));
+    }
+
+    #[test]
     fn chords_name_ctrl_shift_once() {
         let hints = vec![
             hint("shift+pgup", "back", 3),
@@ -2787,7 +2915,10 @@ mod tests {
                         "{k} on the board, so in a terminal"
                     );
                 }
-                None => assert!(["x", "p"].contains(&k.as_str()), "{k} only on the board"),
+                None => assert!(
+                    ["x", "p", "m"].contains(&k.as_str()),
+                    "{k} only on the board"
+                ),
             }
         }
         for k in &in_terminal {

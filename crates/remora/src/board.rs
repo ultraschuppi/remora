@@ -56,6 +56,42 @@ pub struct Group {
     pub depth: u8,
 }
 
+/// remora's own load for the small chart at the end of the bottom line (#87): a bar a
+/// second, each from 0 to 1 of the chart's height, oldest first; a short label; and
+/// whether lag passed the line where it needs saying (`resources::LOUD_PAINT_MS`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meter {
+    pub bars: Vec<f32>,
+    pub label: String,
+    pub loud: bool,
+}
+
+impl Meter {
+    pub fn to_json(&self) -> serde_json::Value {
+        // Two decimals are more than a bar a few pixels high can show.
+        let bars: Vec<f64> = self
+            .bars
+            .iter()
+            .map(|b| (*b as f64 * 100.0).round() / 100.0)
+            .collect();
+        serde_json::json!({ "bars": bars, "label": self.label, "loud": self.loud })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Option<Meter> {
+        let bars = v["bars"].as_array()?;
+        Some(Meter {
+            bars: bars
+                .iter()
+                .filter_map(|b| b.as_f64())
+                .map(|b| (b as f32).clamp(0.0, 1.0))
+                .take(240)
+                .collect(),
+            label: v["label"].as_str().unwrap_or("").chars().take(60).collect(),
+            loud: v["loud"].as_bool().unwrap_or(false),
+        })
+    }
+}
+
 /// What team programs have to say (`docs/team-programs.md`): lines for the header, and
 /// words for a worktree's heading by the worktree's path.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -278,6 +314,11 @@ pub trait Tile {
     /// True when the grid never follows the window (a scripted session).
     fn fixed_size(&self) -> bool;
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen));
+    /// What its processes burn, in percent of one core, once that stayed above one core
+    /// long enough to say (`resources::BUSY_SECS`).
+    fn busy(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Marked text in a terminal: first row and column, last row and column, in reading
@@ -376,6 +417,8 @@ pub enum Cmd {
     Thread,
     /// Show every key there is, on the board and in a terminal, until the next key.
     Keys,
+    /// Show or hide the small chart of remora's own load in the bottom line.
+    Meter,
     /// A character typed into the open line, the last one taken back, the line left.
     Char(char),
     Erase,
@@ -420,6 +463,7 @@ impl Cmd {
             "base" => Cmd::Base,
             "thread" => Cmd::Thread,
             "keys" => Cmd::Keys,
+            "meter" => Cmd::Meter,
             "erase" => Cmd::Erase,
             "cancel" => Cmd::Cancel,
             _ => {
@@ -531,6 +575,8 @@ pub enum Effect {
     /// Open the review thread of the pull request of the tile at this index. Without one, the
     /// user gets `NO_THREAD`.
     Thread(usize),
+    /// The chart of remora's load was turned on (true) or off: keep the choice.
+    Meter(bool),
 }
 
 /// The user's choice of what a worktree stands under.

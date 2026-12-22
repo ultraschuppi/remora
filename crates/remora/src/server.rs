@@ -288,6 +288,7 @@ fn describe(session: &Session) -> Value {
         "note": session.note(),
         // A number, "?" when unknown, missing without an agent.
         "cost": session.cost().map(|c| c.map_or(json!("?"), |n| json!(n))),
+        "busy": session.busy(),
         "place": session.place(),
         "cwd": session.cwd(),
         "fixed": session.fixed_size(),
@@ -343,6 +344,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Hub, viewer: u32) {
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
             "update": hub.restart_note().or(hub.update().note()),
             "team": hub.team_view().to_json(),
+            "meter": hub.meter().map(|m| m.to_json()),
             "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
             "others": crate::control::others(hub)
                 .iter()

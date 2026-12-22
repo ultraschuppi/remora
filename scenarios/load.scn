@@ -1,0 +1,61 @@
+# remora's own load (#87): a small chart at the end of the bottom line, a bar a second
+# for the last half minute, with CPU, memory and how long output waited for a frame. And
+# a tile whose processes burned more than one core for half a minute says `busy cpu`.
+# All names are made up.
+#
+# Image:  remora shot --scenario scenarios/load.scn --at 2000 --out load.png
+# Hidden: remora shot --scenario scenarios/load.scn --at 2000 --do "meter" --out x.png
+
+session build-agent 80x20
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/build"}
+branch feat/build
+busy 180
+@0 \e]0;build: faster bundling\x07
+@0 \e[1m> make the bundle build faster\e[0m\n\nRunning the build three ways at once to compare.\n
+
+session docs-agent 80x20
+^0 {"hook_event_name":"Stop","cwd":"/home/me/src/shop-wt/docs"}
+branch feat/docs
+@0 \e]0;docs: setup guide\x07
+@0 \e[1m> write the setup guide\e[0m\n\nDone: docs/setup.md.\n
+
+load 6 412 8
+load 7 412
+load 8 412
+load 9 412 11
+load 10 412
+load 10 412
+load 10 412 9
+load 9 412
+load 8 412
+load 7 412 12
+load 5 412
+load 4 412
+load 3 412 10
+load 2 412
+load 2 412
+load 2 412 8
+load 3 412
+load 4 412
+load 5 412 11
+load 6 412
+load 7 412
+load 9 412 9
+load 39 412
+load 40 412
+load 40 412 12
+load 40 412
+load 39 412
+load 8 412 10
+load 6 412
+load 5 412
+load 4 412 8
+load 3 412
+load 2 412
+load 2 412 11
+load 2 412
+load 3 412
+load 4 412 9
+load 5 412
+load 6 412
+load 8 412 12
