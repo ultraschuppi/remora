@@ -364,3 +364,15 @@ Calls made by agents while building remora, newest last. One short entry each: w
     to two levels under the top a heading names its direct parent; deeper, the root:
     `alpha › … › delta`, so a tile says whose family it is in. Find and the bar over a
     terminal read the same.
+
+67. **A worktree leaves the board with its last terminal, unless it holds unfinished work**
+    (#74). The owner closed hollow tiles of finished work by hand, eleven in a day. Now
+    the worktree goes when its last terminal leaves the board (`x`), not when the process
+    ends: an ended terminal keeps its last words (decision 42). One git check then, never
+    a poll: `status --porcelain` and commits on no remote; unpushed counts only until the
+    pull request is merged (squash merges), and not at all without a remote. Unfinished
+    work keeps a hollow tile that says what, as one more word after the badge; `x` on it
+    still takes it off. A failed check takes it off: it must not keep a tile for ever.
+    The main worktree and where remora started keep theirs. The parent is dropped (the
+    owner's call), and the reason is not kept across a restart. A terminal the user
+    closed no longer counts as live while its process ends.

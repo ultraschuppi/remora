@@ -1,0 +1,24 @@
+# A worktree leaves the board with its last terminal (#74), unless it holds work that is
+# nowhere else: then its tile stays and says what. Taken-off worktrees count among the
+# other worktrees that find offers. All names are made up.
+#
+# Image:    remora shot --scenario scenarios/leaving.scn --at 2000 --out leaving.png
+
+session shop-shell 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/shop"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/shop\e[0m $ 
+
+session cart-agent 80x20
+branch feat/cart
+@0 \e]0;cart: totals with tax\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/cart"}
+@0 \e[1m> show totals with tax in the cart\e[0m\n\n
+
+worktree search spike/search {"number":19,"state":"merged","checks":"passing"}
+kept search 3 uncommitted
+worktree coupons feat/coupons
+kept coupons 2 unpushed
+other done-a feat/done-a
+other done-b feat/done-b
+other done-c feat/done-c

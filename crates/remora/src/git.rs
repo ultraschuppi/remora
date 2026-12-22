@@ -499,6 +499,45 @@ pub fn add_worktree(
     Err(last.trim_start_matches("fatal: ").to_string())
 }
 
+/// What a worktree holds that is nowhere else, in words for its tile: `3 uncommitted`,
+/// `2 unpushed`, or both. Unpushed commits count only while `merged` is false: a pull
+/// request that was squash-merged leaves its commits on no remote. None when there is
+/// nothing, and when git cannot say (an error, a folder gone): a failed check must not
+/// keep a tile for ever.
+pub fn unfinished(dir: &Path, merged: bool) -> Option<String> {
+    let run = |args: &[&str]| -> Option<String> {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(dir).args(args);
+        git.env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            git.creation_flags(0x0800_0000);
+        }
+        let out = git.output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let changed = run(&["status", "--porcelain"])?.lines().count();
+    // With nowhere to push to, nothing is unpushed.
+    let remotes = run(&["remote"])?;
+    let unpushed = match merged || remotes.trim().is_empty() {
+        true => 0,
+        false => run(&["rev-list", "--count", "HEAD", "--not", "--remotes"])?
+            .trim()
+            .parse::<usize>()
+            .ok()?,
+    };
+    let mut words = Vec::new();
+    if changed > 0 {
+        words.push(format!("{changed} uncommitted"));
+    }
+    if unpushed > 0 {
+        words.push(format!("{unpushed} unpushed"));
+    }
+    (!words.is_empty()).then(|| words.join(" \u{b7} "))
+}
+
 /// Origin's default branch, fetched now: `origin/main`, say. Its name comes from
 /// `origin/HEAD`, else `origin/main` or `origin/master` as they are there. A fetch that
 /// fails is said, never passed over: the user asked for what origin has now.
@@ -835,5 +874,29 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(pr(json!({"isDraft": true})).text, "#12 draft");
+    }
+
+    #[test]
+    fn a_worktree_says_what_it_holds_that_is_nowhere_else() {
+        use crate::update::tests::{commit, repos};
+        let (up, clone) = repos("git-unfinished");
+        assert_eq!(unfinished(&clone, false), None, "as cloned");
+        std::fs::write(clone.join("new.txt"), "x").unwrap();
+        std::fs::write(clone.join("file.txt"), "changed").unwrap();
+        assert_eq!(unfinished(&clone, false).as_deref(), Some("2 uncommitted"));
+        commit(&clone, "local");
+        assert_eq!(
+            unfinished(&clone, false).as_deref(),
+            Some("1 uncommitted \u{b7} 1 unpushed")
+        );
+        // Squash-merged: its commits are on no remote, and that is fine.
+        assert_eq!(unfinished(&clone, true).as_deref(), Some("1 uncommitted"));
+        std::fs::remove_file(clone.join("new.txt")).unwrap();
+        assert_eq!(unfinished(&clone, true), None);
+        // No remote at all: nothing to push to.
+        commit(&up, "second");
+        assert_eq!(unfinished(&up, false), None);
+        // git cannot say: nothing keeps the tile.
+        assert_eq!(unfinished(&up.join("gone"), false), None);
     }
 }

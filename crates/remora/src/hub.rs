@@ -48,6 +48,13 @@ pub struct Hub {
     home: Option<PathBuf>,
     /// Worktrees the user hid for this run.
     hidden: Mutex<Vec<PathBuf>>,
+    /// Worktrees whose last terminal the user closed, waiting for the git check that
+    /// decides whether they leave the board (`settle_leaving`), with whether their pull
+    /// request was merged.
+    leaving: Mutex<Vec<(PathBuf, bool)>>,
+    /// Why a worktree stays on the board without a terminal, by group key, until its
+    /// tile comes: `3 uncommitted`.
+    kept: Mutex<HashMap<String, String>>,
     /// remora's own worktrees, by group key: made here, worked in from here, or brought
     /// in by the user. Only these get a tile (unless `all_worktrees`).
     own: Mutex<Vec<String>>,
@@ -217,6 +224,8 @@ impl Hub {
             logins: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
+            leaving: Mutex::new(Vec::new()),
+            kept: Mutex::new(HashMap::new()),
             own: Mutex::new(Vec::new()),
             own_file: Mutex::new(None),
             choices: Mutex::new(HashMap::new()),
@@ -728,6 +737,7 @@ impl Hub {
     pub fn add_dormant(&self, dir: &Path, shown_branch: Option<&str>) -> Arc<Session> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let s = Session::dormant(id, dir, shown_branch, self.clock.clone());
+        s.set_kept(self.kept.lock().unwrap().remove(&group_key(dir)));
         self.sessions.lock().unwrap().push(s.clone());
         self.regroup();
         s
@@ -770,28 +780,88 @@ impl Hub {
     }
 
     /// Closes a session. A dormant tile leaves the board: for good when it was one of
-    /// remora's own worktrees (find brings it back), else for this run. Its worktree is
-    /// not touched.
+    /// remora's own worktrees (find brings it back), else for this run. So does the
+    /// worktree of the last terminal on the board there, unless it holds work that is
+    /// nowhere else (`settle_leaving`); where remora started and the main worktree stay.
+    /// No worktree is touched.
     pub fn close(&self, session: &Session) {
         if let (true, Some(dir)) = (session.dormant, &session.start_dir) {
-            self.hidden.lock().unwrap().push(dir.clone());
-            let key = group_key(dir);
-            let mut own = self.own.lock().unwrap();
-            if own.contains(&key) {
-                own.retain(|k| *k != key);
-                drop(own);
-                self.save_own();
-            }
-            // A worktree with a parent counts as own again at the next start (load_own).
-            if self.parents.lock().unwrap().remove(&key).is_some() {
-                self.save_parents();
-            }
+            self.take_off(dir);
+        }
+        if !session.dormant {
+            self.last_one_leaves(session);
         }
         // The user closed it: forget it at once, not only after it has been gone a while.
         if let Some(file) = self.save_file.lock().unwrap().as_ref() {
             let _ = std::fs::write(file, self.saved_without(session.id));
         }
         session.kill();
+    }
+
+    /// Takes a worktree off the board: for good when it was one of remora's own (find
+    /// brings it back), else for this run.
+    fn take_off(&self, dir: &Path) {
+        self.hidden.lock().unwrap().push(dir.to_path_buf());
+        let key = group_key(dir);
+        let mut own = self.own.lock().unwrap();
+        if own.contains(&key) {
+            own.retain(|k| *k != key);
+            drop(own);
+            self.save_own();
+        }
+        // A worktree with a parent counts as own again at the next start (load_own).
+        if self.parents.lock().unwrap().remove(&key).is_some() {
+            self.save_parents();
+        }
+    }
+
+    /// When `session` is the last terminal on the board in its worktree, the worktree
+    /// leaves at once and waits for its git check, which may bring it back as a tile
+    /// that says why. Where remora started and the main worktree always keep theirs.
+    fn last_one_leaves(&self, session: &Session) {
+        let Some(dir) = session.worktree() else {
+            return;
+        };
+        let here = |s: &Session| s.worktree().is_some_and(|w| git::same_dir(&w, &dir));
+        let others = self
+            .list()
+            .into_iter()
+            .any(|s| s.id != session.id && !s.dormant && !s.dismissed() && here(&s));
+        let home = self.home.as_deref().and_then(git::worktree_of);
+        let main = git::worktrees(&dir).into_iter().next();
+        let always = home
+            .iter()
+            .chain(main.iter())
+            .any(|d| git::same_dir(d, &dir));
+        if others || always {
+            return;
+        }
+        let merged = session.pr().is_some_and(|p| p.state == "merged");
+        self.hidden.lock().unwrap().push(dir.clone());
+        self.leaving.lock().unwrap().push((dir, merged));
+    }
+
+    /// Runs the git check of each worktree whose last terminal was closed: one that
+    /// holds nothing that is nowhere else leaves the board (find brings it back); one
+    /// that does comes back as a tile that says what (`git::unfinished`). Returns true
+    /// when one came back.
+    pub fn settle_leaving(&self) -> bool {
+        let leaving = std::mem::take(&mut *self.leaving.lock().unwrap());
+        let mut back = false;
+        for (dir, merged) in leaving {
+            match git::unfinished(&dir, merged) {
+                Some(why) => {
+                    self.kept.lock().unwrap().insert(group_key(&dir), why);
+                    self.hidden
+                        .lock()
+                        .unwrap()
+                        .retain(|d| !git::same_dir(d, &dir));
+                    back = true;
+                }
+                None => self.take_off(&dir),
+            }
+        }
+        back
     }
 
     pub fn add_scripted(&self, name: &str, cols: u16, rows: u16) -> Arc<Session> {
@@ -1508,7 +1578,8 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
         let Some(hub) = hub.upgrade() else {
             return;
         };
-        if hub.sync_worktrees_from(home.as_deref()) {
+        let back = hub.settle_leaving();
+        if hub.sync_worktrees_from(home.as_deref()) || back {
             hub.wake();
         }
         drop(hub);
@@ -1621,9 +1692,10 @@ impl Hub {
         for s in &sessions {
             s.refresh();
         }
+        // A terminal the user closed is not live, even while its process ends.
         let live: Vec<PathBuf> = sessions
             .iter()
-            .filter(|s| !s.dormant && !s.exited())
+            .filter(|s| !s.dormant && !s.exited() && !s.dismissed())
             .filter_map(|s| s.worktree())
             .collect();
         // Every repository remora has to do with: where it was started, and where its
@@ -1840,6 +1912,84 @@ mod tests {
         hub.reap();
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(dormant(&hub), ["shop-fix"]);
+    }
+
+    #[test]
+    fn a_worktree_leaves_with_its_last_terminal_unless_it_holds_unfinished_work() {
+        let (_up, main) = crate::update::tests::repos("hub-leaving");
+        let root = main.parent().unwrap().to_path_buf();
+        let add = |name: &str| {
+            let dir = root.join(name);
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(["worktree", "add", "-q", "-b", name])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            dir
+        };
+        let (done, dirty) = (add("done"), add("dirty"));
+        let hub = Hub::new(Clock::real(), || {});
+        let sync = |hub: &Hub| {
+            hub.settle_leaving();
+            hub.sync_worktrees_from(Some(&main));
+        };
+        let names = |hub: &Hub| -> Vec<String> {
+            let mut names: Vec<String> = hub.list().iter().map(|s| s.name.clone()).collect();
+            names.sort();
+            names
+        };
+        let open = |dir: &Path| {
+            let shell = hub.spawn(&[], Some(dir)).unwrap();
+            wait_for("its worktree", || shell.worktree().is_some());
+            shell
+        };
+        let (first, second) = (open(&done), open(&done));
+        let (in_dirty, in_main) = (open(&dirty), open(&main));
+        sync(&hub);
+        std::fs::write(dirty.join("notes.txt"), "half done").unwrap();
+
+        // Not the last terminal there: the worktree stays.
+        hub.close(&first);
+        hub.reap();
+        sync(&hub);
+        assert!(hub.list().iter().any(|s| s.id == second.id));
+        // The last one: its worktree leaves the board, and find offers it.
+        hub.close(&second);
+        hub.reap();
+        sync(&hub);
+        assert!(
+            !names(&hub).contains(&"done".to_string()),
+            "{:?}",
+            names(&hub)
+        );
+        assert!(hub.others().iter().any(|(d, _)| git::same_dir(d, &done)));
+        assert!(done.join(".git").is_file(), "the worktree itself stays");
+
+        // Work that is nowhere else keeps the tile, and the tile says what.
+        hub.close(&in_dirty);
+        hub.reap();
+        sync(&hub);
+        let tile = hub
+            .list()
+            .into_iter()
+            .find(|s| s.dormant && s.name == "dirty")
+            .expect("a tile that says why it stays");
+        assert_eq!(tile.badge().unwrap().text, "1 uncommitted");
+        // `x` on it still takes it off.
+        hub.close(&tile);
+        hub.reap();
+        sync(&hub);
+        assert!(!names(&hub).contains(&"dirty".to_string()));
+
+        // The main worktree, where remora started too, always keeps its tile.
+        hub.close(&in_main);
+        hub.reap();
+        sync(&hub);
+        assert!(hub.list().iter().any(|s| s.dormant && s.name == "clone"));
+        hub.cleanup();
     }
 
     #[test]
