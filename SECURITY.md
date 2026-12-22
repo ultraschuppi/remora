@@ -1,0 +1,32 @@
+# Security
+
+remora runs your terminals, and its local listener (the browser view and `remora ctl`)
+can type into them. A hole there can mean someone else's keys in your shell, so please
+report it privately.
+
+## Reporting
+
+Use **Report a vulnerability** on the repository's Security tab (GitHub's private
+vulnerability reporting). Please do not open a public issue or pull request for it.
+
+Say what an attacker needs (a page open in your browser, another user on the machine,
+a crafted file or terminal output), what they get, and the steps or a scenario that
+shows it. remora has one maintainer, so an answer may take some days. A fix lands on
+`main` with credit unless you would rather not be named.
+
+## What counts
+
+remora is built to keep the rules below. A way to break one of them counts:
+
+- The listener binds 127.0.0.1 only and refuses any request without the key, or whose
+  Host (and, for the browser, Origin) header does not name it.
+- remora never sends keys to a terminal on its own; input comes from the user's keys.
+- Output from a program, a hook or a team program must not make remora run a command,
+  write a file outside its data folder, or show a secret it was handed.
+- `remora update` only fetches and builds the checkout it came from, and never waits
+  for a password.
+
+## Versions
+
+remora is built from source and has no releases. Fixes go to `main`; update with
+`remora update` or `git pull` and a rebuild.

@@ -1,5 +1,9 @@
 # Remora: behavior
 
+> **History, not a to-do list.** This file describes an earlier app that remora was rebuilt from.
+> remora is now cross-platform, owns its terminals (no tmux) and has grown its own way.
+> What it does today is in the README and `docs/decisions.md`; see CLAUDE.md for how these files are used.
+
 The companion of `2026-12-18-remora-open-source-design.md`. It says what the app does, not how.
 It holds no code and no company names. Names of skills, labels, channels, stages and tools here
 are examples or setup-file values, never core constants.

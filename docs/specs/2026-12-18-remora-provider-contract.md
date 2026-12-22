@@ -1,5 +1,9 @@
 # Remora: provider contract
 
+> **History, not a to-do list.** This file describes an earlier app that remora was rebuilt from.
+> remora is now cross-platform, owns its terminals (no tmux) and has grown its own way.
+> What it does today is in the README and `docs/decisions.md`; see CLAUDE.md for how these files are used.
+
 The third companion of `2026-12-18-remora-open-source-design.md`. It fixes the wire format between
 the core and a provider. It replaces "the exact wire format is the builder's call" in the design
 file. A team's provider is built against this file by other people at the same time as the core,

@@ -1,5 +1,9 @@
 # Remora, open source: design
 
+> **History, not a to-do list.** This file describes an earlier app that remora was rebuilt from.
+> remora is now cross-platform, owns its terminals (no tmux) and has grown its own way.
+> What it does today is in the README and `docs/decisions.md`; see CLAUDE.md for how these files are used.
+
 Status: approved approach (option 1, core first, then parity). Date: 2026-12-18.
 Working name: Remora. The name is not checked for conflicts yet.
 Companions: `2026-12-18-remora-behavior.md` (what the app does, rule by rule),

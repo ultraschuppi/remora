@@ -1,5 +1,9 @@
 # Remora: interfaces that outside tools use
 
+> **History, not a to-do list.** This file describes an earlier app that remora was rebuilt from.
+> remora is now cross-platform, owns its terminals (no tmux) and has grown its own way.
+> What it does today is in the README and `docs/decisions.md`; see CLAUDE.md for how these files are used.
+
 The fourth companion of `2026-12-18-remora-open-source-design.md`. A team's skills, scripts and
 provider already talk to Remora through the strings and files below. The new app keeps them, so
 those tools keep working. If a name must change, keep the old one working for one release or
