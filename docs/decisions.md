@@ -526,3 +526,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     tag cannot change what runs. Crates get Dependabot security updates only, no routine
     ones. Secret scanning with push protection refuses a push that holds a token, so
     real terminal output pasted into a scenario or fixture fails loudly.
+81. **A heading names its direct parent at any depth, not the family's root** (#113,
+    replaces 66). On a full board nearly every deep heading began with the same
+    `alpha › … ›`, which said nothing, and hid the worktree this one came from: the one
+    the user looks for. The faint band already says which family a worktree is in. One
+    rule now: `gamma › delta`, in headings, find and the bar over a terminal. No `… ›`
+    hint for more above, as level 2 has none either.

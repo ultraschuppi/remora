@@ -124,9 +124,8 @@ struct Plan {
 }
 
 /// The name of the worktree each tile's worktree stands under; None at the top. From
-/// the board order, in which a worktree follows the one it stands under. Two levels under
-/// the top and deeper, the family's root stands in: `alpha › …`, so a long chain of
-/// worktrees made off each other still says whose family a tile is in (decision 66).
+/// the board order, in which a worktree follows the one it stands under. At any depth the
+/// direct parent (decision 81, in place of 66).
 pub fn parent_names(items: &[Item]) -> Vec<Option<String>> {
     let mut stack: Vec<(u8, String)> = Vec::new();
     let mut out = Vec::with_capacity(items.len());
@@ -137,13 +136,12 @@ pub fn parent_names(items: &[Item]) -> Vec<Option<String>> {
             while stack.last().is_some_and(|(depth, _)| *depth >= group.depth) {
                 stack.pop();
             }
+            // The direct parent at any depth (decision 81, in place of 66): the family's
+            // root was the same on nearly every deep heading, and the band already says
+            // which family a worktree is in.
             parent = match group.depth {
                 0 => None,
-                1 | 2 => stack.last().map(|(_, name)| name.clone()),
-                _ => match stack.first() {
-                    Some((0, root)) => Some(format!("{root} \u{203a} \u{2026}")),
-                    _ => stack.last().map(|(_, name)| name.clone()),
-                },
+                _ => stack.last().map(|(_, name)| name.clone()),
             };
             stack.push((group.depth, group.name.clone()));
             key = Some(group.key.as_str());
@@ -2759,12 +2757,12 @@ mod tests {
             Some("beta"),
             "depth 2 names its parent"
         );
-        // Three levels down and deeper: the family's root, not a long chain.
-        assert_eq!(of("delta").as_deref(), Some("alpha \u{203a} \u{2026}"));
-        assert_eq!(of("epsilon").as_deref(), Some("alpha \u{203a} \u{2026}"));
+        // Three levels down and deeper too: the direct parent, never the root.
+        assert_eq!(of("delta").as_deref(), Some("gamma"));
+        assert_eq!(of("epsilon").as_deref(), Some("delta"));
         assert_eq!(
             full_name("epsilon", of("epsilon").as_deref()),
-            "alpha \u{203a} \u{2026} \u{203a} epsilon"
+            "delta \u{203a} epsilon"
         );
         assert_eq!(of("docs"), None);
         assert_eq!(full_name("gamma", Some("beta")), "beta \u{203a} gamma");
