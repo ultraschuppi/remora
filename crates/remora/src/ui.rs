@@ -212,6 +212,54 @@ fn mark(state: State) -> &'static str {
     }
 }
 
+/// Behind the worktree in focus among the lights: a step up from the strip.
+const HERE_BAND: [u8; 3] = [0x34, 0x34, 0x40];
+
+/// The lights at the right end of a strip in focus: every terminal, standing together by
+/// worktree. Hue says only the state, so "here" is said the way the board says it, in
+/// bright neutral: a band behind this worktree, a line under this terminal (decision 74).
+struct Lights {
+    /// Text and colour, in order.
+    pieces: Vec<(&'static str, [u8; 3])>,
+    /// The pieces the band spans: from the first to before the second.
+    band: (usize, usize),
+    /// The piece that is this terminal's light.
+    here: usize,
+}
+
+impl Lights {
+    fn new(items: &[Item], index: usize) -> Lights {
+        let mut pieces = Vec::new();
+        let (mut band, mut here) = ((0, 0), 0);
+        let key = &items[index].group.key;
+        for (i, item) in items.iter().enumerate() {
+            let ours = item.group.key == *key;
+            let first = i == 0 || items[i - 1].group.key != item.group.key;
+            let last = items
+                .get(i + 1)
+                .is_none_or(|next| next.group.key != item.group.key);
+            if first && ours {
+                band.0 = pieces.len();
+                pieces.push((" ", DIM));
+            }
+            if i == index {
+                here = pieces.len();
+            }
+            pieces.push((mark(item.state), light(item.state)));
+            match (last, ours) {
+                (false, _) => pieces.push((" ", DIM)),
+                (true, true) => {
+                    pieces.push((" ", DIM));
+                    band.1 = pieces.len();
+                    pieces.push(("  ", DIM));
+                }
+                (true, false) => pieces.push(("   ", DIM)),
+            }
+        }
+        Lights { pieces, band, here }
+    }
+}
+
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
         Tone::Good => [0x8f, 0xc0, 0x6f],
@@ -1250,29 +1298,8 @@ impl Ui {
             1 => "1 needs you   ".to_string(),
             n => format!("{n} need you   "),
         };
-        // Every terminal as a light, standing together by worktree; this one's in brackets.
-        let mut dots: Vec<(&str, [u8; 3])> = Vec::new();
-        let here = &others[index].group.key;
-        for (i, other) in others.iter().enumerate() {
-            let first = i == 0 || others[i - 1].group.key != other.group.key;
-            let last = others
-                .get(i + 1)
-                .is_none_or(|next| next.group.key != other.group.key);
-            if first && other.group.key == *here {
-                dots.push(("[", DIM));
-            }
-            let dot = if i == index {
-                "\u{25c9}"
-            } else {
-                mark(other.state)
-            };
-            dots.push((dot, light(other.state)));
-            match (last, other.group.key == *here) {
-                (false, _) => dots.push((" ", DIM)),
-                (true, true) => dots.push(("]  ", DIM)),
-                (true, false) => dots.push(("   ", DIM)),
-            }
-        }
+        let row = Lights::new(others, index);
+        let dots = &row.pieces;
         let dots_len: usize = dots.iter().map(|(text, _)| text.chars().count()).sum();
         let focus_chars = scrolled.chars().count() + notice.chars().count() + dots_len;
         // In focus the right end says what goes on elsewhere; in a column beside others
@@ -1332,7 +1359,26 @@ impl Ui {
         if wide {
             rx += r.text(rx, ty, px, TEXT, &scrolled);
             rx += r.text(rx, ty, px, NEED, &notice);
-            for (text, color) in &dots {
+            // Where each piece starts, so the band and the line can go under the text.
+            let mut at = Vec::with_capacity(dots.len() + 1);
+            let mut px_x = rx;
+            for (text, _) in dots {
+                at.push(px_x);
+                px_x += r.text_width(px, text.chars().count());
+            }
+            at.push(px_x);
+            // This worktree: a raised band, as a tab stands out of a tab bar.
+            let (a, b) = row.band;
+            r.rect(at[a], rect.y, at[b] - at[a], strip_h, HERE_BAND, 1.0);
+            // This terminal: the line that marks the one that takes the keys elsewhere,
+            // bright when this card takes them, dim in a column beside it.
+            let line = (2.0 * s).round();
+            let color = if selected { SELECTED } else { DIM };
+            // A third of a cell past the light on each side, into the space around it.
+            let reach = (m.cw / 3.0).round();
+            let (dx, dw) = (at[row.here] - reach, m.cw + 2.0 * reach);
+            r.rect(dx, rect.y + strip_h - line, dw, line, color, 1.0);
+            for (text, color) in dots {
                 rx += r.text(rx, ty, px, *color, text);
             }
         } else if room > 0 || !notice.is_empty() {
@@ -2453,6 +2499,31 @@ mod tests {
         ("notes", 0, 0),
         ("release", 0, 0),
     ];
+
+    #[test]
+    fn the_lights_mark_this_terminal_and_its_worktree_without_hue() {
+        // shop: 1, api: 1, web: 2 (the second in focus), docs: 1.
+        let mut items = board(&[("shop", 0, 1), ("api", 1, 1), ("web", 1, 2), ("docs", 0, 1)]);
+        items[3].state = State::NeedsYou;
+        let row = Lights::new(&items, 3);
+        let text = |range: std::ops::Range<usize>| -> String {
+            row.pieces[range].iter().map(|(t, _)| *t).collect()
+        };
+        // Every terminal keeps the light of its state, the one in focus too: "here" is
+        // not said in the colour or the shape that says the state.
+        let lights: Vec<_> = row
+            .pieces
+            .iter()
+            .filter(|(t, _)| !t.trim().is_empty())
+            .collect();
+        assert_eq!(lights.len(), 5);
+        assert_eq!(row.pieces[row.here], (mark(State::NeedsYou), NEED));
+        // The band spans web's two lights with a space each side, and nothing else.
+        assert_eq!(text(row.band.0..row.band.1), " \u{25cf} \u{25cf} ");
+        assert!(row.band.0 < row.here && row.here < row.band.1);
+        // The same width as before the band, so the strip lays out as it did.
+        assert_eq!(text(0..row.pieces.len()).chars().count(), 19);
+    }
 
     #[test]
     fn a_heading_names_the_worktree_it_stands_under() {

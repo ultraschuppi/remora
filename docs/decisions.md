@@ -429,3 +429,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     part that exists (`real`), cached since the board asks every frame, never a root
     alone (a made-up scenario folder stays as written), without Windows' `\\?\`. Keys
     saved before are put through it when loaded.
+
+74. **Hue says the state; bright neutral says where you are.** The light row in focus
+    marked the terminal in focus with `◉` in its state colour and its worktree with dim
+    brackets: at 12 px that read as one more dot. Every other "here" on screen is
+    neutral brightness (the white border of the selected tile, the white line under the
+    column that takes the keys), so the row now says it the same way: a raised band
+    behind this worktree (`HERE_BAND`) and a line under this terminal's light, white
+    when its card takes the keys, dim in a column beside it. The light itself keeps the
+    plain mark of its state. Don't mark a position with a state hue or a glyph alone.
