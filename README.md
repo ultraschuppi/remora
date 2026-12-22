@@ -406,6 +406,7 @@ The web view needs one more build step:
 
     remora ctl list                    # number, state, title, folder
     remora ctl new --agent             # Claude Code in the folder you are in
+    remora ctl new --resume ID         # Claude Code picking up conversation ID
     remora ctl new --cwd ../other -- npm test
     remora ctl worktree feat/search --prompt "add a search box"
                                        # a new worktree off the one you are in, with its agent

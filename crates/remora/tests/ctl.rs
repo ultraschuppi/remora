@@ -121,6 +121,37 @@ fn new_starts_a_program_in_the_given_folder() {
 }
 
 #[test]
+fn new_resumes_a_conversation_by_its_id() {
+    // A stand-in for Claude Code that only shows how it was called.
+    let hub = Hub::with_hooks(Clock::real(), || {});
+    let shell = remora_ui::session::default_command();
+    hub.set_agent_program(Some(vec![shell[0].clone()]));
+    let web = server::start(hub.clone(), 0).unwrap();
+    let dir = std::env::temp_dir();
+    let id = "0b9c-41aa_e7";
+    let answer = ask(
+        &web,
+        json!({"cmd": "new", "agent": true, "cwd": dir, "resume": id, "model": "opus"}),
+    )
+    .unwrap();
+    let session = hub.get(answer["id"].as_u64().unwrap() as u32).unwrap();
+    let command = session.command.join(" ");
+    assert!(
+        command.ends_with("--model opus --resume 0b9c-41aa_e7"),
+        "{command}"
+    );
+    session.kill();
+    // Never an option or a path in its place, and only for Claude Code.
+    for bad in ["--dangerously-skip-permissions", "../x", "a b", ""] {
+        let body = json!({"cmd": "new", "agent": true, "cwd": dir, "resume": bad});
+        assert!(ask(&web, body).is_err(), "{bad}");
+    }
+    let shell_with_id = json!({"cmd": "new", "cwd": dir, "resume": id});
+    assert!(ask(&web, shell_with_id).is_err());
+    hub.cleanup();
+}
+
+#[test]
 fn outsiders_are_refused() {
     let (_hub, web) = board();
     let ok = "HTTP/1.1 200 OK";

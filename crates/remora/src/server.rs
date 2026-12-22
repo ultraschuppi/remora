@@ -23,6 +23,16 @@ use serde_json::{json, Value};
 use crate::hub::{Hub, Request as Ask};
 use crate::session::{Msg, Session};
 
+/// A conversation id that `claude --resume` may get: never an option of its own, never
+/// a path.
+fn session_id_ok(id: &str) -> bool {
+    (1..=100).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Where `cargo xtask web` puts the browser build.
 fn dist() -> PathBuf {
     if let Some(dir) = std::env::var_os("REMORA_WEB_DIR") {
@@ -580,11 +590,17 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             let text = |key: &str| body.get(key).and_then(Value::as_str);
             let prompt = text("prompt").filter(|p| !p.trim().is_empty());
             let model = text("model").filter(|m| !m.is_empty());
-            if !agent && (prompt.is_some() || model.is_some()) {
-                return Err("--prompt and --model are for --agent".into());
+            let resume = text("resume");
+            if !agent && (prompt.is_some() || model.is_some() || resume.is_some()) {
+                return Err("--prompt, --model and --resume are for --agent".into());
+            }
+            if let Some(id) = resume.filter(|id| !session_id_ok(id)) {
+                return Err(format!(
+                    "{id:?} is not a session id: letters, digits, - and _"
+                ));
             }
             let session = match (agent, command.is_empty()) {
-                (true, true) => hub.spawn_agent_with(cwd.as_deref(), None, prompt, model)?,
+                (true, true) => hub.spawn_agent_with(cwd.as_deref(), resume, prompt, model)?,
                 (true, false) => return Err("give --agent or a command, not both".into()),
                 (false, _) => hub.spawn(&command, cwd.as_deref())?,
             };
