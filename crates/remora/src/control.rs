@@ -971,9 +971,8 @@ mod tests {
         let (mut ctl, _) = five();
         run(&mut ctl, "right open");
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 1));
-        run(&mut ctl, "left right close");
+        run(&mut ctl, "left right");
         assert_eq!(ctl.ui.cursor, 1, "in focus the keys belong to the terminal");
-        assert!(!ctl.ui.confirm_close);
         run(&mut ctl, "toggle");
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Overview, 1));
         run(&mut ctl, "jump:1");

@@ -656,7 +656,7 @@ impl ApplicationHandler<()> for App {
                     self.apply(cmd);
                     return;
                 }
-                if self.ui.mode == Mode::Overview {
+                if self.ui.mode == Mode::Overview || self.ui.asking() {
                     self.apply(keys::overview_cmd(&event.logical_key));
                     return;
                 }

@@ -29,7 +29,7 @@ remora [--port N | --no-web] [--fresh] [--all-worktrees] [--scenario FILE] [-- C
     h board <-> terminal   j next waiting   f find   b back   s side by side
     a agent   n shell   w new worktree   l agent from a link   t review thread
     r pull request         d split the window   g other view   z one view
-    1-9 worktree           on the board: arrows move, x close, p parent, m load chart
+    1-9 worktree           x close   on the board: arrows move, p parent, m load chart
     Ctrl+Shift+C / V  copy the marked text (drag to mark) / paste (macOS: Cmd+C / V)
     Shift+PageUp/Down scroll the terminal back and forth
     Ctrl + - 0        text size

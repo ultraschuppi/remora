@@ -1,6 +1,8 @@
 # One terminal per state, to see every light side by side. All names are made up.
 #
 # Image:    remora shot --scenario scenarios/states.scn --at 8000 --out states.png
+# Close:    remora shot --scenario scenarios/states.scn --at 8000 --view focus --select 6 --out close.png
+#           (the ended script: x close in its bottom line; --select 5 --do close asks)
 
 session asks 60x12
 @0 \e]0;agent: asks a question\x07

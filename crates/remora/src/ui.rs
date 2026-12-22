@@ -704,6 +704,12 @@ impl Ui {
         }
     }
 
+    /// A question that takes the next key: in a terminal too, that key answers it and
+    /// never reaches the program.
+    pub fn asking(&self) -> bool {
+        self.confirm_close || self.confirm_quit.is_some()
+    }
+
     pub fn animating(&self, now: u64) -> bool {
         self.anim
             .is_some_and(|(_, start)| (now.saturating_sub(start) as f32) < ZOOM_MS)
@@ -1941,6 +1947,9 @@ impl Ui {
             keys.push(chord("up/down", "worktree", 2));
             keys.push(chord("1-9", "worktree", 3));
         }
+        // An ended terminal has nothing left to do here: closing it comes first.
+        let ended = items.get(c).is_some_and(|i| i.state == State::Ended);
+        keys.push(chord("x", "close", if ended { 0 } else { 4 }));
         keys.push(chord("f", "find", 1));
         keys.push(chord("b", "back", 2));
         keys.push(chord("l", "link", 2));
@@ -2182,6 +2191,15 @@ impl Ui {
         // From anywhere: the commands that go somewhere.
         let same = |a: usize, b: usize| items[a].group.key == items[b].group.key;
         match cmd {
+            // Nothing runs in an ended session any more, so there is nothing to ask. A
+            // live one asks, on the board and in the terminal alike.
+            Cmd::Close if n > 0 => {
+                if matches!(states[self.cursor], State::Ended | State::Dormant) {
+                    return Effect::Close(self.cursor);
+                }
+                self.confirm_close = true;
+                return Effect::None;
+            }
             Cmd::Next => {
                 if !self.next_waiting(&states, now) && self.mode == Mode::Overview {
                     self.message = Some("nothing is waiting for you".into());
@@ -2400,11 +2418,6 @@ impl Ui {
             // shell there.
             Cmd::Open if bare => return Effect::StartAt(cursor, false),
             Cmd::Open => self.go(Mode::Focus, n, now),
-            // Nothing runs in an ended session any more, so there is nothing to ask.
-            Cmd::Close if matches!(states[cursor], State::Ended | State::Dormant) => {
-                return Effect::Close(cursor)
-            }
-            Cmd::Close => self.confirm_close = true,
             Cmd::Click(x, y) => {
                 if let Some(i) = rects.iter().position(|t| t.contains(x, y)) {
                     self.cursor = i;
@@ -3174,10 +3187,7 @@ mod tests {
                         "{k} on the board, so in a terminal"
                     );
                 }
-                None => assert!(
-                    ["x", "p", "m"].contains(&k.as_str()),
-                    "{k} only on the board"
-                ),
+                None => assert!(["p", "m"].contains(&k.as_str()), "{k} only on the board"),
             }
         }
         for k in &in_terminal {
@@ -3250,5 +3260,44 @@ mod tests {
             ui.apply(Cmd::Yes, &items, 1200.0, 800.0, 0),
             Effect::Close(0)
         );
+    }
+
+    #[test]
+    fn x_in_a_terminal_closes_it_an_ended_one_at_once() {
+        let mut items = board(&[("shop", 0, 2)]);
+        items[1].state = State::Ended;
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        // A live terminal asks, and the question takes the next key away from it.
+        ui.cursor = 0;
+        assert_eq!(
+            ui.bottom(&items)
+                .hints
+                .iter()
+                .find(|h| h.key == "x")
+                .map(|h| h.rank),
+            Some(4)
+        );
+        assert_eq!(ui.apply(Cmd::Close, &items, 1200.0, 800.0, 0), Effect::None);
+        assert!(ui.confirm_close && ui.asking());
+        assert_eq!(
+            ui.apply(Cmd::Yes, &items, 1200.0, 800.0, 0),
+            Effect::Close(0)
+        );
+        assert!(!ui.asking());
+        // An ended one has nothing left to lose, and says so first in the bottom line.
+        ui.cursor = 1;
+        let rank = |ui: &Ui| {
+            ui.bottom(&items)
+                .hints
+                .iter()
+                .find(|h| h.key == "x")
+                .map(|h| h.rank)
+        };
+        assert_eq!(rank(&ui), Some(0), "the last thing left to do");
+        assert_eq!(
+            ui.apply(Cmd::Close, &items, 1200.0, 800.0, 0),
+            Effect::Close(1)
+        );
+        assert!(!ui.confirm_close);
     }
 }

@@ -163,6 +163,7 @@ pub fn letter_cmd(letter: &str) -> Option<Cmd> {
         "w" => Cmd::NewWork,
         "t" => Cmd::Thread,
         "r" => Cmd::Pr,
+        "x" => Cmd::Close,
         "d" => Cmd::Split,
         "g" => Cmd::Across,
         "z" => Cmd::Alone,
@@ -182,7 +183,6 @@ pub fn overview_cmd(key: &Key) -> Cmd {
         Key::Character(s) => letter_cmd(s).unwrap_or(match s.to_lowercase().as_str() {
             // Only on the board: they act on the selected tile, or answer a question.
             "/" => Cmd::Find,
-            "x" => Cmd::Close,
             "y" => Cmd::Yes,
             "p" => Cmd::Parent,
             "m" => Cmd::Meter,
