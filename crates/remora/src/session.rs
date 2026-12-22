@@ -131,6 +131,8 @@ impl vt100::Callbacks for Titles {
 }
 
 struct Shared {
+    /// When output came that no frame has drawn yet: the first such chunk (#87).
+    unpainted: Option<std::time::Instant>,
     /// Why a tile without a terminal stays on the board: what its worktree holds that is
     /// nowhere else (`git::unfinished`).
     kept: Option<String>,
@@ -234,6 +236,7 @@ pub fn default_command() -> Vec<String> {
 
 fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
     Arc::new(Mutex::new(Shared {
+        unpainted: None,
         kept: None,
         parser: vt100::Parser::new_with_callbacks(
             nz(rows),
@@ -269,6 +272,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
 fn feed(shared: &Mutex<Shared>, now: u64, bytes: &[u8]) -> Vec<u8> {
     let mut s = shared.lock().unwrap();
     s.parser.process(bytes);
+    s.unpainted.get_or_insert_with(std::time::Instant::now);
     s.subs
         .retain(|tx| tx.send(Msg::Output(bytes.to_vec())).is_ok());
     if s.last_output
@@ -467,6 +471,11 @@ impl Session {
     }
 
     /// True when the session has ended and nothing is left to show.
+    /// When output came that no frame has drawn yet, and from now on none: a frame has.
+    pub fn take_unpainted(&self) -> Option<std::time::Instant> {
+        self.shared.lock().unwrap().unpainted.take()
+    }
+
     /// The user closed it; its process may still be on its way out.
     pub fn dismissed(&self) -> bool {
         self.shared.lock().unwrap().dismissed

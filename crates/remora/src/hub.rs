@@ -52,6 +52,8 @@ pub struct Hub {
     /// decides whether they leave the board (`settle_leaving`), with whether their pull
     /// request was merged.
     leaving: Mutex<Vec<(PathBuf, bool)>>,
+    /// How long frames and output waiting for them took since the last log line.
+    lag: Mutex<crate::resources::Lag>,
     /// Why a worktree stays on the board without a terminal, by group key, until its
     /// tile comes: `3 uncommitted`.
     kept: Mutex<HashMap<String, String>>,
@@ -208,15 +210,30 @@ impl Hub {
                     .iter()
                     .filter(|s| !s.dormant && !s.exited())
                     .count();
-                drop(hub);
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                if let Some(sample) = meter.sample(terminals) {
+                let (frame, paint) = hub.lag.lock().unwrap().take_p95();
+                drop(hub);
+                if let Some(mut sample) = meter.sample(terminals) {
+                    sample.frame_p95_ms = frame;
+                    sample.paint_p95_ms = paint;
                     let _ = log.append(&crate::resources::line(now, &sample));
                 }
             }
         });
+    }
+
+    /// A frame was drawn, taking `ms`: output that waited for it counts as painted.
+    pub fn frame_drawn(&self, ms: f32) {
+        let now = std::time::Instant::now();
+        let mut lag = self.lag.lock().unwrap();
+        lag.frame(ms);
+        for s in self.list() {
+            if let Some(since) = s.take_unpainted() {
+                lag.paint(now.duration_since(since).as_secs_f32() * 1000.0);
+            }
+        }
     }
 
     /// True when no terminal is left: only tiles that offer to start one, or nothing.
@@ -256,6 +273,7 @@ impl Hub {
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
             leaving: Mutex::new(Vec::new()),
+            lag: Mutex::new(crate::resources::Lag::default()),
             kept: Mutex::new(HashMap::new()),
             own: Mutex::new(Vec::new()),
             own_file: Mutex::new(None),
@@ -1943,6 +1961,27 @@ mod tests {
         hub.reap();
         hub.sync_worktrees_from(Some(&main));
         assert_eq!(dormant(&hub), ["shop-fix"]);
+    }
+
+    #[test]
+    fn output_waits_for_the_next_frame_and_that_wait_is_counted_once() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        let a = hub.add_scripted("a", 40, 5);
+        let b = hub.add_scripted("b", 40, 5);
+        a.feed(b"first ");
+        std::thread::sleep(Duration::from_millis(30));
+        a.feed(b"second");
+        hub.frame_drawn(4.0);
+        let (frame, paint) = hub.lag.lock().unwrap().take_p95();
+        assert_eq!(frame, Some(4.0));
+        // From the first chunk no frame had drawn, not the last; b had nothing.
+        assert!(paint.is_some_and(|ms| ms >= 30.0), "{paint:?}");
+        // Drawn now: the next frame finds nothing waiting.
+        hub.frame_drawn(3.0);
+        assert_eq!(hub.lag.lock().unwrap().take_p95(), (Some(3.0), None));
+        b.feed(b"x");
+        hub.frame_drawn(2.0);
+        assert!(hub.lag.lock().unwrap().take_p95().1.is_some());
     }
 
     #[test]

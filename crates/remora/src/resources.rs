@@ -23,6 +23,11 @@ pub struct Sample {
     pub children: usize,
     /// Threads of remora's own process, where the system says (Linux).
     pub threads: Option<usize>,
+    /// 95th percentile since the last line of drawing a frame, and of output waiting
+    /// for the next frame, in milliseconds. None when no frame was drawn (`serve`, or
+    /// an idle window).
+    pub frame_p95_ms: Option<f32>,
+    pub paint_p95_ms: Option<f32>,
 }
 
 /// `2026-12-22T08:00:00Z rss_mb=545 cpu_pct=77 terminals=12 children=31 threads=40`.
@@ -37,6 +42,12 @@ pub fn line(at_secs: u64, s: &Sample) -> String {
     );
     if let Some(threads) = s.threads {
         line.push_str(&format!(" threads={threads}"));
+    }
+    if let Some(ms) = s.frame_p95_ms {
+        line.push_str(&format!(" frame_p95_ms={ms:.1}"));
+    }
+    if let Some(ms) = s.paint_p95_ms {
+        line.push_str(&format!(" paint_p95_ms={ms:.1}"));
     }
     line
 }
@@ -60,6 +71,51 @@ pub fn utc(secs: u64) -> String {
         rest / 60 % 60,
         rest % 60
     )
+}
+
+/// How long things took since the last log line, in milliseconds (#87): drawing a frame,
+/// and output waiting for the next frame. Events, not samples: each frame adds one.
+#[derive(Debug, Default)]
+pub struct Lag {
+    frame_ms: Vec<f32>,
+    paint_ms: Vec<f32>,
+}
+
+/// The most kept per kind between two log lines; past it, new ones are dropped. A
+/// minute at a frame every few milliseconds stays well below.
+const LAG_CAP: usize = 100_000;
+
+impl Lag {
+    pub fn frame(&mut self, ms: f32) {
+        if self.frame_ms.len() < LAG_CAP {
+            self.frame_ms.push(ms);
+        }
+    }
+
+    pub fn paint(&mut self, ms: f32) {
+        if self.paint_ms.len() < LAG_CAP {
+            self.paint_ms.push(ms);
+        }
+    }
+
+    /// The 95th percentile of each since the last call, and empties both. None where
+    /// nothing happened: an idle board draws no frames, and says so rather than 0.
+    pub fn take_p95(&mut self) -> (Option<f32>, Option<f32>) {
+        (
+            p95(&mut std::mem::take(&mut self.frame_ms)),
+            p95(&mut std::mem::take(&mut self.paint_ms)),
+        )
+    }
+}
+
+/// The value 95 in a hundred are at or below (nearest rank).
+pub fn p95(values: &mut [f32]) -> Option<f32> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f32::total_cmp);
+    let rank = (values.len() * 95).div_ceil(100).max(1);
+    Some(values[rank - 1])
 }
 
 /// `remora.log`, kept to its newest `keep` lines.
@@ -140,6 +196,8 @@ impl Meter {
             terminals,
             children,
             threads: me.tasks().map(|t| t.len()),
+            frame_p95_ms: None,
+            paint_p95_ms: None,
         })
     }
 }
@@ -182,13 +240,44 @@ mod tests {
             terminals: 12,
             children: 31,
             threads: Some(40),
+            frame_p95_ms: None,
+            paint_p95_ms: None,
         };
         assert_eq!(
             line(1_797_926_400, &s),
             "2026-12-22T08:00:00Z rss_mb=545 cpu_pct=77 terminals=12 children=31 threads=40"
         );
-        let unknown = Sample { threads: None, ..s };
+        let unknown = Sample {
+            threads: None,
+            ..s.clone()
+        };
         assert!(!line(0, &unknown).contains("threads"));
+        let drawn = Sample {
+            frame_p95_ms: Some(8.0),
+            paint_p95_ms: Some(12.5),
+            ..s
+        };
+        assert!(
+            line(0, &drawn).ends_with(" threads=40 frame_p95_ms=8.0 paint_p95_ms=12.5"),
+            "{}",
+            line(0, &drawn)
+        );
+    }
+
+    #[test]
+    fn lag_is_the_95th_percentile_since_the_last_line() {
+        assert_eq!(p95(&mut []), None);
+        assert_eq!(p95(&mut [7.0]), Some(7.0));
+        let mut hundred: Vec<f32> = (1..=100).rev().map(|v| v as f32).collect();
+        assert_eq!(p95(&mut hundred), Some(95.0));
+        let mut lag = Lag::default();
+        for ms in [2.0, 3.0, 40.0] {
+            lag.frame(ms);
+        }
+        lag.paint(5.0);
+        assert_eq!(lag.take_p95(), (Some(40.0), Some(5.0)));
+        // Emptied: an idle minute says nothing, not 0.
+        assert_eq!(lag.take_p95(), (None, None));
     }
 
     #[test]
