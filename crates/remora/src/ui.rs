@@ -1830,8 +1830,11 @@ impl Ui {
         let mut keys = vec![hint("shift+pgup", "scroll back", 3)];
         keys.push(chord("h", "board", 0));
         keys.push(chord("j", next_waiting(items, c), 0));
-        if all || terminals_beside(items, c) > 1 {
+        // The arrows walk every light; side by side needs another terminal in the worktree.
+        if all || items.iter().filter(|i| i.state != State::Dormant).count() > 1 {
             keys.push(chord("left/right", "terminal", 1));
+        }
+        if all || terminals_beside(items, c) > 1 {
             let beside = match (all, self.beside) {
                 (true, _) => "side by side, or one",
                 (false, true) => "one at a time",
@@ -2186,8 +2189,8 @@ impl Ui {
                 return Effect::Meter(self.meter_on);
             }
             Cmd::Sibling(step) if n > 0 => {
-                // Round and round inside the worktree.
-                self.cursor = self.beside(step, items);
+                // Along the lights, across worktrees, round and round.
+                self.cursor = self.walk(step, items);
                 return Effect::None;
             }
             Cmd::Work(step) if n > 0 => {
@@ -2291,6 +2294,18 @@ impl Ui {
             _ => {}
         }
         Effect::None
+    }
+
+    /// The tile so many steps on along the lights, in the order the strip shows them,
+    /// across worktrees and round and round. In focus only terminals count: a worktree
+    /// without one has nothing to show there (decision 75).
+    fn walk(&self, step: i32, items: &[Item]) -> usize {
+        let focus = self.mode == Mode::Focus;
+        let run: Vec<usize> = (0..items.len())
+            .filter(|i| *i == self.cursor || !focus || items[*i].state != State::Dormant)
+            .collect();
+        let at = run.iter().position(|i| *i == self.cursor).unwrap_or(0);
+        run[(at as i32 + step).rem_euclid(run.len() as i32) as usize]
     }
 
     /// The tile of a worktree to go to: the most pressing one, counted from its first.
@@ -2890,8 +2905,8 @@ mod tests {
         ] {
             assert!(keys.contains(&key), "{key} in {keys:?}");
         }
-        // Alone in its worktree: nothing to step to, nothing to put beside it.
-        assert!(!keys.contains(&"s") && !keys.contains(&"left/right"));
+        // Alone in its worktree: nothing to put beside it, but the lights go on.
+        assert!(!keys.contains(&"s") && keys.contains(&"left/right"));
         ui.cursor = 1;
         let keys = keys_of(&ui.focus_keys(&items, false)).join(" ");
         assert!(keys.contains("left/right") && keys.contains(" s "));

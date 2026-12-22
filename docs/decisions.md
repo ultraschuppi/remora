@@ -446,3 +446,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     history says who wrote what. The bundled fonts keep their own licenses (OFL-1.1,
     Ubuntu Font Licence, through `epaint_default_fonts`): a binary that is ever handed
     out must carry those too.
+
+76. **Left and right walk every light, not one worktree.** `Ctrl+Shift+Left/Right`
+    went round inside the worktree in focus, so with one terminal per worktree (the
+    common case) it did nothing, while the strip shows a row of lights that invites
+    stepping along it. Now the arrows walk that row in its order, across worktrees and
+    round from the last to the first; up/down still jump by worktree, so the two are a
+    fine and a coarse step along one row. In focus a worktree without a terminal is
+    passed by, since there is nothing to show there; on the board every tile counts.
+    Side by side, the step moves the keys from column to column and past the last on
+    to the next worktree.
