@@ -130,15 +130,27 @@ pub fn costs_on() -> bool {
     setting_on("costs")
 }
 
+/// Whether the small chart of remora's own load shows in the bottom line. On when the
+/// file or the entry is missing: the owner chose it for everyone (#87).
+pub fn meter_on() -> bool {
+    setting("meter").unwrap_or(true)
+}
+
+/// Shows or hides that chart from now on.
+pub fn set_meter(on: bool) -> Result<(), String> {
+    set_setting("meter", on)
+}
+
 fn setting_on(key: &str) -> bool {
-    let Ok(dir) = crate::server::state_dir() else {
-        return false;
-    };
+    setting(key).unwrap_or(false)
+}
+
+fn setting(key: &str) -> Option<bool> {
+    let dir = crate::server::state_dir().ok()?;
     let text = std::fs::read_to_string(dir.join("settings.json")).unwrap_or_default();
     serde_json::from_str::<serde_json::Value>(&text)
         .ok()
         .and_then(|v| v.get(key).and_then(|a| a.as_bool()))
-        .unwrap_or(false)
 }
 
 /// Turns updating by itself on or off; a running remora sees it at its next look.

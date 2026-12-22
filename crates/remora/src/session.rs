@@ -131,6 +131,9 @@ impl vt100::Callbacks for Titles {
 }
 
 struct Shared {
+    /// What its processes burn, in percent of one core, once that stayed above one core
+    /// for `resources::BUSY_SECS` (#87).
+    busy: Option<u32>,
     /// When output came that no frame has drawn yet: the first such chunk (#87).
     unpainted: Option<std::time::Instant>,
     /// Why a tile without a terminal stays on the board: what its worktree holds that is
@@ -236,6 +239,7 @@ pub fn default_command() -> Vec<String> {
 
 fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
     Arc::new(Mutex::new(Shared {
+        busy: None,
         unpainted: None,
         kept: None,
         parser: vt100::Parser::new_with_callbacks(
@@ -766,6 +770,18 @@ impl Session {
         self.shared.lock().unwrap().kept = why;
     }
 
+    /// What its processes burn, when it stayed above one core long enough to say.
+    pub fn busy(&self) -> Option<u32> {
+        let s = self.shared.lock().unwrap();
+        s.busy.filter(|_| !s.exited)
+    }
+
+    /// True when that changed.
+    pub fn set_busy(&self, busy: Option<u32>) -> bool {
+        let mut s = self.shared.lock().unwrap();
+        std::mem::replace(&mut s.busy, busy) != busy
+    }
+
     /// A worktree with no terminal in it, as a tile.
     pub fn dormant(
         id: u32,
@@ -984,6 +1000,9 @@ impl Tile for Arc<Session> {
     }
     fn cost(&self) -> Option<Option<u64>> {
         Session::cost(self)
+    }
+    fn busy(&self) -> Option<u32> {
+        Session::busy(self)
     }
     fn group(&self) -> Group {
         Session::group(self)

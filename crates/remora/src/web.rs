@@ -68,6 +68,7 @@ struct Mirror {
     state: State,
     note: Option<String>,
     cost: Option<Option<u64>>,
+    busy: Option<u32>,
     place: Option<String>,
     fixed: bool,
     badge: Option<Badge>,
@@ -90,6 +91,9 @@ impl Tile for Mirror {
     }
     fn cost(&self) -> Option<Option<u64>> {
         self.cost
+    }
+    fn busy(&self) -> Option<u32> {
+        self.busy
     }
     fn place(&self) -> Option<String> {
         self.place.clone()
@@ -125,6 +129,8 @@ struct Board {
     update: Option<String>,
     /// What the team programs say.
     team: crate::board::TeamView,
+    /// The host's own load, for the chart in the bottom line.
+    meter: Option<crate::board::Meter>,
     /// The worktrees off the board, for find.
     others: Vec<Other>,
     /// The user's launchers, for `l`.
@@ -146,6 +152,7 @@ impl Board {
         };
         self.update = value["update"].as_str().map(str::to_string);
         self.team = crate::board::TeamView::from_json(&value["team"]);
+        self.meter = crate::board::Meter::from_json(&value["meter"]);
         self.launchers = crate::board::Launcher::parse_all(&value["launchers"]);
         self.others = value["others"]
             .as_array()
@@ -180,6 +187,7 @@ impl Board {
                     .get("cost")
                     .filter(|c| !c.is_null())
                     .map(|c| c.as_u64()),
+                busy: item["busy"].as_u64().map(|n| n.min(100_000) as u32),
                 place: text("place"),
                 fixed: item["fixed"].as_bool().unwrap_or(false),
                 group: Group {
@@ -338,6 +346,7 @@ impl App {
         self.ui.others = self.board.borrow().others.clone();
         self.ui.launchers = self.board.borrow().launchers.clone();
         self.ui.team = self.board.borrow().team.clone();
+        self.ui.meter = self.board.borrow().meter.clone();
         if let Some(key) = self.wanted_key.clone() {
             let board = self.board.borrow();
             if let Some(i) = board.mirrors.iter().position(|m| m.group.key == key) {
@@ -451,6 +460,8 @@ impl App {
                     open_link(&url);
                 }
             }
+            // The browser view's own choice: not kept, the host's settings are not its.
+            Effect::Meter(_) => {}
             Effect::Thread(i) => match self.board.borrow().mirrors[i].thread.clone() {
                 Some(url) => open_link(&url),
                 None => self.ui.message = Some(crate::board::NO_THREAD.into()),

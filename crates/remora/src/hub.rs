@@ -54,6 +54,10 @@ pub struct Hub {
     leaving: Mutex<Vec<(PathBuf, bool)>>,
     /// How long frames and output waiting for them took since the last log line.
     lag: Mutex<crate::resources::Lag>,
+    /// remora's own load, a bucket a second, newest last (#87).
+    load: Mutex<std::collections::VecDeque<crate::resources::Bucket>>,
+    /// True while a window shows that chart: only then does a new second redraw it.
+    pub meter_shown: std::sync::atomic::AtomicBool,
     /// Why a worktree stays on the board without a terminal, by group key, until its
     /// tile comes: `3 uncommitted`.
     kept: Mutex<HashMap<String, String>>,
@@ -202,29 +206,92 @@ impl Hub {
             let Some(mut meter) = crate::resources::Meter::new() else {
                 return;
             };
-            let mut log = crate::resources::Log::open(&file, crate::resources::KEEP_LINES);
-            loop {
-                std::thread::sleep(Duration::from_secs(crate::resources::EVERY_SECS));
+            use crate::resources::{self as res, p95};
+            let mut log = res::Log::open(&file, res::KEEP_LINES);
+            let mut busy = res::Busy::default();
+            // What the minute's line says about lag: everything since the last line.
+            let (mut frames, mut paints) = (Vec::new(), Vec::new());
+            for tick in 1u64.. {
+                std::thread::sleep(Duration::from_secs(1));
                 let Some(hub) = weak.upgrade() else {
                     return;
                 };
+                let (f, mut p) = hub.lag.lock().unwrap().take();
+                let bucket = meter.own().map(|(cpu, rss_mb)| res::Bucket {
+                    cpu,
+                    rss_mb,
+                    paint_ms: p95(&mut p.clone()),
+                });
+                frames.extend(f);
+                paints.append(&mut p);
+                if let Some(bucket) = bucket {
+                    hub.push_load(bucket);
+                }
+                let mut woke = hub.meter_shown.load(std::sync::atomic::Ordering::Relaxed);
+                if tick % res::TREE_EVERY_SECS == 0 {
+                    woke = hub.measure_busy(&mut meter, &mut busy, tick) || woke;
+                }
+                if woke {
+                    hub.wake();
+                }
+                if tick % res::EVERY_SECS != 0 {
+                    continue;
+                }
                 let terminals = hub
                     .list()
                     .iter()
                     .filter(|s| !s.dormant && !s.exited())
                     .count();
+                drop(hub);
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                let (frame, paint) = hub.lag.lock().unwrap().take_p95();
-                drop(hub);
                 if let Some(mut sample) = meter.sample(terminals) {
-                    sample.frame_p95_ms = frame;
-                    sample.paint_p95_ms = paint;
-                    let _ = log.append(&crate::resources::line(now, &sample));
+                    sample.frame_p95_ms = p95(&mut std::mem::take(&mut frames));
+                    sample.paint_p95_ms = p95(&mut std::mem::take(&mut paints));
+                    let _ = log.append(&res::line(now, &sample));
                 }
             }
         });
+    }
+
+    /// What each terminal's processes burn, for the `busy` word: true when a tile's word
+    /// changed. `now` counts seconds.
+    fn measure_busy(
+        &self,
+        meter: &mut crate::resources::Meter,
+        busy: &mut crate::resources::Busy,
+        now: u64,
+    ) -> bool {
+        let procs = meter.all_cpu();
+        let sessions = self.list();
+        let live: Vec<&Arc<Session>> = sessions
+            .iter()
+            .filter(|s| !s.dormant && !s.exited())
+            .collect();
+        busy.keep(&live.iter().map(|s| s.id).collect::<Vec<_>>());
+        let mut changed = false;
+        for s in live {
+            let cpu = s
+                .pid()
+                .map_or(0.0, |pid| crate::resources::tree_cpu(pid, &procs));
+            changed |= s.set_busy(busy.take(s.id, cpu, now));
+        }
+        changed
+    }
+
+    /// One more second of remora's own load; the oldest gives way past two minutes.
+    pub fn push_load(&self, bucket: crate::resources::Bucket) {
+        let mut load = self.load.lock().unwrap();
+        load.push_back(bucket);
+        while load.len() > crate::resources::RING {
+            load.pop_front();
+        }
+    }
+
+    /// The small chart of remora's own load, for the end of the bottom line.
+    pub fn meter(&self) -> Option<crate::board::Meter> {
+        crate::resources::meter_view(&self.load.lock().unwrap())
     }
 
     /// A frame was drawn, taking `ms`: output that waited for it counts as painted.
@@ -277,6 +344,8 @@ impl Hub {
             hidden: Mutex::new(Vec::new()),
             leaving: Mutex::new(Vec::new()),
             lag: Mutex::new(crate::resources::Lag::default()),
+            load: Mutex::new(std::collections::VecDeque::new()),
+            meter_shown: std::sync::atomic::AtomicBool::new(false),
             kept: Mutex::new(HashMap::new()),
             own: Mutex::new(Vec::new()),
             own_file: Mutex::new(None),
