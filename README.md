@@ -360,6 +360,7 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | `n` | a shell beside the selected terminal | both |
 | `w` | new worktree, with a first prompt for its agent | both |
 | `l` | an agent from a link, by your launchers | both |
+| `r` | the worktree's pull request, in the browser | both |
 | `t` | the review thread of the worktree's pull request | both |
 | `1`-`9` | go to that worktree; again: its next terminal | both |
 | `p` | pick what the selected worktree stands under | board |
@@ -368,8 +369,9 @@ bottom line shows the letters that work right there, and `?` on the board shows 
 | arrows | move on the board; with `Ctrl+Shift` in a terminal: left/right along the lights, across worktrees, up/down the worktrees | both |
 | `o` with `Ctrl+Shift` | open the browser view on the selected terminal (in the window only; it says so when there is no browser view or it is not built) | both |
 
-The browser keeps `Ctrl+Shift+N`, `T` and `W` for itself, so in the browser view those
-three work only as letters on the board; its bottom line leaves them out.
+The browser keeps `Ctrl+Shift+N`, `T`, `W` and `R` (reload) for itself, so in the
+browser view those four work only as letters on the board; its bottom line leaves them
+out.
 
 What a terminal needs keeps its usual keys:
 
