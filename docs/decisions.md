@@ -575,7 +575,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     dictation did not start at all: winit 0.30 tells it there is no insertion point
     (`selectedRange` is `{NSNotFound, 0}`). `dictation.rs` replaces that one answer of
     winit's view with `{0, 0}` on macOS, the change that made it work there; chosen over a
-    fork of winit, and to be removed once winit answers it itself.
+    fork of winit, and to be removed once winit answers it itself. That was not enough:
+    winit drops `insertText:` when no marked text came first, and dictation can insert
+    that way. `dictation.rs` now marks the words first, except while a key is handled
+    (else typed keys would come twice). Tried on a Mac: dictation fails without this and
+    works with it, and typing still comes once.
 87. **Esc or Ctrl+C on a working agent ends its turn, unless Esc only closes a menu** (extends
     78). Seen with Claude Code 2.1.357 and every hook event logged: Esc or Ctrl+C during a
     plain turn shows "Interrupted" and runs no hook, so the tile stayed "working" until the
