@@ -308,7 +308,15 @@ pub fn span(seconds: u64) -> String {
     }
 }
 
-/// A switch's state on one stage.
+/// The kinds of item protocol 1 knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Switch,
+    /// The alerts of one service, per stage (#135).
+    Alert,
+}
+
+/// An item's state on one stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellState {
     On,
@@ -316,15 +324,20 @@ pub enum CellState {
     Some,
     Missing,
     Unknown,
+    Firing,
+    Quiet,
 }
 
 impl CellState {
-    fn parse(text: Option<&str>) -> CellState {
-        match text {
-            Some("on") => CellState::On,
-            Some("off") => CellState::Off,
-            Some("some") => CellState::Some,
-            Some("missing") => CellState::Missing,
+    /// A word of another kind counts as unknown: `on` says nothing about an alert.
+    fn parse(kind: Kind, text: Option<&str>) -> CellState {
+        match (kind, text) {
+            (Kind::Switch, Some("on")) => CellState::On,
+            (Kind::Switch, Some("off")) => CellState::Off,
+            (Kind::Switch, Some("some")) => CellState::Some,
+            (Kind::Switch, Some("missing")) => CellState::Missing,
+            (Kind::Alert, Some("firing")) => CellState::Firing,
+            (Kind::Alert, Some("quiet")) => CellState::Quiet,
             _ => CellState::Unknown,
         }
     }
@@ -337,6 +350,8 @@ impl CellState {
             CellState::Some => Mark::Some,
             CellState::Missing => Mark::Missing,
             CellState::Unknown => Mark::Unknown,
+            CellState::Firing => Mark::Firing,
+            CellState::Quiet => Mark::Quiet,
         }
     }
 
@@ -347,6 +362,8 @@ impl CellState {
             CellState::Some => "some",
             CellState::Missing => "missing",
             CellState::Unknown => "?",
+            CellState::Firing => "fires",
+            CellState::Quiet => "quiet",
         }
     }
 }
@@ -360,9 +377,10 @@ pub struct Cell {
     pub pending: bool,
 }
 
-/// An item of kind `switch`.
+/// An item of kind `switch` or `alert`: a state per stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Switch {
+    pub kind: Kind,
     pub id: String,
     /// A path from the request.
     pub worktree: String,
@@ -438,8 +456,12 @@ pub fn switches(v: &Value, asked: &[String]) -> Vec<Switch> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|i| i["kind"].as_str() == Some("switch"))
         .filter_map(|i| {
+            let kind = match i["kind"].as_str() {
+                Some("switch") => Kind::Switch,
+                Some("alert") => Kind::Alert,
+                _ => return None,
+            };
             let id = i["id"].as_str().filter(|id| !id.is_empty())?;
             let worktree = i["worktree"]
                 .as_str()
@@ -455,7 +477,7 @@ pub fn switches(v: &Value, asked: &[String]) -> Vec<Switch> {
                         stage: clean(stage, TEXT_MAX),
                         state: match gone {
                             true => CellState::Unknown,
-                            false => CellState::parse(c["state"].as_str()),
+                            false => CellState::parse(kind, c["state"].as_str()),
                         },
                         changed_at: c["changed_at"].as_str().and_then(rfc3339),
                         pending: !gone && c["pending"].as_bool() == Some(true),
@@ -463,6 +485,7 @@ pub fn switches(v: &Value, asked: &[String]) -> Vec<Switch> {
                 })
                 .collect();
             Some(Switch {
+                kind,
                 id: id.to_string(),
                 worktree: worktree.to_string(),
                 title: clean_middle(i["title"].as_str().unwrap_or(id), TITLE_MAX),
@@ -496,10 +519,11 @@ impl Seen {
         format!("{program}/{item}@{stage}")
     }
 
-    /// The first sight of a cell counts as seen, so a new pin shows nothing new.
+    /// The first sight of a cell counts as seen, so a new pin shows nothing new; but an
+    /// alert that already fires is news until the user looks.
     fn first_sight(&mut self, program: &str, s: &Switch) -> bool {
         let mut changed = false;
-        for c in &s.cells {
+        for c in s.cells.iter().filter(|c| c.state != CellState::Firing) {
             if let Some(at) = c.changed_at {
                 let key = Seen::key(program, &s.id, &c.stage);
                 if let std::collections::hash_map::Entry::Vacant(e) = self.times.entry(key) {
@@ -513,7 +537,12 @@ impl Seen {
 
     fn is_new(&self, program: &str, item: &str, c: &Cell) -> bool {
         let seen = self.times.get(&Seen::key(program, item, &c.stage));
-        matches!((c.changed_at, seen), (Some(at), Some(seen)) if at > *seen)
+        match (c.changed_at, seen) {
+            (Some(at), Some(seen)) => at > *seen,
+            // Only a firing alert is left without a seen time on its first sight.
+            (Some(_), None) => c.state == CellState::Firing,
+            _ => false,
+        }
     }
 
     fn look(&mut self, program: &str, s: &Switch) -> bool {
@@ -537,11 +566,40 @@ impl Seen {
     }
 }
 
-/// The word an item gets on its worktree's heading, the most pressing first; `news` is
-/// whether it had one before, so that a failure there says `?`.
-fn switch_word(program: &str, s: &Switch, seen: &Seen, news: bool) -> Option<String> {
+/// How pressing a word is, across the items of one heading: a firing alert, then a
+/// waiting request, then a changed switch, then a `?` (#135).
+const FIRES: u8 = 0;
+const WAITS: u8 = 1;
+const CHANGED: u8 = 2;
+const UNKNOWN: u8 = 3;
+
+/// The word an item gets on its worktree's heading, the most pressing first, with its
+/// rank; `news` is whether it had one before, so that a failure there says `?`. For an
+/// alert, `firing` holds the `item@stage` cells that fired in the last good reply.
+fn item_word(
+    program: &str,
+    s: &Switch,
+    seen: &Seen,
+    news: bool,
+    firing: &HashSet<String>,
+) -> Option<(u8, String)> {
+    if s.kind == Kind::Alert {
+        let fires = s
+            .cells
+            .iter()
+            .rev()
+            .find(|c| c.state == CellState::Firing && seen.is_new(program, &s.id, c));
+        if let Some(c) = fires {
+            return Some((FIRES, format!("{}: {} fires", s.title, c.stage)));
+        }
+        // A stage that fired and cannot be read now: never let it look quiet.
+        let lost = s.cells.iter().any(|c| {
+            c.state == CellState::Unknown && firing.contains(&format!("{}@{}", s.id, c.stage))
+        });
+        return lost.then(|| (UNKNOWN, format!("{}: ?", s.title)));
+    }
     if let Some(c) = s.cells.iter().rev().find(|c| c.pending) {
-        return Some(format!("{}: {} request waits", s.title, c.stage));
+        return Some((WAITS, format!("{}: {} request waits", s.title, c.stage)));
     }
     let changed = s
         .cells
@@ -549,10 +607,25 @@ fn switch_word(program: &str, s: &Switch, seen: &Seen, news: bool) -> Option<Str
         .rev()
         .find(|c| c.state != CellState::Unknown && seen.is_new(program, &s.id, c));
     if let Some(c) = changed {
-        return Some(format!("{}: {} {}", s.title, c.stage, c.state.word()));
+        let word = format!("{}: {} {}", s.title, c.stage, c.state.word());
+        return Some((CHANGED, word));
     }
     let unknown = s.cells.iter().any(|c| c.state == CellState::Unknown);
-    (unknown && news).then(|| format!("{}: ?", s.title))
+    (unknown && news).then(|| (UNKNOWN, format!("{}: ?", s.title)))
+}
+
+/// The cells of an alert that count as firing after this reply: those that fire, and
+/// those that fired and cannot be read now.
+fn still_firing(s: &Switch, before: &HashSet<String>) -> Vec<String> {
+    s.cells
+        .iter()
+        .filter_map(|c| {
+            let key = format!("{}@{}", s.id, c.stage);
+            let keep = c.state == CellState::Firing
+                || (c.state == CellState::Unknown && before.contains(&key));
+            keep.then_some(key)
+        })
+        .collect()
 }
 
 /// A pinned switch as the screen shows it: every stage, news marked where it is.
@@ -563,7 +636,11 @@ fn switch_pin(program: &str, s: &Switch, seen: &Seen, news: bool) -> crate::boar
         .map(|c| crate::board::PinCell {
             stage: c.stage.clone(),
             mark: c.state.mark(),
-            news: c.pending || (c.state != CellState::Unknown && seen.is_new(program, &s.id, c)),
+            news: c.pending
+                || match s.kind {
+                    Kind::Alert => c.state == CellState::Firing && seen.is_new(program, &s.id, c),
+                    Kind::Switch => c.state != CellState::Unknown && seen.is_new(program, &s.id, c),
+                },
         })
         .collect();
     crate::board::Pin {
@@ -588,6 +665,8 @@ struct State {
     last_items: Vec<Switch>,
     /// Items that had a word on the last look.
     news: HashSet<String>,
+    /// Alert cells, `item@stage`, that fired in the last good reply (or since, unread).
+    firing: HashSet<String>,
     next_items: u64,
     next_logins: u64,
 }
@@ -780,29 +859,38 @@ impl Team {
     }
 
     fn reword(&mut self) {
-        let mut words: HashMap<String, Vec<String>> = HashMap::new();
+        let mut words: HashMap<String, Vec<(u8, String)>> = HashMap::new();
         let mut pins: HashMap<String, Vec<crate::board::Pin>> = HashMap::new();
         for s in &mut self.states {
             let Some(p) = &s.program else { continue };
             let mut news = HashSet::new();
             match &s.items {
                 Some(items) => {
+                    let mut firing = HashSet::new();
                     for i in items {
                         let had = s.news.contains(&i.id);
-                        let word = switch_word(&p.id, i, &self.seen, had);
+                        let word = item_word(&p.id, i, &self.seen, had, &s.firing);
                         let pin = switch_pin(&p.id, i, &self.seen, word.is_some());
                         pins.entry(i.worktree.clone()).or_default().push(pin);
                         if let Some(w) = word {
                             news.insert(i.id.clone());
                             words.entry(i.worktree.clone()).or_default().push(w);
                         }
+                        if i.kind == Kind::Alert {
+                            firing.extend(still_firing(i, &s.firing));
+                        }
                     }
+                    s.firing = firing;
                 }
                 // The call failed: what had a word says `?`, never its last word; every
                 // pin stays, with nothing known.
                 None => {
                     for i in &s.last_items {
-                        let had = s.news.contains(&i.id);
+                        let fired = i.kind == Kind::Alert
+                            && i.cells
+                                .iter()
+                                .any(|c| s.firing.contains(&format!("{}@{}", i.id, c.stage)));
+                        let had = s.news.contains(&i.id) || fired;
                         let mut pin = switch_pin(&p.id, i, &Seen::default(), had);
                         for c in &mut pin.cells {
                             c.mark = crate::board::Mark::Unknown;
@@ -811,7 +899,7 @@ impl Team {
                         pins.entry(i.worktree.clone()).or_default().push(pin);
                         if had {
                             news.insert(i.id.clone());
-                            let w = format!("{}: ?", i.title);
+                            let w = (UNKNOWN, format!("{}: ?", i.title));
                             words.entry(i.worktree.clone()).or_default().push(w);
                         }
                     }
@@ -819,7 +907,14 @@ impl Team {
             }
             s.news = news;
         }
-        self.words = words;
+        // The most pressing first across the items of a heading; otherwise in order.
+        self.words = words
+            .into_iter()
+            .map(|(k, mut list)| {
+                list.sort_by_key(|(rank, _)| *rank);
+                (k, list.into_iter().map(|(_, w)| w).collect())
+            })
+            .collect();
         self.pins = pins;
     }
 
@@ -1178,6 +1273,120 @@ mod tests {
         let pin = &team.view().pins["/w/header"][0];
         assert!(!pin.cells[1].news, "seen");
         assert!(pin.cells[2].news, "a request waits until it is done");
+    }
+
+    /// The replies the author of #135 wrote by hand for kind `alert`.
+    fn alert(staging: &str, live: &str, errors: Value) -> Reply {
+        let at = match staging {
+            "firing" => "2026-12-23T14:00:00Z",
+            _ => "2026-12-23T11:20:00Z",
+        };
+        Reply::Ok(json!({"protocol": 1, "items": [
+            {"id": "alerts.widget", "worktree": "/w/header", "kind": "alert",
+             "title": "widget alerts", "link": "https://acme.example/alerts?service=widget",
+             "cells": [
+                {"stage": "test", "state": "quiet"},
+                {"stage": "staging", "state": staging, "changed_at": at},
+                {"stage": "live", "state": live}
+             ]}
+        ], "stage_errors": errors}))
+    }
+
+    fn marks(team: &Team) -> String {
+        team.view().pins["/w/header"][0].marks()
+    }
+
+    #[test]
+    fn an_alert_that_fires_is_news_until_seen_and_quiet_again_is_only_a_mark() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        team.take_items("acme", alert("quiet", "quiet", json!({})), &asked);
+        assert!(words(&team).is_empty(), "quiet is no news");
+        assert_eq!(marks(&team), "\u{25cb}\u{25cb}\u{25cb}");
+        team.take_items("acme", alert("firing", "quiet", json!({})), &asked);
+        assert_eq!(words(&team), ["widget alerts: staging fires"]);
+        assert_eq!(
+            marks(&team),
+            "\u{25cb}\u{25b2}\u{25cb}",
+            "its own shape, not on"
+        );
+        assert!(team.view().pins["/w/header"][0].cells[1].news);
+        // Seen: no word, but the mark still says it fires.
+        team.look(&|w| w == "/w/header");
+        assert!(words(&team).is_empty());
+        assert_eq!(marks(&team), "\u{25cb}\u{25b2}\u{25cb}");
+        // Quiet again: no news, only the mark.
+        team.take_items("acme", alert("quiet", "quiet", json!({})), &asked);
+        assert!(words(&team).is_empty());
+        assert_eq!(marks(&team), "\u{25cb}\u{25cb}\u{25cb}");
+    }
+
+    #[test]
+    fn an_alert_firing_when_first_seen_is_news_at_once() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        team.take_items("acme", alert("firing", "quiet", json!({})), &asked);
+        assert_eq!(words(&team), ["widget alerts: staging fires"]);
+        team.look(&|w| w == "/w/header");
+        assert!(words(&team).is_empty());
+    }
+
+    #[test]
+    fn an_alert_that_cannot_be_read_never_looks_quiet() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        // A stage error on live while staging fires: live shows `?`.
+        let errors = || json!({"live": "timeout"});
+        team.take_items("acme", alert("firing", "quiet", errors()), &asked);
+        team.look(&|w| w == "/w/header");
+        assert_eq!(marks(&team), "\u{25cb}\u{25b2}?");
+        assert!(words(&team).is_empty(), "live never fired");
+        // Staging, which fired, cannot be read now: a word, never quiet.
+        let lost = json!({"staging": "timeout"});
+        team.take_items("acme", alert("firing", "quiet", lost.clone()), &asked);
+        assert_eq!(words(&team), ["widget alerts: ?"]);
+        team.take_items("acme", alert("firing", "quiet", lost), &asked);
+        assert_eq!(
+            words(&team),
+            ["widget alerts: ?"],
+            "until it can be read again"
+        );
+        team.take_items("acme", alert("quiet", "quiet", json!({})), &asked);
+        assert!(words(&team).is_empty());
+        // The whole call fails while it fires: `?` as well.
+        team.take_items("acme", alert("firing", "quiet", json!({})), &asked);
+        team.look(&|w| w == "/w/header");
+        team.take_items("acme", Reply::Failed, &asked);
+        assert_eq!(words(&team), ["widget alerts: ?"]);
+        assert_eq!(marks(&team), "?");
+    }
+
+    #[test]
+    fn a_firing_alert_comes_before_a_waiting_request_on_the_heading() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        let reply = |alert_state: &str| {
+            Reply::Ok(json!({"protocol": 1, "items": [
+                {"id": "widget.new-header", "worktree": "/w/header", "kind": "switch",
+                 "title": "widget.new-header", "cells": [
+                    {"stage": "staging", "state": "off", "pending": true}]},
+                {"id": "alerts.widget", "worktree": "/w/header", "kind": "alert",
+                 "title": "widget alerts", "cells": [
+                    {"stage": "staging", "state": alert_state,
+                     "changed_at": "2026-12-23T14:00:00Z"},
+                    {"stage": "live", "state": "on"}]}
+            ]}))
+        };
+        team.take_items("acme", reply("firing"), &asked);
+        assert_eq!(
+            words(&team),
+            [
+                "widget alerts: staging fires",
+                "widget.new-header: staging request waits"
+            ]
+        );
+        // A switch's word means nothing to an alert: `on` is unknown there.
+        assert_eq!(team.view().pins["/w/header"][1].marks(), "\u{25b2}?");
     }
 
     #[test]

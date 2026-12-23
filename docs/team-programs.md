@@ -4,13 +4,15 @@ A team program is a program the user names. It brings remora data that only a te
 without remora holding any team's code or names. remora runs it, shows its answers and never
 trusts them beyond what this text allows. Agreed in #66.
 
-Protocol 1 has two kinds of data:
+Protocol 1 has three kinds of data:
 
 - **Logins** of the team's command-line tools that are about to end, so that an agent does not
   fail in the middle of a turn. A person logs in again with one command.
 - **Switches**: a feature switch with a state per stage. remora shows every pinned switch on
   its worktree's heading, quietly, and a word of news when one changed since the user last
   looked, or when a change request waits.
+- **Alerts**: whether something fires for a service, per stage (#135). Shown like a
+  switch, with a mark of its own when it fires.
 
 Not in protocol 1: writes of any kind (requests, approvals), metric lines (see "Later" at the
 end), rows under a session.
@@ -165,6 +167,33 @@ remora, so that the user sees a device code or a browser prompt.
   changed.
 - `pending: true`: a change request waits on that stage.
 
+### Kind `alert`
+
+The alerts of one service that the worktree changes, per stage. The user pins it in the program,
+like a switch.
+
+```json
+{"id": "alerts.widget", "worktree": "/home/me/src/shop-wt/new-header",
+ "kind": "alert", "title": "widget alerts",
+ "link": "https://acme.example/alerts?service=widget",
+ "cells": [
+   {"stage": "test",    "state": "quiet"},
+   {"stage": "staging", "state": "firing", "changed_at": "2026-12-23T14:00:00Z"},
+   {"stage": "live",    "state": "unknown"}
+ ]}
+```
+
+- `cells` follow the rules of a switch: the same stages in the same order in every reply.
+- `state`: `quiet`, `firing` or `unknown`. One cell stands for all alerts of the item on that
+  stage: `firing` when at least one fires. Any other word counts as `unknown`, a switch's
+  `on` too.
+- `unknown` is for "could not ask". A program never sends `quiet` for a stage it could not read.
+- `changed_at`: when the state last changed. A `firing` cell must have it; without it, it is
+  never news. When another alert starts while one already fires, the program moves it
+  forward, so that it is news again.
+- The program smooths alerts that flap, remora does not: a program should hold `firing` until
+  the alert has been quiet for a while it chooses.
+
 ## What remora shows for switches
 
 The program sends data; remora picks the words, so the rule lives in one place.
@@ -205,6 +234,24 @@ The program sends data; remora picks the words, so the rule lives in one place.
   but has no key to open it yet.
 - None of it turns a tile red or counts as "needs you" (decision 15). Its words are plain text,
   in the colour for news.
+
+## What remora shows for alerts
+
+As for switches, with these differences:
+
+- **Marks.** `▲` firing, `○` quiet, `?` unknown.
+- **Seen times.** A cell that is `firing` when remora first sees it gets no seen time, so it is
+  news until the user looks.
+- **The word**, the most pressing first:
+  1. a cell fires and was not seen (the furthest stage first): `widget alerts: staging fires`
+  2. a cell that was firing is now `unknown`, or the call failed while it fired:
+     `widget alerts: ?`, until it can be read again
+  3. otherwise the quiet word with its marks, `widget alerts ○▲○`. An `unknown` cell always
+     shows its `?` there.
+- A cell that went quiet again is no news; only its mark changes.
+- Across items on one heading: a firing alert, then a waiting request, then a changed switch,
+  then a `?`.
+- No red, and it does not count as "needs you" (decision 15).
 
 ## Rules for any program
 

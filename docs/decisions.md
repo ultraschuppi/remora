@@ -607,3 +607,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     grows or shrinks); it keeps news in its colour until the user leaves focus, since
     looking makes it seen at once. No setting. Alerts come as their own kind later.
     Not verified: a real program's board in daily use; the author will report on the ticket.
+90. **Team programs bring alerts as a kind of their own, still protocol 1** (#135, contract
+    text by the ticket's author). A remora that does not know a kind leaves it out, so no
+    new protocol number. `▲` for firing, never a switch's `●`: on an alert "on" is bad
+    news, and shapes differ without colour. A firing alert is news on first sight (a switch
+    is not), and comes first on a heading, before a waiting request: something broken
+    outranks an approval. A stage that fired and cannot be read says `?` in a word until it
+    can: "could not ask" must never look like "quiet". The program smooths flapping,
+    since it knows its alerts; remora shows what it is told. Still no red (decision 15).
+    Built from replies the author wrote by hand; real recorded ones are to follow.

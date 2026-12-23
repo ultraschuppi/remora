@@ -65,14 +65,15 @@ fn main() {
         }),
         Some("login.status") => json!({"state": "ends", "ends_in_s": 2400}),
         Some("items") => {
-            // One switch for each worktree, as if the user had pinned it there.
+            // One switch and the alerts of one service for each worktree, as if the user
+            // had pinned them there.
             let items: Vec<Value> = request["worktrees"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|w| {
+                .flat_map(|w| {
                     let branch = w["branch"].as_str().unwrap_or("main").replace('/', "-");
-                    json!({
+                    let switch = json!({
                         "id": format!("widget.{branch}"),
                         "worktree": w["path"],
                         "kind": "switch",
@@ -84,7 +85,20 @@ fn main() {
                              "changed_at": "2026-12-17T14:00:00Z", "pending": true},
                             {"stage": "live", "state": "off", "changed_at": "2026-11-30T09:00:00Z"}
                         ]
-                    })
+                    });
+                    let alerts = json!({
+                        "id": "alerts.widget",
+                        "worktree": w["path"],
+                        "kind": "alert",
+                        "title": "widget alerts",
+                        "cells": [
+                            {"stage": "test", "state": "quiet"},
+                            {"stage": "staging", "state": "quiet",
+                             "changed_at": "2026-12-23T11:20:00Z"},
+                            {"stage": "live", "state": "quiet"}
+                        ]
+                    });
+                    [switch, alerts]
                 })
                 .collect();
             json!({"items": items, "stage_errors": {}})

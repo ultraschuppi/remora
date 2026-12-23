@@ -87,7 +87,12 @@ fn the_example_program_answers_every_call_of_protocol_1() {
     };
     let asked = vec![worktrees[0].0.clone()];
     let items = team::switches(&v, &asked);
-    assert_eq!(items.len(), 1);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].kind, team::Kind::Alert);
+    assert!(items[1]
+        .cells
+        .iter()
+        .all(|c| c.state == team::CellState::Quiet));
     assert_eq!(items[0].title, "widget.feat-header");
     assert_eq!(items[0].cells.len(), 3);
     assert!(items[0].cells[1].pending);
@@ -106,7 +111,8 @@ fn the_example_program_answers_every_call_of_protocol_1() {
     t.take_items("example", Reply::Ok(v), &asked);
     assert_eq!(
         t.view().words[&asked[0]],
-        ["widget.feat-header: staging request waits"]
+        ["widget.feat-header: staging request waits"],
+        "a quiet alert is no news"
     );
 }
 
