@@ -13,6 +13,8 @@ pub mod control;
 pub mod cost;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod deploy;
+#[cfg(target_os = "macos")]
+mod dictation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod git;
 #[cfg(not(target_arch = "wasm32"))]

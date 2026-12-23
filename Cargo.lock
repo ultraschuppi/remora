@@ -1742,6 +1742,7 @@ dependencies = [
  "fontdue",
  "getrandom",
  "js-sys",
+ "objc2 0.5.3",
  "png",
  "pollster",
  "portable-pty",

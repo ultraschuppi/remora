@@ -164,6 +164,8 @@ impl ApplicationHandler<()> for App {
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
         // Text from input methods: the system's dictation, and composed characters.
         window.set_ime_allowed(true);
+        #[cfg(target_os = "macos")]
+        crate::dictation::let_dictation_in();
         self.ctl.set_scale(window.scale_factor() as f32);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),

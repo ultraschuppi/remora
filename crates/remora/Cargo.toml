@@ -27,6 +27,10 @@ getrandom = "0.4"
 arboard = { version = "3", default-features = false }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
+# The version winit uses: remora replaces one method of winit's view for dictation (#125).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31", features = ["webgl"] }
 wasm-bindgen = "0.2"

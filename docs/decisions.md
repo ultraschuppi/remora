@@ -571,7 +571,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     own: a misheard sentence would run. So line breaks in dictated text become spaces and
     Enter stays the user's. The overview drops dictated text, as its letters are commands.
     The browser view is left out for now (a canvas takes no dictation without an HTML
-    field). Not verified here: real dictation on macOS and Windows.
+    field). Not verified here: real dictation on macOS and Windows. Tried on a Mac, macOS
+    dictation did not start at all: winit 0.30 tells it there is no insertion point
+    (`selectedRange` is `{NSNotFound, 0}`). `dictation.rs` replaces that one answer of
+    winit's view with `{0, 0}` on macOS, the change that made it work there; chosen over a
+    fork of winit, and to be removed once winit answers it itself.
 87. **Esc or Ctrl+C on a working agent ends its turn, unless Esc only closes a menu** (extends
     78). Seen with Claude Code 2.1.357 and every hook event logged: Esc or Ctrl+C during a
     plain turn shows "Interrupted" and runs no hook, so the tile stayed "working" until the
