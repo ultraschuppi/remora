@@ -600,13 +600,24 @@ impl Control {
         use crate::hub::Update;
         self.ui.others = others(&self.hub);
         self.ui.launchers = self.hub.launchers();
-        // Zoomed into a terminal: what changed in its worktree is seen.
-        if self.ui.mode == Mode::Focus {
-            if let Some(s) = self.hub.list().get(self.ui.cursor) {
-                self.hub.team_look(&s.group().key);
-            }
+        // Zoomed into a terminal: what changed in its worktree is seen. The band in focus
+        // keeps it in the colour for news until the user leaves.
+        let list = self.hub.list();
+        let items = crate::board::items(&list);
+        if let Some(key) = self.ui.focus_key(&items) {
+            self.ui.hold_news(Some(&key));
+            self.hub.team_look(&key);
         }
+        let bands = |ui: &Ui| -> Vec<usize> {
+            let keys = items.iter().map(|i| &i.group.key);
+            keys.map(|k| ui.band_rows(k)).collect()
+        };
+        let before = bands(&self.ui);
         self.ui.team = self.hub.team_view();
+        // A band that grew or shrank takes rows from its terminals, or gives them back.
+        if bands(&self.ui) != before {
+            self.window_resized(self.hub.clock.now());
+        }
         self.ui.meter = self.hub.meter();
         // The hub redraws for a new second of load only while the chart is there.
         self.hub
@@ -633,8 +644,10 @@ impl Control {
         }
         // The other views of a split window know the same; news is said once, where the
         // keys are.
-        let list = self.hub.list();
         for v in &mut self.rest {
+            if let Some(key) = v.ui.focus_key(&items) {
+                v.ui.hold_news(Some(&key));
+            }
             v.ui.others = self.ui.others.clone();
             v.ui.launchers = self.ui.launchers.clone();
             v.ui.team = self.ui.team.clone();

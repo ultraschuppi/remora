@@ -92,17 +92,117 @@ impl Meter {
     }
 }
 
-/// What team programs have to say (`docs/team-programs.md`): lines for the header, and
-/// words for a worktree's heading by the worktree's path.
+/// A switch's state on one stage, as a mark that differs by shape (#132).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    On,
+    Some,
+    Off,
+    Missing,
+    Unknown,
+}
+
+impl Mark {
+    pub fn glyph(self) -> char {
+        match self {
+            Mark::On => '\u{25cf}',
+            Mark::Some => '\u{25d0}',
+            Mark::Off => '\u{25cb}',
+            Mark::Missing => '\u{2013}',
+            Mark::Unknown => '?',
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Mark::On => "on",
+            Mark::Some => "some",
+            Mark::Off => "off",
+            Mark::Missing => "missing",
+            Mark::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(word: &str) -> Mark {
+        match word {
+            "on" => Mark::On,
+            "some" => Mark::Some,
+            "off" => Mark::Off,
+            "missing" => Mark::Missing,
+            _ => Mark::Unknown,
+        }
+    }
+}
+
+/// One stage of a pinned item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinCell {
+    pub stage: String,
+    pub mark: Mark,
+    /// Changed since the user looked, or a change request waits there.
+    pub news: bool,
+}
+
+/// An item the user pinned to a worktree, shown for as long as it is pinned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub id: String,
+    pub title: String,
+    pub cells: Vec<PinCell>,
+    /// It has a word of news on the heading.
+    pub news: bool,
+}
+
+impl Pin {
+    /// Its marks in stage order, or one `?` when nothing is known.
+    pub fn marks(&self) -> String {
+        if self.cells.iter().all(|c| c.mark == Mark::Unknown) {
+            return "?".into();
+        }
+        self.cells.iter().map(|c| c.mark.glyph()).collect()
+    }
+
+    pub fn unknown(&self) -> bool {
+        self.cells.is_empty() || self.cells.iter().any(|c| c.mark == Mark::Unknown)
+    }
+}
+
+/// What team programs have to say (`docs/team-programs.md`): lines for the header, words
+/// of news and the pinned items for a worktree's heading, by the worktree's path.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TeamView {
     pub header: Vec<String>,
     pub words: std::collections::HashMap<String, Vec<String>>,
+    pub pins: std::collections::HashMap<String, Vec<Pin>>,
 }
 
 impl TeamView {
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "header": self.header, "words": self.words })
+        let pins: serde_json::Map<String, serde_json::Value> = self
+            .pins
+            .iter()
+            .map(|(k, list)| {
+                let list: Vec<serde_json::Value> = list
+                    .iter()
+                    .map(|p| {
+                        let cells: Vec<serde_json::Value> = p
+                            .cells
+                            .iter()
+                            .map(|c| {
+                                serde_json::json!({
+                                    "stage": c.stage, "state": c.mark.word(), "news": c.news
+                                })
+                            })
+                            .collect();
+                        serde_json::json!({
+                            "id": p.id, "title": p.title, "news": p.news, "cells": cells
+                        })
+                    })
+                    .collect();
+                (k.clone(), serde_json::Value::Array(list))
+            })
+            .collect();
+        serde_json::json!({ "header": self.header, "words": self.words, "pins": pins })
     }
 
     pub fn from_json(v: &serde_json::Value) -> TeamView {
@@ -113,13 +213,45 @@ impl TeamView {
                 .filter_map(|s| s.as_str().map(str::to_string))
                 .collect()
         };
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+        let pin = |p: &serde_json::Value| Pin {
+            id: text(&p["id"]),
+            title: text(&p["title"]),
+            news: p["news"].as_bool().unwrap_or(false),
+            cells: p["cells"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| PinCell {
+                    stage: text(&c["stage"]),
+                    mark: Mark::parse(c["state"].as_str().unwrap_or("")),
+                    news: c["news"].as_bool().unwrap_or(false),
+                })
+                .collect(),
+        };
         TeamView {
             header: strings(&v["header"]),
             words: v["words"]
                 .as_object()
                 .map(|m| m.iter().map(|(k, w)| (k.clone(), strings(w))).collect())
                 .unwrap_or_default(),
+            pins: v["pins"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, list)| {
+                            let list = list.as_array().into_iter().flatten().map(pin);
+                            (k.clone(), list.collect())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
+    }
+
+    /// The pinned items of the worktree whose group key is `key`, in the program's order.
+    pub fn pins_of(&self, key: &str) -> &[Pin] {
+        self.pins.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// The words of the worktree whose group key is `key`.

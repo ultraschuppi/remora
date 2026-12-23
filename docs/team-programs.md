@@ -8,8 +8,9 @@ Protocol 1 has two kinds of data:
 
 - **Logins** of the team's command-line tools that are about to end, so that an agent does not
   fail in the middle of a turn. A person logs in again with one command.
-- **Switches**: a feature switch with a state per stage. remora shows a word on the worktree's
-  heading when one changed since the user last looked, or when a change request waits.
+- **Switches**: a feature switch with a state per stage. remora shows every pinned switch on
+  its worktree's heading, quietly, and a word of news when one changed since the user last
+  looked, or when a change request waits.
 
 Not in protocol 1: writes of any kind (requests, approvals), metric lines (see "Later" at the
 end), rows under a session.
@@ -155,6 +156,9 @@ remora, so that the user sees a device code or a browser prompt.
 ```
 
 - `cells` in stage order. `stage` is only a word to show; remora knows no stage names.
+  Send the same stages in the same order for every item, with a stage that has no such
+  switch as `missing` rather than left out: on the board remora shows the states as marks
+  without stage names, and they only line up that way.
 - `state`: `on`, `off`, `some` (on for some users), `missing` (no such switch on that stage),
   `unknown`.
 - `changed_at`: when that cell last changed (RFC 3339). Without it, a cell never counts as
@@ -177,11 +181,26 @@ The program sends data; remora picks the words, so the rule lives in one place.
   3. a cell is `unknown`, or the call failed, while the item had a changed cell or a waiting
      request before: `widget.new-header: ?`
   4. otherwise nothing.
+- **Always there.** Every pinned item shows for as long as it is pinned, news or not (#132):
+  nothing at all would look the same as a pin that did not take or a program that does not
+  answer. An item without news gets a quiet word in the colour of the branch: its title, cut
+  in the middle to 16 characters, and a mark per stage in stage order, `●` on, `◐` some,
+  `○` off, `–` missing, `?` unknown (`widget.n…-header ●◐○`); one `?` when nothing is known,
+  as after a failed call. The marks never give way.
+- Quiet words come after the words of news. What does not fit is counted, `+2`, with ` ?`
+  when one of those is not known (`+2 ?`); while a worktree has pins, the count is the least
+  its heading shows.
+- **In focus**, a band over the terminals shows each pinned item of the worktree on a line
+  of its own, with every stage by name (`● test  ◐ staging  ○ live`): at most 3, then
+  `+2 more`, those with news first, the others in the program's order. A stage with news
+  is in the colour for news. Looking makes it seen at once, so the band keeps that colour
+  until the user leaves focus; the word on the board goes.
 - The words come after the pull request's badge. The first one keeps up to 32 characters
   before the branch and the whole badge do: what changed needs the user more than either.
   Where room is short, the title gives way in the middle and what changed stays whole
   (`billing…voices: live request waits`); a word whose title would be under 8 characters
-  is left out.
+  is left out. Without news, the first pinned item's quiet word keeps that room instead:
+  the user pinned it.
 - The item's `link` is for the full picture; the grid of stages stays there. remora keeps it
   but has no key to open it yet.
 - None of it turns a tile red or counts as "needs you" (decision 15). Its words are plain text,
