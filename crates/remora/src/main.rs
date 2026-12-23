@@ -49,7 +49,7 @@ remora shot --out FILE.png [--software] ...
           [--do 'STEPS']
           the window as it looks MS milliseconds into a scenario, after STEPS:
           left right up down open toggle next close yes other jump:N click:X,Y scroll:N
-          sibling:N work:N back find new-work type:TEXT erase cancel
+          sibling:N work:N move:N back find new-work type:TEXT erase cancel
           beside split across alone
           select:ROW,COL,ROW,COL copy meter
           wait:MS

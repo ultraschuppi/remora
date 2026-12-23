@@ -403,7 +403,10 @@ impl ApplicationHandler<()> for App {
                     return;
                 }
                 if self.ctl.ui.mode == Mode::Overview || self.ctl.ui.asking() {
-                    self.apply(keys::overview_cmd(&event.logical_key));
+                    self.apply(keys::overview_cmd(
+                        &event.logical_key,
+                        self.mods.shift_key(),
+                    ));
                     return;
                 }
                 // Ctrl+C copies while something is marked, as terminals on Windows do.

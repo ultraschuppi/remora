@@ -84,7 +84,9 @@ changes pauses it, and the header says why. It never switches a branch.
 - **The large tile:** the first terminal of a worktree is drawn large, those started
   after it small beside it, so each piece of work has one tile to find. On a small tile
   the title wins over the state's words; its light and border still say the state. Up
-  and down go to the tile over or under the selected one.
+  and down go to the tile over or under the selected one. `Shift+Left/Right` on the
+  board moves the selected terminal within its worktree, so you pick which one is
+  large; the order is kept for the next start.
 
   ![many worktrees, each with one large tile](shots/parallel.png)
 - **Nesting:** a worktree made off another stands under it, and its heading names it

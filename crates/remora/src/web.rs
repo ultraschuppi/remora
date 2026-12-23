@@ -504,6 +504,12 @@ impl App {
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
             }
+            Effect::Move(i, step) => {
+                self.send(&format!("move {} {step}", ids[i]));
+                // The selection stays on that terminal; its place follows with the
+                // host's list.
+                self.ui.cursor = i;
+            }
             Effect::Parent(i) => {
                 let choice = match self.ui.chosen_parent.take() {
                     Some(crate::board::Parent::Automatic) => "automatic".to_string(),
@@ -670,7 +676,10 @@ impl ApplicationHandler<()> for App {
                     return;
                 }
                 if self.ui.mode == Mode::Overview || self.ui.asking() {
-                    self.apply(keys::overview_cmd(&event.logical_key));
+                    self.apply(keys::overview_cmd(
+                        &event.logical_key,
+                        self.mods.get().shift_key(),
+                    ));
                     return;
                 }
                 // Ctrl+Shift+C copies; so does Ctrl+C while something is marked.

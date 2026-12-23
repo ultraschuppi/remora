@@ -458,6 +458,14 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
                         hub.wake_dormant_with(id, kind == "agent", prompt, model)
                             .err()
                     }
+                    // `move ID STEP`: that terminal so many places along its worktree.
+                    ("move", Some(id)) => {
+                        let step = text.split(' ').nth(2).and_then(|s| s.parse().ok());
+                        match step.map(|step| hub.move_session(id, step)) {
+                            Some(true) => None,
+                            _ => Some("nowhere to move it".to_string()),
+                        }
+                    }
                     // `parent ID automatic|none|group KEY`: what that worktree stands under.
                     ("parent", Some(id)) => {
                         let rest = text.splitn(3, ' ').nth(2).unwrap_or("");

@@ -3,6 +3,8 @@
 # All names are made up.
 #
 # Image:  remora shot --scenario scenarios/parallel.scn --size 1600x900 --at 6000 --out parallel.png
+# Another terminal as the large tile (shift+left on the board): the shell of cart
+#   remora shot --scenario scenarios/parallel.scn --size 1600x900 --at 6000 --do "right right move:-1" --out move.png
 # Down from a large tile to the worktree under it:
 #   remora shot --scenario scenarios/parallel.scn --size 1600x900 --at 6000 --do "right down" --out down.png
 
