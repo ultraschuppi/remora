@@ -61,7 +61,12 @@ pub struct Control {
     /// True in a real run: the user's choices are kept in the state folder. A scenario
     /// or a test never writes there.
     pub keeps_settings: bool,
+    /// When the terminals get the grid of a window that changed size (`window_resized`).
+    fit_at: Option<u64>,
 }
+
+/// How long the window keeps its size before the terminals get theirs.
+const FIT_AFTER_MS: u64 = 150;
 
 impl Control {
     pub fn new(hub: Arc<Hub>, mode: Mode) -> Control {
@@ -78,7 +83,25 @@ impl Control {
             before: None,
             quit: false,
             keeps_settings: false,
+            fit_at: None,
         }
+    }
+
+    /// The window changed size or scale. The terminals follow once it stands still: a size
+    /// that is taken back at once cuts lines off the screen, and the program, which sees
+    /// its old size again, never paints them anew.
+    pub fn window_resized(&mut self, now: u64) {
+        self.fit_at = Some(now + FIT_AFTER_MS);
+    }
+
+    /// Milliseconds until the terminals are due their new grid; none when nothing waits.
+    pub fn fit_in(&self, now: u64) -> Option<u64> {
+        self.fit_at.map(|at| at.saturating_sub(now))
+    }
+
+    /// The terminals have the window's grid now.
+    pub fn fitted(&mut self) {
+        self.fit_at = None;
     }
 
     /// In a real run: the user's own choices, from the state folder, are kept from now on.
@@ -1900,6 +1923,28 @@ worktree spare spike/search
         let mut again = work();
         again.restore_line(&file);
         assert!(again.ui.input.is_none());
+    }
+
+    #[test]
+    fn terminals_follow_the_window_once_it_stands_still() {
+        // Why: a screen made smaller and larger again has lost the lines below the cursor.
+        let size = |n| std::num::NonZeroU16::new(n).unwrap();
+        let mut term = vt100::Parser::new(size(10), size(20), 0);
+        term.process(b"\x1b[?1049h\x1b[10;1Hstatus\x1b[6;1H");
+        term.screen_mut().set_size(size(7), size(20));
+        term.screen_mut().set_size(size(10), size(20));
+        assert!(!term.screen().contents().contains("status"));
+
+        let mut ctl = Control::new(Hub::new(Clock::fixed(), || {}), Mode::Overview);
+        assert_eq!(ctl.fit_in(0), None);
+        ctl.window_resized(1000);
+        assert_eq!(ctl.fit_in(1100), Some(50));
+        // Changed again before that: the wait starts over.
+        ctl.window_resized(1100);
+        assert_eq!(ctl.fit_in(1150), Some(100));
+        assert_eq!(ctl.fit_in(1300), Some(0));
+        ctl.fitted();
+        assert_eq!(ctl.fit_in(1300), None);
     }
 
     #[test]

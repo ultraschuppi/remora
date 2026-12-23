@@ -50,6 +50,7 @@ impl App {
 
     /// Gives every pty session the grid that fits the window when in focus.
     fn fit(&mut self) {
+        self.ctl.fitted();
         if let Some(gpu) = &self.gpu {
             let (w, h) = gpu.size();
             let r = &gpu.renderer;
@@ -69,7 +70,11 @@ impl App {
             }
         }
         // Side by side or not, and which terminals: each gets the grid it is shown with.
-        self.fit();
+        // A window that still changes size does that itself once it stands still.
+        if self.ctl.fit_in(self.ctl.hub.clock.now()).is_none() {
+            self.fit();
+        }
+        self.redraw();
     }
 
     fn copy(&mut self) {
@@ -232,6 +237,9 @@ impl ApplicationHandler<()> for App {
             event_loop.exit();
             return;
         }
+        if self.ctl.fit_in(self.ctl.hub.clock.now()) == Some(0) {
+            self.fit();
+        }
         let waiting = self.ctl.hub.restart_waiting();
         if waiting {
             // A restart waits for calm, then counts down in the header.
@@ -241,6 +249,10 @@ impl ApplicationHandler<()> for App {
         if self.ctl.animating(hub.clock.now()) {
             self.redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
+        } else if let Some(ms) = self.ctl.fit_in(hub.clock.now()) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(ms),
+            ));
         } else if waiting {
             // Look again soon, so the countdown ticks and the restart comes on time.
             self.redraw();
@@ -298,11 +310,14 @@ impl ApplicationHandler<()> for App {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
-                self.fit();
+                self.ctl.window_resized(self.ctl.hub.clock.now());
+                self.redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.ctl.set_scale(scale_factor as f32);
-                self.fit();
+                // The window's new size comes in an event of its own, after this one.
+                self.ctl.window_resized(self.ctl.hub.clock.now());
+                self.redraw();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved { position, .. } => {

@@ -584,3 +584,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
     menu, which does not stop the turn (seen), so the first Esc leaves it working; the
     next one stops it. If this guesses wrong, the next hook corrects it.
     Not verified: Ctrl+C with a menu open, and other dialogs (`/model`).
+88. **Terminals get a new grid once the window has kept its size for 150 ms.** A move to a
+    screen of another scale told them two sizes in a row, the second often the old one. The
+    first cut the lines below the cursor off the screen; Claude Code, which looks at the
+    size later, saw no change and painted only what differed from before, so its status
+    line kept holes. Seen with the real program in a pty: undone at once, no repaint; with
+    2 ms between, a full one (idle; a busy one needs longer). Commands (side by side, text
+    size) still take effect at once.
