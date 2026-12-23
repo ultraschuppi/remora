@@ -136,6 +136,47 @@ struct Plan {
     bands: Vec<Rect>,
 }
 
+/// How many small tiles the first terminal of a worktree spans, each way.
+const LEAD: usize = 2;
+
+/// How a worktree's terminals stand in its block, counted in small tiles. The first one
+/// is the lead: `LEAD` by `LEAD`, so every worktree has one tile the eye finds first.
+/// The others fill the rows beside it, then whole rows below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Block {
+    /// Small tiles across the whole block.
+    across: usize,
+    /// Small tiles in each row beside the lead.
+    side: usize,
+    /// Rows of small tiles under the lead.
+    below: usize,
+}
+
+impl Block {
+    fn new(count: usize, per_line: usize) -> Block {
+        let extras = count.saturating_sub(1);
+        let across = (LEAD + extras.div_ceil(LEAD)).min(per_line.max(LEAD));
+        let side = across - LEAD;
+        let below = extras.saturating_sub(LEAD * side).div_ceil(across);
+        Block {
+            across,
+            side,
+            below,
+        }
+    }
+
+    /// Column, row and span (each way) of the block's `k`-th terminal.
+    fn cell(&self, k: usize) -> (usize, usize, usize) {
+        let Some(k) = k.checked_sub(1) else {
+            return (0, 0, LEAD);
+        };
+        match k.checked_sub(LEAD * self.side) {
+            None => (LEAD + k % self.side, k / self.side, 1),
+            Some(j) => (j % self.across, LEAD + j / self.across, 1),
+        }
+    }
+}
+
 /// The name of the worktree each tile's worktree stands under; None at the top. From
 /// the board order, in which a worktree follows the one it stands under. At any depth the
 /// direct parent (decision 84, in place of 66).
@@ -336,6 +377,29 @@ fn label(session: &dyn Tile, state: State) -> String {
     match session.busy() {
         Some(cpu) => format!("{label} \u{b7} busy cpu {cpu}%"),
         None => label,
+    }
+}
+
+/// What a title keeps on a narrow tile before the label gives way.
+const TILE_TITLE_MIN: usize = 8;
+
+/// The label as it fits a strip of `all` characters beside a title of `title`: its pieces
+/// go from the end until the title has `TILE_TITLE_MIN`. When none fits, the light has to
+/// say the state and the title stays; only why a terminal needs you beats its title.
+fn tile_label(label: &str, title: usize, all: usize, need: bool) -> String {
+    let want = title.min(TILE_TITLE_MIN) + 2;
+    let mut parts: Vec<&str> = label.split(" \u{b7} ").collect();
+    let first = parts[0];
+    while !parts.is_empty() {
+        let text = parts.join(" \u{b7} ");
+        if text.chars().count() + want <= all {
+            return text;
+        }
+        parts.pop();
+    }
+    match need {
+        true => clip(first, all),
+        false => String::new(),
     }
 }
 
@@ -998,10 +1062,10 @@ impl Ui {
         )
     }
 
-    /// Columns of tiles and the tile rectangles for `n` sessions.
     /// Where everything in the overview goes. Each worktree is a block: a heading with its
-    /// terminals below. Blocks follow each other like words on a page, as large as fits;
-    /// a worktree without a terminal is its heading alone.
+    /// terminals below, the first one larger than the rest (`Block`). Blocks follow each
+    /// other like words on a page, as large as fits; a worktree without a terminal is its
+    /// heading alone.
     fn plan(&self, items: &[Item], w: f32, h: f32) -> Plan {
         let s = self.scale;
         let (margin, gap, top, bottom) = (18.0 * s, 12.0 * s, 44.0 * s, 36.0 * s);
@@ -1036,14 +1100,14 @@ impl Ui {
                 len
             }
         };
-        // Lays the blocks out for tiles of one width; returns the height it takes.
-        let lay = |tw: f32, place: &mut dyn FnMut(usize, Rect, f32)| -> f32 {
+        // Lays the blocks out for small tiles of one width; returns the height it takes.
+        let lay = |tw: f32, place: &mut dyn FnMut(usize, Rect, f32, Block)| -> f32 {
             let th = (tw * h / w).floor();
-            let per_line = (((aw + gap) / (tw + gap)).floor() as usize).max(1);
+            let per_line = (((aw + gap) / (tw + gap)).floor() as usize).max(LEAD);
             let (mut x, mut y, mut line_h) = (0.0f32, 0.0f32, 0.0f32);
             for (number, run) in runs.iter().enumerate() {
                 let count = tiles_in(run);
-                let across = count.min(per_line).max(1);
+                let shape = Block::new(count, per_line);
                 let (bw, bh) = match count {
                     0 => {
                         // As wide as its line of text, roughly.
@@ -1053,8 +1117,8 @@ impl Ui {
                         (((chars + 22) as f32 * 8.0 * s).min(aw), head_h)
                     }
                     _ => {
-                        let rows = count.div_ceil(per_line) as f32;
-                        let bw = across as f32 * (tw + gap) - gap;
+                        let rows = (LEAD + shape.below) as f32;
+                        let bw = shape.across as f32 * (tw + gap) - gap;
                         (bw, head_h + rows * (th + gap) - gap)
                     }
                 };
@@ -1077,7 +1141,7 @@ impl Ui {
                     w: bw,
                     h: bh,
                 };
-                place(number, block, th);
+                place(number, block, th, shape);
                 x += bw + apart;
                 line_h = line_h.max(bh);
             }
@@ -1087,19 +1151,23 @@ impl Ui {
         let total: usize = runs.iter().map(tiles_in).sum();
         // Height only grows with the width, so halve the range. Trying only `aw / across`
         // misses the space between blocks and can leave a whole column empty.
-        let (mut lo, mut hi) = (40.0 * s, (w * 0.5).min(aw).max(40.0 * s));
-        if total == 0 || lay(hi, &mut |_, _, _| {}) <= ah {
+        // The bounds are the lead's, as they were every tile's: at most half the window,
+        // at least 40 wide.
+        let small = |lead: f32| (lead - gap * (LEAD - 1) as f32) / LEAD as f32;
+        let min = small(40.0 * s + gap);
+        let (mut lo, mut hi) = (min, small((w * 0.5).min(aw)).max(min));
+        if total == 0 || lay(hi, &mut |_, _, _, _| {}) <= ah {
             lo = hi;
         }
-        while hi - lo > 1.0 {
+        while hi - lo > 0.5 {
             let mid = (lo + hi) * 0.5;
-            if lay(mid, &mut |_, _, _| {}) <= ah {
+            if lay(mid, &mut |_, _, _, _| {}) <= ah {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-        let tw = lo.floor().max(40.0 * s);
+        let tw = lo.floor().max(min.floor());
         let nowhere = Rect {
             x: 0.0,
             y: 0.0,
@@ -1108,8 +1176,7 @@ impl Ui {
         };
         let mut rects = vec![nowhere; items.len()];
         let mut heads = Vec::new();
-        let per_line = (((aw + gap) / (tw + gap)).floor() as usize).max(1);
-        lay(tw, &mut |number, block, th| {
+        lay(tw, &mut |number, block, th, shape| {
             let (first, len) = runs[number];
             let head = Rect { h: head_h, ..block };
             heads.push((first, len, head));
@@ -1120,11 +1187,13 @@ impl Ui {
                 return;
             }
             for k in 0..len {
+                let (col, row, span) = shape.cell(k);
+                let span = span as f32;
                 rects[first + k] = Rect {
-                    x: (block.x + (k % per_line) as f32 * (tw + gap)).round(),
-                    y: (block.y + head_h + (k / per_line) as f32 * (th + gap)).round(),
-                    w: tw,
-                    h: th,
+                    x: (block.x + col as f32 * (tw + gap)).round(),
+                    y: (block.y + head_h + row as f32 * (th + gap)).round(),
+                    w: span * (tw + gap) - gap,
+                    h: span * (th + gap) - gap,
                 };
             }
         });
@@ -1586,6 +1655,15 @@ impl Ui {
             true => notice,
             false => String::new(),
         };
+        // On a narrow tile the label gives way to the title, a piece at a time.
+        let label = if wide {
+            label
+        } else {
+            let all = ((rect.x + rect.w - pad - m.cw - x) / m.cw).floor().max(0.0) as usize;
+            let all = all.saturating_sub(notice.chars().count());
+            let title = session.title().chars().count();
+            tile_label(&label, title, all, state == State::NeedsYou)
+        };
         let right_chars = if wide {
             focus_chars
         } else {
@@ -1671,7 +1749,7 @@ impl Ui {
             for (text, color) in dots {
                 rx += r.text(rx, ty, px, *color, text);
             }
-        } else if room > 0 || !notice.is_empty() {
+        } else {
             rx += r.text(rx, ty, px, NEED, &notice);
             let color = if state == State::NeedsYou { NEED } else { DIM };
             r.text(rx, ty, px, color, &label);
@@ -2678,17 +2756,23 @@ impl Ui {
         }
         let cursor = self.cursor;
         let rects = self.plan(items, w, h).rects;
-        // Up and down go to the row above or below, to the tile nearest sideways.
+        // Up and down go to what stands wholly above or below: the nearest that way, and
+        // of those the one most in line with this tile (tiles differ in size).
         let row = |down: bool| {
             let here = rects[cursor];
             let rows = (0..n).filter(|i| match down {
-                true => rects[*i].y > here.y + 1.0,
-                false => rects[*i].y < here.y - 1.0,
+                true => rects[*i].y > here.y + here.h - 1.0,
+                false => rects[*i].y + rects[*i].h < here.y + 1.0,
             });
             let near = |i: &usize| {
-                let dy = (rects[*i].y - here.y).abs();
-                let dx = (rects[*i].x - here.x).abs();
-                (dy * 4.0 + dx) as i64
+                let t = rects[*i];
+                let dy = match down {
+                    true => t.y - (here.y + here.h),
+                    false => here.y - (t.y + t.h),
+                };
+                // How far apart sideways; nothing while one stands over the other.
+                let off = (t.x - (here.x + here.w)).max(here.x - (t.x + t.w)).max(0.0);
+                (dy * 4.0 + off * 4.0 + (t.x - here.x).abs() * 0.01) as i64
             };
             rows.min_by_key(near)
         };
@@ -3058,6 +3142,149 @@ mod tests {
                 assert_eq!(inside, fam.1, "{w}x{h}: {}", items[*first].group.name);
             }
         }
+    }
+
+    #[test]
+    fn a_block_puts_the_others_beside_the_lead_then_below() {
+        // Alone: the lead and nothing else.
+        let b = Block::new(1, 8);
+        assert_eq!((b.across, b.side, b.below), (2, 0, 0));
+        assert_eq!(b.cell(0), (0, 0, 2));
+        // Three others: two rows beside the lead, filled along the top first.
+        let b = Block::new(4, 8);
+        assert_eq!((b.across, b.side, b.below), (4, 2, 0));
+        assert_eq!(
+            [b.cell(1), b.cell(2), b.cell(3)],
+            [(2, 0, 1), (3, 0, 1), (2, 1, 1)]
+        );
+        // A line three tiles wide: one column beside, the rest in whole rows below.
+        let b = Block::new(6, 3);
+        assert_eq!((b.across, b.side, b.below), (3, 1, 1));
+        assert_eq!(b.cell(2), (2, 1, 1));
+        assert_eq!([b.cell(3), b.cell(5)], [(0, 2, 1), (2, 2, 1)]);
+        // No room beside the lead: all of them below.
+        let b = Block::new(4, 2);
+        assert_eq!((b.across, b.side, b.below), (2, 0, 2));
+        assert_eq!([b.cell(1), b.cell(3)], [(0, 2, 1), (0, 3, 1)]);
+    }
+
+    #[test]
+    fn the_first_terminal_of_a_worktree_is_the_large_one() {
+        let spec = [
+            ("shop", 0, 1),
+            ("cart", 0, 2),
+            ("search", 0, 3),
+            ("login", 0, 5),
+            ("notes", 0, 0),
+            ("mail", 0, 1),
+            ("export", 0, 9),
+        ];
+        let items = board(&spec);
+        let ui = Ui::new(Mode::Overview, 1.0);
+        for (w, h) in [
+            (1280.0, 800.0),
+            (1600.0, 900.0),
+            (900.0, 700.0),
+            (640.0, 900.0),
+            (3360.0, 1440.0),
+        ] {
+            let plan = ui.plan(&items, w, h);
+            let lead = plan.rects[0];
+            for (first, len, head) in &plan.heads {
+                if items[*first].state == State::Dormant {
+                    continue;
+                }
+                let name = &items[*first].group.name;
+                // Every lead is the same size, whatever stands beside it.
+                let one = plan.rects[*first];
+                assert_eq!((one.w, one.h), (lead.w, lead.h), "{w}x{h}: {name}");
+                assert!(one.y > head.y, "{w}x{h}: {name} under its heading");
+                for r in &plan.rects[first + 1..first + len] {
+                    assert!(r.w * 2.0 <= one.w && r.h * 2.0 <= one.h, "{w}x{h}: {name}");
+                    assert!(r.w > 0.0 && r.h > 0.0);
+                }
+            }
+            // No tile on another, and at these sizes all of them in the window.
+            let live: Vec<Rect> = (0..items.len())
+                .filter(|i| items[*i].state != State::Dormant)
+                .map(|i| plan.rects[i])
+                .collect();
+            for (a, one) in live.iter().enumerate() {
+                assert!(one.x >= 0.0 && one.x + one.w <= w, "{w}x{h}: tile {a}");
+                assert!(one.y + one.h <= h, "{w}x{h}: tile {a}");
+                for two in &live[a + 1..] {
+                    let apart = one.x + one.w <= two.x
+                        || two.x + two.w <= one.x
+                        || one.y + one.h <= two.y
+                        || two.y + two.h <= one.y;
+                    assert!(apart, "{w}x{h}: {one:?} on {two:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_board_of_single_terminals_keeps_its_tiles_up_to_half_the_window() {
+        let ui = Ui::new(Mode::Overview, 1.0);
+        let plan = ui.plan(&board(&[("shop", 0, 1)]), 1280.0, 800.0);
+        assert!(
+            (plan.rects[0].w - 640.0).abs() <= 2.0,
+            "{:?}",
+            plan.rects[0]
+        );
+    }
+
+    #[test]
+    fn up_and_down_go_to_what_stands_over_and_under_a_tile() {
+        // Two lines: cart (lead and two small ones, one over the other) and search over
+        // mail and login.
+        let items = board(&[
+            ("cart", 0, 3),
+            ("search", 0, 1),
+            ("mail", 0, 2),
+            ("login", 0, 1),
+        ]);
+        let (w, h) = (1280.0, 800.0);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        let rects = ui.plan(&items, w, h).rects;
+        assert!(rects[4].y > rects[0].y + rects[0].h, "two lines: {rects:?}");
+        assert!(rects[2].y > rects[1].y && rects[2].x == rects[1].x);
+        let mut go = |from: usize, cmd: Cmd| {
+            ui.cursor = from;
+            ui.apply(cmd, &items, w, h, 0);
+            ui.cursor
+        };
+        // From the lead down: the next line, not the small tile lower in its own block.
+        assert_eq!(go(0, Cmd::Down), 4);
+        assert_eq!(go(4, Cmd::Up), 0);
+        // Between the two small tiles, then on to the line below.
+        assert_eq!(go(1, Cmd::Down), 2);
+        assert_eq!(go(2, Cmd::Up), 1);
+        let under = go(2, Cmd::Down);
+        assert!(under >= 4, "left its block: {under}");
+        // Nothing above the top line, nothing under the last.
+        assert_eq!(go(1, Cmd::Up), 1);
+        assert_eq!(go(4, Cmd::Down), 4);
+    }
+
+    #[test]
+    fn on_a_narrow_tile_the_label_gives_way_to_the_title() {
+        let label = "working \u{b7} Edit \u{b7} ~$1.20";
+        // Room for all of it.
+        assert_eq!(tile_label(label, 20, 40, false), label);
+        // Pieces go from the end.
+        assert_eq!(tile_label(label, 20, 26, false), "working \u{b7} Edit");
+        assert_eq!(tile_label(label, 20, 18, false), "working");
+        // Not even the state fits beside eight letters of title: the light says it.
+        assert_eq!(tile_label(label, 20, 12, false), "");
+        // A short title needs less.
+        assert_eq!(tile_label("idle", 5, 11, false), "idle");
+        // Why it needs you stays, cut if it must be.
+        assert_eq!(
+            tile_label("permission: Bash", 20, 12, true),
+            "permission:\u{2026}"
+        );
+        assert_eq!(tile_label("question", 20, 12, true), "question");
     }
 
     #[test]

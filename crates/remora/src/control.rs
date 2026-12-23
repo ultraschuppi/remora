@@ -1080,7 +1080,8 @@ mod tests {
             Mode::Overview,
             "a click beside the tiles does nothing"
         );
-        run(&mut ctl, "click:640,300");
+        // The first terminal is the large tile; the second stands right of it.
+        run(&mut ctl, "click:800,150");
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 1));
         run(&mut ctl, "toggle click:1100,500");
         assert_eq!(ctl.ui.mode, Mode::Overview, "the sixth place is empty");

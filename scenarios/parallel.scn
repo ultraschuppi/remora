@@ -1,0 +1,137 @@
+# Many worktrees at once, each with an agent and what was started beside it. The first
+# terminal of a worktree is its large tile, the others stand small beside it (decision 91).
+# All names are made up.
+#
+# Image:  remora shot --scenario scenarios/parallel.scn --size 1600x900 --at 6000 --out parallel.png
+# Down from a large tile to the worktree under it:
+#   remora shot --scenario scenarios/parallel.scn --size 1600x900 --at 6000 --do "right down" --out down.png
+
+session shell 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ git fetch --all\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session cart-agent 80x20
+branch feat/cart
+@0 \e]0;cart: totals with tax\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/cart"}
+@0 \e[1m> show the tax in the cart totals\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/cart.md\n\e[32m●\e[0m Edit src/cart/mod.ts\n
+^+1500 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+
+session cart-shell 80x20
+branch feat/cart
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/cart"}
+@0 \e]0;npm test -- cart\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/cart\e[0m $ npm test -- cart\n\e[32mok\e[0m 41 passed\n
+
+session search-agent 80x20
+branch feat/search
+@0 \e]0;search: ranking by stock\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/search"}
+@0 \e[1m> rank what is in stock first\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/search.md\n\e[32m●\e[0m Edit src/search/mod.ts\n
+^+2500 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run make migrate\n\n  \e[1;33mAllow this command?\e[0m\n
+^+100 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session search-watch 80x20
+branch feat/search
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+@0 \e]0;cargo watch\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/search\e[0m $ cargo watch -x test\n[watching for changes]\n
+
+session search-shell 80x20
+branch feat/search
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/search\e[0m $ git log --oneline -3\n
+
+session mail-agent 80x20
+branch feat/mail
+@0 \e]0;mail: order receipts\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/mail"}
+@0 \e[1m> send a receipt for every order\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/mail.md\n\e[32m●\e[0m Edit src/mail/mod.ts\n
+^+2000 {"hook_event_name":"Stop"}
+@+0 Done. The tests pass.\n\n> 
+
+session login-agent 80x20
+branch feat/login
+@0 \e]0;login: passkeys\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/login"}
+@0 \e[1m> let people sign in with a passkey\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/login.md\n\e[32m●\e[0m Edit src/login/mod.ts\n
+^+1500 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+
+session login-shell 80x20
+branch feat/login
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/login"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/login\e[0m $ make dev\nlistening on :3000\n
+
+session login-logs 80x20
+branch feat/login
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/login"}
+@0 \e]0;tail dev.log\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/login\e[0m $ tail -f dev.log\nGET /login 200\n
+
+session login-db 80x20
+branch feat/login
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/login"}
+@0 \e]0;psql\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/login\e[0m $ psql shop_dev\nshop_dev=#\n
+
+session login-e2e 80x20
+branch feat/login
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/login"}
+@0 \e]0;playwright\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/login\e[0m $ npx playwright test login\n3 passed\n
+
+session stock-agent 80x20
+branch feat/stock
+@0 \e]0;stock: low stock mails\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/stock"}
+@0 \e[1m> mail the shop when stock runs low\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/stock.md\n\e[32m●\e[0m Edit src/stock/mod.ts\n
+^+1500 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+
+session returns-agent 80x20
+branch feat/returns
+@0 \e]0;returns: return labels\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/returns"}
+@0 \e[1m> print a label for a return\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/returns.md\n\e[32m●\e[0m Edit src/returns/mod.ts\n
+^+2000 {"hook_event_name":"Stop"}
+@+0 Done. The tests pass.\n\n> 
+
+session returns-shell 80x20
+branch feat/returns
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/returns"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/returns\e[0m $ git status -sb\n## feat/returns\n
+
+session prices-agent 80x20
+branch feat/prices
+@0 \e]0;prices: bulk prices\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/prices"}
+@0 \e[1m> prices by amount ordered\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/prices.md\n\e[32m●\e[0m Edit src/prices/mod.ts\n
+^+1500 {"hook_event_name":"PreToolUse","tool_name":"Edit"}
+
+session export-agent 80x20
+branch feat/export
+@0 \e]0;export: orders as CSV\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/export"}
+@0 \e[1m> export a month of orders as CSV\e[0m\n\n
+@+500 \e[32m●\e[0m Read docs/export.md\n\e[32m●\e[0m Edit src/export/mod.ts\n
+^+2500 {"hook_event_name":"PreToolUse","tool_name":"Bash"}
+@+0 \e[33m●\e[0m Run make migrate\n\n  \e[1;33mAllow this command?\e[0m\n
+^+100 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session export-shell 80x20
+branch feat/export
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/export"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/export\e[0m $ ls out/\norders-2027-01.csv\n
+
