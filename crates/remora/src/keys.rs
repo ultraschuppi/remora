@@ -50,55 +50,11 @@ pub fn wheel(screen: &vt100::Screen, lines: i32, cell: (u16, u16)) -> Option<Vec
 pub fn encode(ev: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<Vec<u8>> {
     let ctrl = mods.control_key();
     let alt = mods.alt_key();
-    let shift = mods.shift_key();
     // AltGr arrives as Ctrl+Alt on Windows; then the typed text is what counts.
     let altgr = ctrl && alt;
 
     if let Key::Named(named) = &ev.logical_key {
-        let arrow = |c: char| {
-            if app_cursor {
-                format!("\x1bO{c}")
-            } else {
-                format!("\x1b[{c}")
-            }
-        };
-        let s: String = match named {
-            NamedKey::Enter if shift || alt => "\x1b\r".into(),
-            NamedKey::Enter => "\r".into(),
-            NamedKey::Backspace if ctrl => "\x17".into(),
-            NamedKey::Backspace => "\x7f".into(),
-            NamedKey::Tab if shift => "\x1b[Z".into(),
-            NamedKey::Tab => "\t".into(),
-            NamedKey::Escape => "\x1b".into(),
-            NamedKey::Space if ctrl && !alt => "\0".into(),
-            NamedKey::Space => " ".into(),
-            NamedKey::ArrowUp => arrow('A'),
-            NamedKey::ArrowDown => arrow('B'),
-            NamedKey::ArrowRight if ctrl => "\x1b[1;5C".into(),
-            NamedKey::ArrowLeft if ctrl => "\x1b[1;5D".into(),
-            NamedKey::ArrowRight => arrow('C'),
-            NamedKey::ArrowLeft => arrow('D'),
-            NamedKey::Home => "\x1b[H".into(),
-            NamedKey::End => "\x1b[F".into(),
-            NamedKey::PageUp => "\x1b[5~".into(),
-            NamedKey::PageDown => "\x1b[6~".into(),
-            NamedKey::Insert => "\x1b[2~".into(),
-            NamedKey::Delete => "\x1b[3~".into(),
-            NamedKey::F1 => "\x1bOP".into(),
-            NamedKey::F2 => "\x1bOQ".into(),
-            NamedKey::F3 => "\x1bOR".into(),
-            NamedKey::F4 => "\x1bOS".into(),
-            NamedKey::F5 => "\x1b[15~".into(),
-            NamedKey::F6 => "\x1b[17~".into(),
-            NamedKey::F7 => "\x1b[18~".into(),
-            NamedKey::F8 => "\x1b[19~".into(),
-            NamedKey::F9 => "\x1b[20~".into(),
-            NamedKey::F10 => "\x1b[21~".into(),
-            NamedKey::F11 => "\x1b[23~".into(),
-            NamedKey::F12 => "\x1b[24~".into(),
-            _ => return None,
-        };
-        return Some(s.into_bytes());
+        return named_key(*named, mods, app_cursor).map(String::into_bytes);
     }
 
     if ctrl && !altgr {
@@ -240,9 +196,84 @@ fn digit(key: winit::keyboard::PhysicalKey) -> Option<usize> {
     keys.iter().position(|k| *k == code).map(|i| i + 1)
 }
 
+/// What a named key (Enter, arrows, F-keys and the like) sends to the program.
+fn named_key(named: NamedKey, mods: ModifiersState, app_cursor: bool) -> Option<String> {
+    let ctrl = mods.control_key();
+    let alt = mods.alt_key();
+    let shift = mods.shift_key();
+    let arrow = |c: char| {
+        if app_cursor {
+            format!("\x1bO{c}")
+        } else {
+            format!("\x1b[{c}")
+        }
+    };
+    Some(match named {
+        NamedKey::Enter if shift || alt => "\x1b\r".into(),
+        NamedKey::Enter => "\r".into(),
+        NamedKey::Backspace if ctrl => "\x17".into(),
+        // Option (Alt) works on words, as macOS terminals and readline expect (#129).
+        NamedKey::Backspace if alt => "\x1b\x7f".into(),
+        NamedKey::Backspace => "\x7f".into(),
+        NamedKey::Tab if shift => "\x1b[Z".into(),
+        NamedKey::Tab => "\t".into(),
+        NamedKey::Escape => "\x1b".into(),
+        NamedKey::Space if ctrl && !alt => "\0".into(),
+        NamedKey::Space => " ".into(),
+        NamedKey::ArrowUp => arrow('A'),
+        NamedKey::ArrowDown => arrow('B'),
+        NamedKey::ArrowRight if ctrl => "\x1b[1;5C".into(),
+        NamedKey::ArrowLeft if ctrl => "\x1b[1;5D".into(),
+        NamedKey::ArrowRight if alt => "\x1bf".into(),
+        NamedKey::ArrowLeft if alt => "\x1bb".into(),
+        NamedKey::ArrowRight => arrow('C'),
+        NamedKey::ArrowLeft => arrow('D'),
+        NamedKey::Home => "\x1b[H".into(),
+        NamedKey::End => "\x1b[F".into(),
+        NamedKey::PageUp => "\x1b[5~".into(),
+        NamedKey::PageDown => "\x1b[6~".into(),
+        NamedKey::Insert => "\x1b[2~".into(),
+        NamedKey::Delete => "\x1b[3~".into(),
+        NamedKey::F1 => "\x1bOP".into(),
+        NamedKey::F2 => "\x1bOQ".into(),
+        NamedKey::F3 => "\x1bOR".into(),
+        NamedKey::F4 => "\x1bOS".into(),
+        NamedKey::F5 => "\x1b[15~".into(),
+        NamedKey::F6 => "\x1b[17~".into(),
+        NamedKey::F7 => "\x1b[18~".into(),
+        NamedKey::F8 => "\x1b[19~".into(),
+        NamedKey::F9 => "\x1b[20~".into(),
+        NamedKey::F10 => "\x1b[21~".into(),
+        NamedKey::F11 => "\x1b[23~".into(),
+        NamedKey::F12 => "\x1b[24~".into(),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::wheel;
+    use super::{named_key, wheel};
+    use winit::keyboard::{ModifiersState, NamedKey};
+
+    #[test]
+    fn option_with_backspace_or_an_arrow_works_on_words() {
+        let alt = ModifiersState::ALT;
+        let key = |k, m| named_key(k, m, false).unwrap();
+        assert_eq!(key(NamedKey::Backspace, alt), "\x1b\x7f");
+        assert_eq!(key(NamedKey::ArrowLeft, alt), "\x1bb");
+        assert_eq!(key(NamedKey::ArrowRight, alt), "\x1bf");
+        // In application cursor mode too: a word is a word.
+        assert_eq!(named_key(NamedKey::ArrowLeft, alt, true).unwrap(), "\x1bb");
+        // Without Option they stay one character, and Ctrl keeps its own.
+        let none = ModifiersState::empty();
+        assert_eq!(key(NamedKey::Backspace, none), "\x7f");
+        assert_eq!(key(NamedKey::ArrowLeft, none), "\x1b[D");
+        assert_eq!(key(NamedKey::Backspace, ModifiersState::CONTROL), "\x17");
+        assert_eq!(
+            key(NamedKey::ArrowRight, ModifiersState::CONTROL),
+            "\x1b[1;5C"
+        );
+    }
 
     fn screen(setup: &[u8]) -> vt100::Parser {
         let n = |v| std::num::NonZeroU16::new(v).unwrap();
