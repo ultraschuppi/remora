@@ -189,6 +189,7 @@ Everything else goes to the program, as in any terminal.
 | `Shift+PageUp` / `Shift+PageDown` | scroll back and forth; typing returns to the end |
 | mouse wheel | scroll back, or to the program if it asks for the mouse |
 | `Ctrl` with `+`, `-`, `0` | text size |
+| `Alt` (macOS `Option`) with `Backspace`, `←`, `→` | delete or move by a word |
 | your system's dictation (macOS `Fn Fn`, Windows `Win+H`) | speak a prompt: the words show underlined at the cursor while you talk, then are typed in; you press `Enter` |
 
 Closing the window while agents are mid-turn asks first and names them: `y` quits, any
