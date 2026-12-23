@@ -55,6 +55,10 @@ type Drawn = (f32, f32, f32, f32, u16, u16);
 
 /// Behind marked text.
 const MARK: [u8; 3] = [0x5a, 0x8c, 0xd8];
+/// Words an input method is still putting together: plain text on a quiet ground, no
+/// light's colour, as they say nothing about the agent.
+const PREEDIT: [u8; 3] = [0xe6, 0xe6, 0xe6];
+const PREEDIT_BG: [u8; 3] = [0x38, 0x38, 0x42];
 
 fn light(state: State) -> [u8; 3] {
     match state {
@@ -618,6 +622,9 @@ pub struct Ui {
     pub browser_key: bool,
     /// Text marked in the terminal in focus.
     pub selection: Option<Span>,
+    /// What an input method is still putting together (dictation while you speak, or a
+    /// word being composed): drawn at the cursor of the terminal in focus, not yet sent.
+    pub preedit: Option<String>,
     /// Where the terminal in focus was last drawn: corner, cell size, rows and columns.
     term: std::cell::Cell<Option<Drawn>>,
     /// The line being typed into, while it is open.
@@ -664,6 +671,7 @@ impl Ui {
             toggle_key: "ctrl+tab",
             browser_key: false,
             selection: None,
+            preedit: None,
             term: std::cell::Cell::new(None),
             input: None,
             submitted: None,
@@ -1566,6 +1574,22 @@ impl Ui {
                     r.rect(x, y, w, tm.ch, MARK, 0.4);
                 }
             }
+            // Words an input method has not handed over yet sit on the cursor, underlined,
+            // so it is plain they are not in the terminal.
+            if let Some(text) = self.preedit.as_deref().filter(|t| !t.is_empty()) {
+                let mut at = (0, 0);
+                session.screen(&mut |s| at = s.cursor_position());
+                let (row, col) = at;
+                let (x, y) = (
+                    tx.round() + col as f32 * tm.cw,
+                    ty.round() + row as f32 * tm.ch,
+                );
+                let w = tm.cw * text.chars().count() as f32;
+                r.rect(x, y, w, tm.ch, PREEDIT_BG, 1.0);
+                r.text(x, y, px, PREEDIT, text);
+                let t = (px / 14.0).round().max(1.0);
+                r.rect(x, y + tm.ch - 2.0 * t, w, t, PREEDIT, 1.0);
+            }
         }
         // What has ended steps back, but stays readable.
         if state == State::Ended && z < 1.0 {
@@ -1576,6 +1600,13 @@ impl Ui {
 
     /// The cell of the terminal in focus under a point of the window, as row and column.
     /// Points outside count as the nearest cell. None before the first frame in focus.
+    /// Where a cell of the terminal in focus was drawn, in window pixels: so an input
+    /// method can put its own window beside the cursor.
+    pub fn cell_rect(&self, row: u16, col: u16) -> Option<(f32, f32, f32, f32)> {
+        let (ox, oy, cw, ch, _, _) = self.term.get().filter(|_| self.mode == Mode::Focus)?;
+        Some((ox + col as f32 * cw, oy + row as f32 * ch, cw, ch))
+    }
+
     pub fn cell_at(&self, x: f32, y: f32) -> Option<(u16, u16)> {
         let (ox, oy, cw, ch, rows, cols) = self.term.get().filter(|_| self.mode == Mode::Focus)?;
         let cell = |at: f32, size: f32, count: u16| {
