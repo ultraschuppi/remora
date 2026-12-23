@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState};
 use winit::window::{UserAttentionType, Window, WindowId};
@@ -79,6 +79,17 @@ impl App {
         }
     }
 
+    /// Tells the input method where the cursor is, so its window sits beside it.
+    fn place_ime(&self) {
+        let (Some(gpu), Some((x, y, w, h))) = (self.gpu.as_ref(), self.ctl.ime_area()) else {
+            return;
+        };
+        gpu.window.set_ime_cursor_area(
+            winit::dpi::PhysicalPosition::new(x, y),
+            winit::dpi::PhysicalSize::new(w, h),
+        );
+    }
+
     fn set_zoom(&mut self, zoom: f32) {
         self.ctl.set_zoom(zoom.clamp(0.5, 4.0));
         self.fit();
@@ -151,6 +162,8 @@ impl ApplicationHandler<()> for App {
             .with_title("remora")
             .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 760.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
+        // Text from input methods: the system's dictation, and composed characters.
+        window.set_ime_allowed(true);
         self.ctl.set_scale(window.scale_factor() as f32);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),
@@ -337,9 +350,24 @@ impl ApplicationHandler<()> for App {
                 }
                 self.redraw();
             }
+            WindowEvent::Ime(ime) => {
+                match ime {
+                    Ime::Commit(text) => {
+                        self.ctl.ime_commit(&text);
+                    }
+                    Ime::Preedit(text, _) => self.ctl.ime_preedit(&text),
+                    Ime::Enabled | Ime::Disabled => self.ctl.ime_preedit(""),
+                }
+                self.place_ime();
+                self.redraw();
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // Typing into a terminal counts too: a restart when idle waits for calm.
                 self.ctl.key_pressed();
+                // While an input method composes, the keys are its own.
+                if self.ctl.ui.preedit.is_some() {
+                    return;
+                }
                 if self.shortcut(&event) {
                     return;
                 }

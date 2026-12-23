@@ -558,3 +558,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
     (decision 70): the heading is there at once; `ctl` waits for the terminal (up to 10
     minutes, and its client waits past that) so its answer stays the same. No git
     progress percentage: `git worktree add` prints it only to a terminal.
+
+86. **Speaking to an agent goes through the system's dictation, and the user presses
+    Enter** (#125). The window accepts text from input methods (`set_ime_allowed`): a
+    committed text is typed into the terminal in focus, or into the open line, like keys;
+    words still being put together show underlined at the cursor on a grey ground, not a
+    light's colour, and keys wait while they do. remora records and transcribes nothing
+    itself, as the owner preferred: no microphone code, no model download, no audio
+    leaving the machine through remora. The owner asked for "sent at once", but remora
+    cannot know when someone has stopped speaking (dictation hands words over in pieces and
+    may still correct them), and an Enter it pressed itself would be a key it sent on its
+    own: a misheard sentence would run. So line breaks in dictated text become spaces and
+    Enter stays the user's. The overview drops dictated text, as its letters are commands.
+    The browser view is left out for now (a canvas takes no dictation without an HTML
+    field). Not verified here: real dictation on macOS and Windows.

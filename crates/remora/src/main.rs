@@ -220,6 +220,11 @@ fn shot(a: Args) -> Result<(), String> {
             if let Some(ms) = word.strip_prefix("wait:") {
                 now += ms.parse::<u64>().map_err(|_| format!("bad step {word}"))?;
                 player.advance(&ctl.hub, now);
+            } else if let Some(text) = word.strip_prefix("preedit:") {
+                // What an input method is still putting together; `_` stands for a space.
+                ctl.ime_preedit(&text.replace('_', " "));
+            } else if let Some(text) = word.strip_prefix("dictate:") {
+                ctl.ime_commit(&text.replace('_', " "));
             } else {
                 for cmd in Cmd::parse_steps(word)? {
                     ctl.apply(cmd, w, h);

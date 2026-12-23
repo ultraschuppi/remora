@@ -25,6 +25,17 @@ struct View {
     current: Option<u32>,
 }
 
+/// Where text from an input method went.
+#[derive(Debug, PartialEq)]
+pub enum ImeTo {
+    /// Into the open line.
+    Line,
+    /// Typed into this terminal, as this text.
+    Terminal(u32, String),
+    /// Nowhere: the overview, a question on screen, or nothing to type.
+    Nowhere,
+}
+
 pub struct Control {
     pub hub: Arc<Hub>,
     /// The view that takes the keys. In a split window the others stand in `rest`.
@@ -104,6 +115,49 @@ impl Control {
             crate::ui::clip(&session.title(), 40)
         ));
         Some(web.link(session.id))
+    }
+
+    /// Text an input method hands over: dictation, or a composed word. It goes where a
+    /// typed key would go, as if typed: into the open line, or into the terminal in focus,
+    /// with no Enter. The user's dictation shortcut, then their Enter, are the keys
+    /// (decision 86). Says where it went.
+    pub fn ime_commit(&mut self, text: &str) -> ImeTo {
+        self.key_pressed();
+        self.ui.preedit = None;
+        // Line breaks would submit; the user's Enter does that.
+        let text: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if text.is_empty() {
+            return ImeTo::Nowhere;
+        }
+        if self.ui.input.is_some() {
+            self.ui.paste(&text);
+            return ImeTo::Line;
+        }
+        if self.ui.mode != Mode::Focus || self.ui.asking() {
+            return ImeTo::Nowhere;
+        }
+        let Some(session) = self.selected() else {
+            return ImeTo::Nowhere;
+        };
+        self.ui.selection = None;
+        session.scroll(i32::MIN / 2);
+        session.write(text.as_bytes());
+        ImeTo::Terminal(session.id, text)
+    }
+
+    /// What an input method is still putting together; empty when it stopped.
+    pub fn ime_preedit(&mut self, text: &str) {
+        let shown = self.ui.mode == Mode::Focus && self.ui.input.is_none();
+        self.ui.preedit = (shown && !text.is_empty()).then(|| text.to_string());
+    }
+
+    /// The cursor of the terminal in focus, in window pixels, for the input method's window.
+    pub fn ime_area(&self) -> Option<(f32, f32, f32, f32)> {
+        let (row, col) = self.selected()?.with_screen(|s| s.cursor_position());
+        self.ui.cell_rect(row, col)
     }
 
     pub fn selected(&self) -> Option<Arc<Session>> {
@@ -1243,6 +1297,38 @@ $2000
         assert_eq!(back(), 0);
         run(&mut ctl, "scroll:99");
         assert_eq!(back(), 52);
+    }
+
+    #[test]
+    fn dictated_text_goes_where_a_key_would_and_never_presses_enter() {
+        let text = "session one 40x10\n@0 $ \n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        player.advance(&ctl.hub, 5000);
+        let id = ctl.hub.list()[0].id;
+        // In the overview letters are commands: dictation goes nowhere, and shows nowhere.
+        ctl.ime_preedit("fix the");
+        assert_eq!(ctl.ui.preedit, None);
+        assert_eq!(ctl.ime_commit("fix the tests"), ImeTo::Nowhere);
+        // In focus it is typed into the terminal, a line break turned into a space.
+        run(&mut ctl, "open");
+        ctl.ime_preedit("fix the");
+        assert_eq!(ctl.ui.preedit.as_deref(), Some("fix the"));
+        assert_eq!(
+            ctl.ime_commit("fix the tests\nplease"),
+            ImeTo::Terminal(id, "fix the tests please".into())
+        );
+        assert_eq!(ctl.ui.preedit, None);
+        // A dictation that stops shows nothing more.
+        ctl.ime_preedit("half");
+        ctl.ime_preedit("");
+        assert_eq!(ctl.ui.preedit, None);
+        assert_eq!(ctl.ime_commit(""), ImeTo::Nowhere);
+        // An open line takes it, on its line.
+        run(&mut ctl, "find");
+        assert_eq!(ctl.ime_commit("one"), ImeTo::Line);
+        assert_eq!(ctl.ui.input.as_ref().unwrap().text, "one");
     }
 
     #[test]
