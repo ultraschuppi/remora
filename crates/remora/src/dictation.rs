@@ -4,9 +4,10 @@
 //! 0.30's view answers `selectedRange` with `{NSNotFound, 0}`, "no insertion point", so
 //! pressing Fn Fn did nothing at all, while composed keys still came through. This puts the
 //! insertion point at the start of an empty text, `{0, 0}`, the one change that made the
-//! whole dictation arrive (seen on a Mac with a patched winit, decision 86). The words
-//! still go through winit's own input method events; nothing else is replaced. When winit
-//! answers this itself, this file goes.
+//! first part of dictation arrive (seen on a Mac with a patched winit, decision 86). Words
+//! that dictation inserts without marking them first, winit drops; `insert_text` below marks
+//! them. The words still go through winit's own input method events. When winit does both
+//! itself, this file goes.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
