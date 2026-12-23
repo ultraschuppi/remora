@@ -100,6 +100,9 @@ pub enum Mark {
     Off,
     Missing,
     Unknown,
+    /// An alert fires: its own shape, never a switch's `on` (#135).
+    Firing,
+    Quiet,
 }
 
 impl Mark {
@@ -110,6 +113,8 @@ impl Mark {
             Mark::Off => '\u{25cb}',
             Mark::Missing => '\u{2013}',
             Mark::Unknown => '?',
+            Mark::Firing => '\u{25b2}',
+            Mark::Quiet => '\u{25cb}',
         }
     }
 
@@ -120,6 +125,8 @@ impl Mark {
             Mark::Off => "off",
             Mark::Missing => "missing",
             Mark::Unknown => "unknown",
+            Mark::Firing => "firing",
+            Mark::Quiet => "quiet",
         }
     }
 
@@ -129,6 +136,8 @@ impl Mark {
             "some" => Mark::Some,
             "off" => Mark::Off,
             "missing" => Mark::Missing,
+            "firing" => Mark::Firing,
+            "quiet" => Mark::Quiet,
             _ => Mark::Unknown,
         }
     }

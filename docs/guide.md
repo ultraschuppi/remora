@@ -174,7 +174,8 @@ cannot know: a single sign-on about to end, a feature switch that changed. See
 
 A switch you pin to a worktree stays on its heading for as long as it is pinned: its name
 and a mark per stage (`●` on, `◐` some, `○` off, `–` missing, `?` unknown), `+2` for
-what does not fit. In focus, a band over the terminal names every stage.
+what does not fit. In focus, a band over the terminal names every stage. The alerts of a
+service can be pinned the same way: `▲` where one fires, `○` where all is quiet.
 
 ![pinned switches on the board](shots/pins.png)
 ![pinned switches in focus](shots/pins-focus.png)
