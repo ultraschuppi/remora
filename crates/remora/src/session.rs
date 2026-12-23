@@ -98,7 +98,6 @@ impl Shared {
     }
 }
 
-/// What agent hooks told about a session.
 impl Shared {
     /// A menu of Claude Code is open for the draft: a command (`/he`) or a file (`@sr`).
     fn menu_open(&self) -> bool {
@@ -108,6 +107,7 @@ impl Shared {
     }
 }
 
+/// What agent hooks told about a session.
 struct Agent {
     working: bool,
     /// Why the agent waits for the user, when it does.
