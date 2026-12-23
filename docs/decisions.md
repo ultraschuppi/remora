@@ -572,3 +572,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     Enter stays the user's. The overview drops dictated text, as its letters are commands.
     The browser view is left out for now (a canvas takes no dictation without an HTML
     field). Not verified here: real dictation on macOS and Windows.
+87. **Esc or Ctrl+C on a working agent ends its turn, unless Esc only closes a menu** (extends
+    78). Seen with Claude Code 2.1.357 and every hook event logged: Esc or Ctrl+C during a
+    plain turn shows "Interrupted" and runs no hook, so the tile stayed "working" until the
+    next prompt. The key now sets the agent idle. Esc with a slash or @ menu open (judged
+    from what the user typed since the last Enter, never from the screen) only closes the
+    menu, which does not stop the turn (seen), so the first Esc leaves it working; the
+    next one stops it. If this guesses wrong, the next hook corrects it.
+    Not verified: Ctrl+C with a menu open, and other dialogs (`/model`).
