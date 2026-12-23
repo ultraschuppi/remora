@@ -112,8 +112,48 @@ fn a_question_keeps_its_name_and_goes_when_the_user_cancels_it() {
         assert_eq!(session.state(), State::Idle, "{tool}");
         assert_eq!(session.note(), None);
     }
-    // Without a prompt, Esc says nothing about the turn.
-    session.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+}
+
+/// Claude Code runs no hook when Esc or Ctrl+C stops a turn, so the key ends it (#127).
+/// Esc that only closes a slash or @ menu does not stop anything.
+#[test]
+fn esc_or_ctrl_c_ends_a_working_turn_but_not_when_it_only_closes_a_menu() {
+    let hub = Hub::new(Clock::fixed(), || {});
+    Scenario::parse("session one\n@0 hi\n")
+        .unwrap()
+        .start(&hub)
+        .advance(&hub, 100);
+    let session = hub.list()[0].clone();
+    let work = || {
+        session.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        session.hook(r#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#);
+        assert_eq!(session.state(), State::Working);
+    };
+    for key in [&b"\x1b"[..], b"\x03"] {
+        work();
+        session.write(key);
+        assert_eq!(session.state(), State::Idle);
+        assert_eq!(session.note(), None);
+    }
+    // Typed text stays in the input; Esc still stops the turn.
+    work();
+    session.write(b"look");
     session.write(b"\x1b");
-    assert_eq!(session.state(), State::Working);
+    assert_eq!(session.state(), State::Idle);
+    // A menu is open: the first Esc closes it, the second stops the turn.
+    for typed in ["/he", "see @sr"] {
+        session.write(b"\x03");
+        work();
+        session.write(typed.as_bytes());
+        session.write(b"\x1b");
+        assert_eq!(session.state(), State::Working, "{typed}");
+        session.write(b"\x1b");
+        assert_eq!(session.state(), State::Idle, "{typed}");
+    }
+    // Sent text leaves no draft behind.
+    work();
+    session.write(b"/he");
+    session.write(b"\r");
+    session.write(b"\x1b");
+    assert_eq!(session.state(), State::Idle);
 }

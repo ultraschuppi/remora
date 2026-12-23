@@ -99,6 +99,15 @@ impl Shared {
 }
 
 /// What agent hooks told about a session.
+impl Shared {
+    /// A menu of Claude Code is open for the draft: a command (`/he`) or a file (`@sr`).
+    fn menu_open(&self) -> bool {
+        let word = self.draft.rsplit(' ').next().unwrap_or("");
+        !self.menu_shut
+            && (word.starts_with('@') || self.draft.starts_with('/') && !self.draft.contains(' '))
+    }
+}
+
 struct Agent {
     working: bool,
     /// Why the agent waits for the user, when it does.
@@ -154,6 +163,11 @@ struct Shared {
     making: Option<(String, u64)>,
     /// A command here pushed or worked on a pull request since its last lookup.
     pr_touched: bool,
+    /// What the user typed since the last Enter or Ctrl+C, to know when a slash or @ menu
+    /// is open: Esc then only closes it.
+    draft: String,
+    /// The menu of the draft was closed by Esc.
+    menu_shut: bool,
     parser: vt100::Parser<Titles>,
     subs: Vec<Sender<Msg>>,
     exited: bool,
@@ -262,6 +276,8 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         watchers: Vec::new(),
         dismissed: false,
         agent: None,
+        draft: String::new(),
+        menu_shut: false,
         cwd: None,
         branch: None,
         stated_branch: None,
@@ -443,17 +459,33 @@ impl Session {
         }
     }
 
-    /// Esc or Ctrl+C on an open prompt cancels it and ends the turn, and Claude Code runs
-    /// no hook for that: the key is all there is to see.
+    /// Esc or Ctrl+C ends the turn, and Claude Code runs no hook for that: the key is all
+    /// there is to see. It does not when Esc only closes a slash or @ menu.
     fn cancel_prompt(&self, bytes: &[u8]) {
-        if bytes != b"\x1b" && bytes != b"\x03" {
+        let mut s = self.shared.lock().unwrap();
+        let stop = bytes == b"\x03" || bytes == b"\x1b" && !s.menu_open();
+        if bytes == b"\x1b" && s.menu_open() {
+            s.menu_shut = true;
+        } else if bytes.first() != Some(&0x1b) {
+            s.menu_shut = false;
+            for c in String::from_utf8_lossy(bytes).chars() {
+                match c {
+                    '\r' | '\n' | '\x03' => s.draft.clear(),
+                    '\x7f' => {
+                        s.draft.pop();
+                    }
+                    c if !c.is_control() => s.draft.push(c),
+                    _ => {}
+                }
+            }
+        }
+        if !stop {
             return;
         }
-        let mut s = self.shared.lock().unwrap();
         let Some(agent) = &mut s.agent else {
             return;
         };
-        if agent.working && agent.need.is_some() {
+        if agent.working {
             agent.working = false;
             agent.need = None;
             agent.tool = None;
