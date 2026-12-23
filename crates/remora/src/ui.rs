@@ -2,8 +2,8 @@
 //! Both are the same card at different sizes, so moving between them is a zoom.
 
 use crate::board::{
-    items, launches, usd, Badge, Base, Cmd, Effect, Item, Launcher, Other, Parent, Span, State,
-    Tile, Tone, MODELS,
+    items, launches, usd, Badge, Base, Cmd, Effect, Item, Launcher, Other, Parent, Pin, Span,
+    State, Tile, Tone, MODELS,
 };
 use crate::render::{Renderer, DEFAULT_BG};
 
@@ -400,6 +400,93 @@ const WORD_TITLE_MIN: usize = 8;
 /// The room a heading keeps for its first team word, before the branch and the whole
 /// badge: what changed needs the user more than either.
 const WORD_ROOM: usize = 32;
+/// A pinned item's quiet word cuts its title to this, early: the marks stay whole, and
+/// the full title is in focus (#132).
+const QUIET_TITLE: usize = 16;
+/// The band in focus shows this many pinned items, then `+N more`.
+const BAND_MAX: usize = 3;
+
+/// What a heading says for the team in `room` characters, left to right, each with
+/// whether it is news: the words of news, then a quiet word for every other pinned item
+/// (`widget.…-header ●◐○`), then `+N` for what did not fit, with ` ?` when one of those
+/// is not known. A worktree with pins never shows less than that count.
+pub fn team_words(words: &[String], pins: &[Pin], room: usize) -> Vec<(String, bool)> {
+    let mut news_pins = pins.iter().filter(|p| p.news);
+    let mut entries: Vec<(String, bool, Option<&Pin>)> = words
+        .iter()
+        .map(|w| (w.clone(), true, news_pins.next()))
+        .collect();
+    for p in pins.iter().filter(|p| !p.news) {
+        let word = format!("{} {}", clip_middle(&p.title, QUIET_TITLE), p.marks());
+        entries.push((word, false, Some(p)));
+    }
+    let count = |rest: &[(String, bool, Option<&Pin>)]| {
+        let unknown = rest.iter().any(|(_, _, p)| p.is_some_and(|p| p.unknown()));
+        let text = format!("+{}{}", rest.len(), if unknown { " ?" } else { "" });
+        let news = rest.iter().any(|(_, news, _)| *news);
+        (text, news)
+    };
+    let mut out = Vec::new();
+    let mut left = room;
+    for (k, (word, news, _)) in entries.iter().enumerate() {
+        let rest = &entries[k + 1..];
+        // Room for the count of what would come after, as long as anything does.
+        let keep = match (pins.is_empty(), rest.is_empty()) {
+            (false, false) => count(rest).0.chars().count() + 2,
+            _ => 0,
+        };
+        let fitted = match news {
+            true => fit_word(word, left.saturating_sub(keep)),
+            false => (word.chars().count() <= left.saturating_sub(keep)).then(|| word.clone()),
+        };
+        let Some(word) = fitted else {
+            if !pins.is_empty() {
+                out.push(count(&entries[k..]));
+            }
+            return out;
+        };
+        left = left.saturating_sub(word.chars().count() + 2);
+        out.push((word, *news));
+    }
+    out
+}
+
+/// The room a heading keeps for the team before the branch and the whole badge: its
+/// first word (news, or else the first pinned item: the user pinned it), and the count
+/// of the rest.
+fn team_keep(words: &[String], pins: &[Pin]) -> usize {
+    let first = match words.first() {
+        Some(w) => w.chars().count().min(WORD_ROOM) + 2,
+        None => pins.first().map_or(0, |p| {
+            clip_middle(&p.title, QUIET_TITLE).chars().count() + p.marks().chars().count() + 3
+        }),
+    };
+    let rest = pins.len().max(words.len()).saturating_sub(1);
+    let count = match (pins.is_empty(), rest) {
+        (true, _) | (_, 0) => 0,
+        (false, n) => format!("+{n} ?").chars().count() + 2,
+    };
+    first + count
+}
+
+/// The pinned items the band in focus shows, news first and otherwise in the program's
+/// order, and how many more there are. `held` counts as news too.
+pub fn band_pins<'a>(
+    pins: &'a [Pin],
+    held: &std::collections::HashSet<String>,
+) -> (Vec<&'a Pin>, usize) {
+    let news = |p: &Pin| {
+        p.news
+            || p.cells
+                .iter()
+                .any(|c| c.news || held.contains(&format!("{}@{}", p.id, c.stage)))
+    };
+    let mut list: Vec<&Pin> = pins.iter().filter(|p| news(p)).collect();
+    list.extend(pins.iter().filter(|p| !news(p)));
+    let more = list.len().saturating_sub(BAND_MAX);
+    list.truncate(BAND_MAX);
+    (list, more)
+}
 
 /// One key of the bottom line: what to press and what it does there. When the line is
 /// too short, the highest `rank` gives way first. A `chord` is pressed with Ctrl+Shift;
@@ -625,6 +712,10 @@ pub struct Ui {
     /// What an input method is still putting together (dictation while you speak, or a
     /// word being composed): drawn at the cursor of the terminal in focus, not yet sent.
     pub preedit: Option<String>,
+    /// Stages that were news when the user came into focus on this worktree: they keep
+    /// the colour for news in the band until the user leaves, though looking has made
+    /// them seen (#132). `program/item@stage`.
+    held: (Option<String>, std::collections::HashSet<String>),
     /// Where the terminal in focus was last drawn: corner, cell size, rows and columns.
     term: std::cell::Cell<Option<Drawn>>,
     /// The line being typed into, while it is open.
@@ -672,6 +763,7 @@ impl Ui {
             browser_key: false,
             selection: None,
             preedit: None,
+            held: (None, std::collections::HashSet::new()),
             term: std::cell::Cell::new(None),
             input: None,
             submitted: None,
@@ -831,14 +923,59 @@ impl Ui {
         (28.0 * self.scale).round()
     }
 
+    /// The lines of the band in focus for the worktree with this group key: one per
+    /// pinned item shown, and one for `+N more`.
+    pub fn band_rows(&self, key: &str) -> usize {
+        let n = self.team.pins_of(key).len();
+        n.min(BAND_MAX) + usize::from(n > BAND_MAX)
+    }
+
+    fn band_line(&self) -> f32 {
+        (self.label_px() * 1.6).round()
+    }
+
+    /// The height of the band over the terminals in focus; none without pins.
+    pub fn band_h(&self, key: &str) -> f32 {
+        match self.band_rows(key) {
+            0 => 0.0,
+            n => n as f32 * self.band_line() + (8.0 * self.scale).round(),
+        }
+    }
+
+    /// Keeps the news of the worktree in focus (none on the board) for the band, from
+    /// the view the user saw on coming in: looking makes it seen at once.
+    pub fn hold_news(&mut self, key: Option<&str>) {
+        if self.held.0.as_deref() != key {
+            self.held = (key.map(str::to_string), Default::default());
+        }
+        let Some(key) = key else { return };
+        for p in self.team.pins_of(key) {
+            for c in p.cells.iter().filter(|c| c.news) {
+                self.held.1.insert(format!("{}@{}", p.id, c.stage));
+            }
+        }
+    }
+
+    /// The group key of the worktree in focus, if this view is in focus.
+    pub fn focus_key(&self, items: &[Item]) -> Option<String> {
+        let item = items
+            .get(self.cursor)
+            .filter(|_| self.mode == Mode::Focus)?;
+        Some(item.group.key.clone())
+    }
+
     /// The grid of each session: its column's when it stands beside others in focus, the
     /// whole window's otherwise, less the bottom line either way.
     pub fn grids(&self, r: &Renderer, w: f32, h: f32, items: &[Item]) -> Vec<(u16, u16)> {
-        let full = self.grid(r, w, h);
-        let mut grids = vec![full; items.len()];
+        // Less the band of its worktree's pinned items, where it has any.
+        let mut grids: Vec<(u16, u16)> = items
+            .iter()
+            .map(|i| self.grid(r, w, h - self.band_h(&i.group.key)))
+            .collect();
         let shown = self.shown(items);
         if shown.len() > 1 {
-            let stage = h - self.foot_h();
+            let band = self.band_h(&items[shown[0]].group.key);
+            let stage = h - self.foot_h() - band;
             for (k, col) in self.columns(w, stage, shown.len()).iter().enumerate() {
                 grids[shown[k]] = self.card_grid(r, col.w, col.h);
             }
@@ -1095,9 +1232,9 @@ impl Ui {
         let short = [short, number].into_iter().find(fits).flatten();
         let room = room.saturating_sub(len(&short));
         let words = self.team.words_of(&group.key);
-        let keep = words
-            .first()
-            .map_or(0, |w| w.chars().count().min(WORD_ROOM) + 2);
+        let pins = self.team.pins_of(&group.key);
+        // Never so much that the name goes below the stub one knows it by.
+        let keep = team_keep(words, pins).min(room.saturating_sub(name_len));
         let room = room.saturating_sub(keep);
         let branch_len = branch.as_ref().map_or(0, |b| b.chars().count() + 2);
         let (parent, name, _) = heading_fit(room, &group.name, parent, branch_len);
@@ -1137,14 +1274,13 @@ impl Ui {
                 end -= w + m.cw * 2.0;
             }
         }
-        // What the team programs say about it: news, never a light. The title gives way
-        // in the middle; what changed stays whole.
-        for word in words {
-            let room = ((end - x) / m.cw).max(0.0) as usize;
-            let Some(word) = fit_word(word, room) else {
-                break;
-            };
-            x += r.text(x, y, px, NEWS, &word) + m.cw * 2.0;
+        // What the team programs say about it: news, never a light, then each other
+        // pinned item quietly. The title gives way in the middle; what changed and the
+        // marks stay whole.
+        let room = ((end - x) / m.cw).max(0.0) as usize;
+        for (word, news) in team_words(words, pins, room) {
+            let color = if news { NEWS } else { DIM };
+            x += r.text(x, y, px, color, &word) + m.cw * 2.0;
         }
     }
 
@@ -1641,14 +1777,18 @@ impl Ui {
             return;
         }
         self.cursor = self.cursor.min(sessions.len() - 1);
+        let focus_key = self.focus_key(&list);
+        self.hold_news(focus_key.as_deref());
         let states: Vec<State> = list.iter().map(|i| i.state).collect();
         let plan = self.plan(&list, w, h);
-        // In focus the terminals get the window less the bottom line.
+        // In focus the terminals get the window less the bottom line, and less the band
+        // of their worktree's pinned items at the top.
+        let band = self.band_h(&list[self.cursor].group.key);
         let full = Rect {
             x: 0.0,
-            y: 0.0,
+            y: band,
             w,
-            h: h - self.foot_h(),
+            h: h - self.foot_h() - band,
         };
 
         if z < 1.0 {
@@ -1727,7 +1867,13 @@ impl Ui {
         }
         if z > 0.0 && states[self.cursor] != State::Dormant {
             let shown = self.shown(&list);
-            let cols = self.columns(w, full.h, shown.len());
+            let mut cols = self.columns(w, full.h, shown.len());
+            for c in &mut cols {
+                c.y += band;
+            }
+            if z >= 1.0 && band > 0.0 {
+                self.band(r, &list[self.cursor].group.key, w);
+            }
             // The selected one last: the cell under the mouse is its.
             let mut order: Vec<usize> = (0..shown.len()).collect();
             order.sort_by_key(|k| shown[*k] == self.cursor);
@@ -1757,6 +1903,44 @@ impl Ui {
         }
         if let Some(input) = &self.input {
             self.line(r, input, sessions, &list);
+        }
+    }
+
+    /// The band over the terminals in focus: each pinned item of the worktree with its
+    /// state on every stage, by name; news in its colour on its own stage (#132).
+    fn band(&self, r: &mut Renderer, key: &str, w: f32) {
+        let s = self.scale;
+        let px = self.label_px();
+        let m = r.metrics(px);
+        let line = self.band_line();
+        let pad = (12.0 * s).round();
+        r.rect(0.0, 0.0, w, self.band_h(key), BACKDROP, 1.0);
+        let (pins, more) = band_pins(self.team.pins_of(key), &self.held.1);
+        let title_w = pins
+            .iter()
+            .map(|p| p.title.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(40);
+        let mut y = (4.0 * s).round() + ((line - m.ch) / 2.0).round();
+        for p in &pins {
+            let mut x = pad;
+            let color = if p.news { TEXT } else { DIM };
+            r.text(x, y, px, color, &clip_middle(&p.title, title_w));
+            x += m.cw * (title_w + 3) as f32;
+            for c in &p.cells {
+                let held = self.held.1.contains(&format!("{}@{}", p.id, c.stage));
+                let color = if c.news || held { NEWS } else { DIM };
+                let cell = format!("{} {}", c.mark.glyph(), clip(&c.stage, 20));
+                if x + r.text_width(px, cell.chars().count()) > w - pad {
+                    break;
+                }
+                x += r.text(x, y, px, color, &cell) + m.cw * 2.0;
+            }
+            y += line;
+        }
+        if more > 0 {
+            r.text(pad, y, px, DIM, &format!("+{more} more"));
         }
     }
 
@@ -3467,5 +3651,96 @@ mod tests {
         assert_eq!(at(23_000), "fetching origin \u{b7}\u{b7}\u{b7} 23 s");
         // Same width as the dots move, so the time does not jump about.
         assert_eq!(at(0).chars().count() + 1, at(10_000).chars().count());
+    }
+
+    fn pin(id: &str, marks: &[crate::board::Mark], news: bool) -> Pin {
+        let stages = ["test", "staging", "live"];
+        Pin {
+            id: format!("acme/{id}"),
+            title: id.to_string(),
+            cells: marks
+                .iter()
+                .zip(stages)
+                .map(|(m, s)| crate::board::PinCell {
+                    stage: s.into(),
+                    mark: *m,
+                    news: false,
+                })
+                .collect(),
+            news,
+        }
+    }
+
+    #[test]
+    fn pinned_items_show_quietly_on_the_heading_and_never_down_to_nothing() {
+        use crate::board::Mark::{Missing, Off, On, Some as Part, Unknown};
+        let a = pin("widget.new-header", &[On, Part, Off], false);
+        let b = pin("widget.fast-search", &[On, Off, Missing], false);
+        let c = pin("widget.checkout-v2", &[Unknown, Unknown, Unknown], false);
+        let words = |room| {
+            let pins = [a.clone(), b.clone(), c.clone()];
+            team_words(&[], &pins, room)
+                .into_iter()
+                .map(|(w, _)| w)
+                .collect::<Vec<_>>()
+        };
+        // Room for all: the titles cut in the middle early, the marks whole.
+        assert_eq!(
+            words(200),
+            [
+                "widget.n…-header \u{25cf}\u{25d0}\u{25cb}",
+                "widget.f…-search \u{25cf}\u{25cb}\u{2013}",
+                "widget.c…kout-v2 ?"
+            ]
+        );
+        // Less room: what does not fit is counted, and the count says one is not known.
+        assert_eq!(
+            words(30),
+            ["widget.n…-header \u{25cf}\u{25d0}\u{25cb}", "+2 ?"]
+        );
+        // Hardly any: the count is the floor.
+        assert_eq!(words(5), ["+3 ?"]);
+        // No pins: news words alone, as before, and nothing when they do not fit.
+        let news = ["widget.new-header: staging some".to_string()];
+        assert_eq!(team_words(&news, &[], 4), Vec::<(String, bool)>::new());
+        // News first, in its colour; the quiet ones after it.
+        let mut n = a.clone();
+        n.news = true;
+        let shown = team_words(&news, &[b.clone(), n], 200);
+        assert_eq!(shown[0], (news[0].clone(), true));
+        assert!(!shown[1].1);
+    }
+
+    #[test]
+    fn the_band_puts_news_first_and_keeps_it_while_the_user_stays_in_focus() {
+        use crate::board::Mark::{Off, On};
+        let mut pins: Vec<Pin> = (1..=5)
+            .map(|k| pin(&format!("p{k}"), &[On, Off], false))
+            .collect();
+        pins[3].cells[1].news = true;
+        let held = std::collections::HashSet::new();
+        let (shown, more) = band_pins(&pins, &held);
+        let ids: Vec<&str> = shown.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(
+            (ids, more),
+            (vec!["p4", "p1", "p2"], 2),
+            "the rest keep their order"
+        );
+
+        // Coming into focus holds the news; looking then makes it seen.
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.team.pins.insert("k".into(), pins.clone());
+        ui.hold_news(Some("k"));
+        pins[3].cells[1].news = false;
+        ui.team.pins.insert("k".into(), pins.clone());
+        ui.hold_news(Some("k"));
+        let (shown, _) = band_pins(ui.team.pins_of("k"), &ui.held.1);
+        assert_eq!(shown[0].title, "p4", "still news in the band");
+        assert_eq!(ui.band_rows("k"), 4, "three lines and +2 more");
+        // Leaving focus lets it go.
+        ui.hold_news(None);
+        assert!(ui.held.1.is_empty());
+        assert_eq!(ui.band_rows("none"), 0);
+        assert_eq!(ui.band_h("none"), 0.0);
     }
 }

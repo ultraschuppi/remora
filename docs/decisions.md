@@ -591,3 +591,15 @@ Calls made by agents while building remora, newest last. One short entry each: w
     line kept holes. Seen with the real program in a pty: undone at once, no repaint; with
     2 ms between, a full one (idle; a busy one needs longer). Commands (side by side, text
     size) still take effect at once.
+89. **A pinned item always shows; news stands out from it** (#132, agreed with the ticket's
+    author; refines decision 65). With nothing shown, "nothing changed", "the pin did not
+    take" and "the program does not answer" looked the same, a light claiming more than
+    remora knew. The rule is now: only what the user pinned, and news apart from the rest.
+    No rows on the board (decision 53 holds there: rows per tile take terminal lines from
+    what says who needs you), but a quiet word per item on the heading: title cut early,
+    marks per stage that never give way, then `+N` (` ?` when one is not known) as a floor
+    that never goes. The first item keeps its room before the branch. The stages by name
+    only in focus, in a band over the terminals that takes their rows (a refit when it
+    grows or shrinks); it keeps news in its colour until the user leaves focus, since
+    looking makes it seen at once. No setting. Alerts come as their own kind later.
+    Not verified: a real program's board in daily use; the author will report on the ticket.

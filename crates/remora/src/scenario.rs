@@ -33,7 +33,10 @@
 //!                           time 0; a scenario never restarts anything)
 //! team {"header":["acme sso login ends in 40m: remora login acme-sso"],"words":{"header":["widget.x: staging some"]}}
 //!                           what team programs say, in place of asking any: header
-//!                           lines, and words for worktrees by their name
+//!                           lines, and words for worktrees by their name; `pins`
+//!                           gives a worktree's pinned items as `docs/team-programs.md`
+//!                           shows them: `{"id","title","news","cells":[{"stage",
+//!                           "state","news"}]}`
 //! ```
 //!
 //! Times work the same for all three kinds of line. Escapes in output text: `\e` (ESC),
@@ -422,9 +425,15 @@ impl Scenario {
                 .iter()
                 .map(|(name, w)| (crate::hub::group_key(&folder(name)), w.clone()))
                 .collect();
+            let pins = team
+                .pins
+                .iter()
+                .map(|(name, p)| (crate::hub::group_key(&folder(name)), p.clone()))
+                .collect();
             hub.show_team(crate::board::TeamView {
                 header: team.header.clone(),
                 words,
+                pins,
             });
         }
         if self.countdown {

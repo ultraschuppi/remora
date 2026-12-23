@@ -329,6 +329,17 @@ impl CellState {
         }
     }
 
+    fn mark(self) -> crate::board::Mark {
+        use crate::board::Mark;
+        match self {
+            CellState::On => Mark::On,
+            CellState::Off => Mark::Off,
+            CellState::Some => Mark::Some,
+            CellState::Missing => Mark::Missing,
+            CellState::Unknown => Mark::Unknown,
+        }
+    }
+
     fn word(self) -> &'static str {
         match self {
             CellState::On => "on",
@@ -544,6 +555,25 @@ fn switch_word(program: &str, s: &Switch, seen: &Seen, news: bool) -> Option<Str
     (unknown && news).then(|| format!("{}: ?", s.title))
 }
 
+/// A pinned switch as the screen shows it: every stage, news marked where it is.
+fn switch_pin(program: &str, s: &Switch, seen: &Seen, news: bool) -> crate::board::Pin {
+    let cells = s
+        .cells
+        .iter()
+        .map(|c| crate::board::PinCell {
+            stage: c.stage.clone(),
+            mark: c.state.mark(),
+            news: c.pending || (c.state != CellState::Unknown && seen.is_new(program, &s.id, c)),
+        })
+        .collect();
+    crate::board::Pin {
+        id: format!("{program}/{}", s.id),
+        title: s.title.clone(),
+        cells,
+        news,
+    }
+}
+
 /// What a program is known to say, run by run.
 #[derive(Default)]
 struct State {
@@ -570,6 +600,8 @@ pub struct Team {
     broken: bool,
     /// The words of each worktree, by its path as sent.
     words: HashMap<String, Vec<String>>,
+    /// The pinned items of each worktree, by its path as sent.
+    pins: HashMap<String, Vec<crate::board::Pin>>,
 }
 
 pub use crate::board::TeamView as View;
@@ -749,6 +781,7 @@ impl Team {
 
     fn reword(&mut self) {
         let mut words: HashMap<String, Vec<String>> = HashMap::new();
+        let mut pins: HashMap<String, Vec<crate::board::Pin>> = HashMap::new();
         for s in &mut self.states {
             let Some(p) = &s.program else { continue };
             let mut news = HashSet::new();
@@ -756,24 +789,38 @@ impl Team {
                 Some(items) => {
                     for i in items {
                         let had = s.news.contains(&i.id);
-                        if let Some(w) = switch_word(&p.id, i, &self.seen, had) {
+                        let word = switch_word(&p.id, i, &self.seen, had);
+                        let pin = switch_pin(&p.id, i, &self.seen, word.is_some());
+                        pins.entry(i.worktree.clone()).or_default().push(pin);
+                        if let Some(w) = word {
                             news.insert(i.id.clone());
                             words.entry(i.worktree.clone()).or_default().push(w);
                         }
                     }
                 }
-                // The call failed: what had a word says `?`, never its last word.
+                // The call failed: what had a word says `?`, never its last word; every
+                // pin stays, with nothing known.
                 None => {
-                    for i in s.last_items.iter().filter(|i| s.news.contains(&i.id)) {
-                        news.insert(i.id.clone());
-                        let w = format!("{}: ?", i.title);
-                        words.entry(i.worktree.clone()).or_default().push(w);
+                    for i in &s.last_items {
+                        let had = s.news.contains(&i.id);
+                        let mut pin = switch_pin(&p.id, i, &Seen::default(), had);
+                        for c in &mut pin.cells {
+                            c.mark = crate::board::Mark::Unknown;
+                            c.news = false;
+                        }
+                        pins.entry(i.worktree.clone()).or_default().push(pin);
+                        if had {
+                            news.insert(i.id.clone());
+                            let w = format!("{}: ?", i.title);
+                            words.entry(i.worktree.clone()).or_default().push(w);
+                        }
                     }
                 }
             }
             s.news = news;
         }
         self.words = words;
+        self.pins = pins;
     }
 
     /// The command for `remora login ID`, and the program's id.
@@ -833,6 +880,7 @@ impl Team {
         View {
             header,
             words: self.words.clone(),
+            pins: self.pins.clone(),
         }
     }
 }
@@ -1065,6 +1113,71 @@ mod tests {
         assert!(words(&team).is_empty());
         team.take_items("acme", items(cells("some", "17T14:00:00")), &asked);
         assert!(words(&team).is_empty());
+    }
+
+    #[test]
+    fn a_pinned_switch_is_always_shown_with_every_stage_and_a_failure_as_unknown() {
+        use crate::board::Mark;
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        let cells = json!([
+            {"stage": "test", "state": "on", "changed_at": "2026-12-10T08:00:00Z"},
+            {"stage": "staging", "state": "some", "changed_at": "2026-12-11T08:00:00Z"},
+            {"stage": "live", "state": "missing"}
+        ]);
+        let pins = |team: &Team| {
+            team.view()
+                .pins
+                .get("/w/header")
+                .cloned()
+                .unwrap_or_default()
+        };
+        // A new pin: nothing is news, and it shows all the same (#132).
+        team.take_items("acme", items(cells.clone()), &asked);
+        let shown = pins(&team);
+        assert_eq!(shown.len(), 1, "the unknown kind and the stray stay out");
+        let marks: Vec<Mark> = shown[0].cells.iter().map(|c| c.mark).collect();
+        assert_eq!(marks, [Mark::On, Mark::Some, Mark::Missing]);
+        assert_eq!(shown[0].marks(), "\u{25cf}\u{25d0}\u{2013}");
+        assert!(!shown[0].news && shown[0].cells.iter().all(|c| !c.news));
+        assert!(words(&team).is_empty());
+        // The program fails: the pin stays, with nothing known, never its last state.
+        team.take_items("acme", Reply::Failed, &asked);
+        let shown = pins(&team);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].marks(), "?");
+        assert!(shown[0].cells.iter().all(|c| c.mark == Mark::Unknown));
+        assert!(
+            words(&team).is_empty(),
+            "no news before, so no word of news"
+        );
+    }
+
+    #[test]
+    fn a_pinned_switch_marks_news_on_its_own_stage() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        let cells = |when: &str, pending: bool| {
+            json!([
+                {"stage": "test", "state": "on", "changed_at": "2026-12-10T08:00:00Z"},
+                {"stage": "staging", "state": "on", "changed_at": when},
+                {"stage": "live", "state": "off", "pending": pending}
+            ])
+        };
+        team.take_items("acme", items(cells("2026-12-11T08:00:00Z", false)), &asked);
+        team.take_items("acme", items(cells("2026-12-17T08:00:00Z", true)), &asked);
+        let pin = &team.view().pins["/w/header"][0];
+        assert!(pin.news);
+        let news: Vec<bool> = pin.cells.iter().map(|c| c.news).collect();
+        assert_eq!(
+            news,
+            [false, true, true],
+            "changed on staging, a request waits on live"
+        );
+        team.look(&|w| w == "/w/header");
+        let pin = &team.view().pins["/w/header"][0];
+        assert!(!pin.cells[1].news, "seen");
+        assert!(pin.cells[2].news, "a request waits until it is done");
     }
 
     #[test]

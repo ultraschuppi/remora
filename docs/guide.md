@@ -172,6 +172,13 @@ cannot know: a single sign-on about to end, a feature switch that changed. See
 
 ![team program notes](shots/team.png)
 
+A switch you pin to a worktree stays on its heading for as long as it is pinned: its name
+and a mark per stage (`●` on, `◐` some, `○` off, `–` missing, `?` unknown), `+2` for
+what does not fit. In focus, a band over the terminal names every stage.
+
+![pinned switches on the board](shots/pins.png)
+![pinned switches in focus](shots/pins-focus.png)
+
 ## When remora is not in front
 
 The window and browser tab are named after who waits: `2 need you · remora`. When one

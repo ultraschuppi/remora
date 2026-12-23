@@ -1,0 +1,25 @@
+# Pinned switches (#132): always shown, quietly, with their state per stage. A word of
+# news stands out in its colour; in focus each pinned item shows its stages by name.
+# All names are made up.
+#
+# Images: remora shot --scenario scenarios/pins.scn --at 2000 --out pins.png
+#         remora shot --scenario scenarios/pins.scn --at 2000 --view focus --out pins-focus.png
+
+team {"header":[],"words":{"header":["widget.new-header: staging some"]},"pins":{"header":[{"id":"acme/widget.new-header","title":"widget.new-header","news":true,"cells":[{"stage":"test","state":"on"},{"stage":"staging","state":"some","news":true},{"stage":"live","state":"off"}]},{"id":"acme/widget.fast-search","title":"widget.fast-search","news":false,"cells":[{"stage":"test","state":"on"},{"stage":"staging","state":"off"},{"stage":"live","state":"missing"}]}],"invoices":[{"id":"acme/billing.splitInvoices","title":"billing.splitInvoices","news":false,"cells":[{"stage":"test","state":"on"},{"stage":"staging","state":"on"},{"stage":"live","state":"off"}]},{"id":"acme/billing.newTaxRules","title":"billing.newTaxRules","news":false,"cells":[{"stage":"test","state":"unknown"},{"stage":"staging","state":"unknown"},{"stage":"live","state":"unknown"}]},{"id":"acme/billing.pdfV3","title":"billing.pdfV3","news":false,"cells":[{"stage":"test","state":"on"},{"stage":"staging","state":"some"},{"stage":"live","state":"off"}]}]}}
+
+session header 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/header"}
+branch feat/header
+%0 {"number":41,"state":"merged","deployed":{"on":"staging"}}
+@0 \e[1m> make the header sticky\e[0m\n\nMerged. The switch is on for some users on staging.\n
+
+session invoices 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/invoices"}
+branch feat/invoices
+%0 {"number":42,"state":"open","checks":"passing"}
+@0 \e[1m> split invoices\e[0m\n\nOn in test and staging.\n
+
+session search 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+branch feat/search
+@0 \e[1m> index titles\e[0m\n\nNothing pinned here.\n
