@@ -7,7 +7,10 @@
 //! first part of dictation arrive (seen on a Mac with a patched winit, decision 86). Words
 //! that dictation inserts without marking them first, winit drops; `insert_text` below marks
 //! them. The words still go through winit's own input method events. When winit does both
-//! itself, this file goes.
+//! itself, those parts go.
+//!
+//! macOS also has to find remora's window, which it does by the app's bundle identifier;
+//! `name_process` gives remora one.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
@@ -81,6 +84,62 @@ extern "C" fn insert_text(view: *mut AnyObject, cmd: Sel, text: *mut AnyObject, 
             type Original = extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, Range);
             std::mem::transmute::<Imp, Original>(*original)(view, cmd, text, replace);
         }
+    }
+}
+
+/// The identifier macOS knows this process by.
+const BUNDLE_ID: &std::ffi::CStr = c"dev.remora.remora";
+
+/// Gives this process a bundle identifier. macOS's dictation looks up the app that takes the
+/// words by that name, to find the window with the insertion point; remora is a bare program
+/// without one, so dictation searched for 6 seconds and gave up without showing its
+/// microphone (seen on a second display). Only a program started from inside an `.app` folder
+/// gets one by itself; an Info.plist inside the program is not enough (tried).
+///
+/// The call is not in Apple's headers, so it is looked up by name: where it is missing,
+/// nothing happens. Call before the window exists, as dictation asks for the name when the
+/// window first takes the keys.
+pub fn name_process() {
+    use std::ffi::{c_char, c_int, c_void};
+    extern "C" {
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    type Current = extern "C" fn() -> *const c_void;
+    type SetItem = extern "C" fn(
+        c_int,
+        *const c_void,
+        *const AnyObject,
+        *const AnyObject,
+        *mut *const c_void,
+    ) -> c_int;
+    const RTLD_DEFAULT: isize = -2;
+    const DEFAULT_SESSION: c_int = -2;
+    // SAFETY: the signatures are those WebKit declares for these functions, tried on macOS 26;
+    // each is called only when found. NSString is a CFString.
+    unsafe {
+        let everywhere = RTLD_DEFAULT as *mut c_void;
+        let current = dlsym(everywhere, c"_LSGetCurrentApplicationASN".as_ptr());
+        let set = dlsym(everywhere, c"_LSSetApplicationInformationItem".as_ptr());
+        let Some(strings) = AnyClass::get("NSString") else {
+            return;
+        };
+        if current.is_null() || set.is_null() {
+            return;
+        }
+        let this = std::mem::transmute::<*mut c_void, Current>(current)();
+        if this.is_null() {
+            return;
+        }
+        let key: *mut AnyObject =
+            msg_send![strings, stringWithUTF8String: c"CFBundleIdentifier".as_ptr()];
+        let id: *mut AnyObject = msg_send![strings, stringWithUTF8String: BUNDLE_ID.as_ptr()];
+        std::mem::transmute::<*mut c_void, SetItem>(set)(
+            DEFAULT_SESSION,
+            this,
+            key,
+            id,
+            std::ptr::null_mut(),
+        );
     }
 }
 
