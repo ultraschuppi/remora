@@ -624,3 +624,18 @@ Calls made by agents while building remora, newest last. One short entry each: w
     can: "could not ask" must never look like "quiet". The program smooths flapping,
     since it knows its alerts; remora shows what it is told. Still no red (decision 15).
     Built from replies the author wrote by hand; real recorded ones are to follow.
+91. **The first terminal of a worktree is its large tile** (the owner's idea, for boards
+    with many worktrees at once). With every tile the same size, a board of nine worktrees
+    was twenty tiles of equal weight, and the shells beside an agent took as much room as
+    the agent. Now the first terminal spans two small tiles each way; the others fill the
+    two rows beside it, then whole rows below. One size for every lead, so the board is
+    still a grid, and a worktree with one terminal looks as before (the lead keeps the
+    old bounds: at most half the window wide). "First" is the order on the board, which
+    never moves (decision 33): no guessing which terminal is the agent, and no tile that
+    grows when its state changes. No setting. Small tiles are true miniatures still
+    (decision 6), often too small to read; their light, border and title say what they
+    did before. So on a narrow tile the label gives way to the title a piece at a time
+    (`working · Edit · ~$1.20`, `working`, then nothing: the light says it); only why a
+    terminal needs you beats its title. Up and down now go to what stands wholly over
+    or under a tile, the one most in line with it, since rows no longer line up.
+    Not verified: real key events in the window.

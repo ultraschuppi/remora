@@ -8,7 +8,8 @@ a glance which one needs you, and gets you there with one key.
 Every terminal is a tile with a light: **red** an agent waits for you (a question, a
 permission), **yellow** working, **blue** finished and not looked at yet, **grey** idle or
 ended. Tiles are grouped by git worktree; a worktree's heading carries its number, branch
-and pull request.
+and pull request. The first terminal of a worktree is its large tile, the ones started
+beside it stand small next to it: one tile to find per piece of work.
 
 The pictures here come from [`scenarios/tour.scn`](scenarios/tour.scn), a made-up setup:
 a "shop" repository with work in four worktrees.

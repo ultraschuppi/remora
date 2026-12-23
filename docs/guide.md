@@ -81,6 +81,12 @@ changes pauses it, and the header says why. It never switches a branch.
   those made with `w`, those a remora terminal worked in, and those you brought in with
   find. Others are only counted in the header (`297 other worktrees: / to find`).
   `--all-worktrees` shows every one.
+- **The large tile:** the first terminal of a worktree is drawn large, those started
+  after it small beside it, so each piece of work has one tile to find. On a small tile
+  the title wins over the state's words; its light and border still say the state. Up
+  and down go to the tile over or under the selected one.
+
+  ![many worktrees, each with one large tile](shots/parallel.png)
 - **Nesting:** a worktree made off another stands under it, and its heading names it
   (`beta › gamma`). remora learns this from `w`, from an agent's `git worktree add`, from
   folders inside folders, or from names (`shop-auth-tests` under `shop-auth`). `p` on the
