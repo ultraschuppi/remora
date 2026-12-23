@@ -579,7 +579,15 @@ Calls made by agents while building remora, newest last. One short entry each: w
     winit drops `insertText:` when no marked text came first, and dictation can insert
     that way. `dictation.rs` now marks the words first, except while a key is handled
     (else typed keys would come twice). Tried on a Mac: dictation fails without this and
-    works with it, and typing still comes once.
+    works with it, and typing still comes once. It still showed no microphone on a second
+    display: macOS finds the window that takes the words by the app's bundle identifier,
+    and a bare program has none, so it searched for 6 seconds and gave up (seen in its log
+    and by reading its search). `dictation.rs` gives the process one at start, with a call
+    that is not in Apple's headers and is skipped where it is missing; chosen over an
+    `.app` folder, which every way of starting and updating remora would have to go
+    through. An Info.plist inside the program was tried and is not enough. The cursor's
+    place is now told with every frame, not only after the first words, so the microphone
+    stands beside the cursor.
 87. **Esc or Ctrl+C on a working agent ends its turn, unless Esc only closes a menu** (extends
     78). Seen with Claude Code 2.1.357 and every hook event logged: Esc or Ctrl+C during a
     plain turn shows "Interrupted" and runs no hook, so the tile stayed "working" until the

@@ -35,6 +35,8 @@ struct App {
     /// The window's current name, and whether the user is in it.
     title: String,
     focused: bool,
+    /// Where the input method was last told the cursor is.
+    ime_area: Option<(f32, f32, f32, f32)>,
 }
 
 impl App {
@@ -84,11 +86,22 @@ impl App {
         }
     }
 
-    /// Tells the input method where the cursor is, so its window sits beside it.
-    fn place_ime(&self) {
-        let (Some(gpu), Some((x, y, w, h))) = (self.gpu.as_ref(), self.ctl.ime_area()) else {
+    /// Tells the input method where the cursor is, so its window (dictation's microphone)
+    /// sits beside it. Called with every frame, as it is wanted before the first word. With
+    /// no terminal in focus, that is the bottom line.
+    fn place_ime(&mut self) {
+        let Some(gpu) = self.gpu.as_ref() else {
             return;
         };
+        let area = self.ctl.ime_area().unwrap_or_else(|| {
+            let line = 20.0 * self.ctl.ui.scale;
+            (line, gpu.size().1 - 2.0 * line, line / 2.0, line)
+        });
+        if self.ime_area == Some(area) {
+            return;
+        }
+        self.ime_area = Some(area);
+        let (x, y, w, h) = area;
         gpu.window.set_ime_cursor_area(
             winit::dpi::PhysicalPosition::new(x, y),
             winit::dpi::PhysicalSize::new(w, h),
@@ -163,6 +176,8 @@ impl ApplicationHandler<()> for App {
         if self.gpu.is_some() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        crate::dictation::name_process();
         let attrs = Window::default_attributes()
             .with_title("remora")
             .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 760.0));
@@ -375,7 +390,6 @@ impl ApplicationHandler<()> for App {
                     Ime::Preedit(text, _) => self.ctl.ime_preedit(&text),
                     Ime::Enabled | Ime::Disabled => self.ctl.ime_preedit(""),
                 }
-                self.place_ime();
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -419,6 +433,7 @@ impl ApplicationHandler<()> for App {
                     let ms = start.elapsed().as_secs_f32() * 1000.0;
                     self.ctl.hub.frame_drawn(ms);
                 }
+                self.place_ime();
             }
             _ => {}
         }
@@ -486,6 +501,7 @@ pub fn run(
         drag_from: None,
         title: "remora".into(),
         focused: true,
+        ime_area: None,
     };
     app.ctl.ui.browser_key = app.web.is_some();
     let hub = app.ctl.hub.clone();
