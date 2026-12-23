@@ -2256,7 +2256,7 @@ fn plain(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::board::{Base, State};
 
@@ -3370,7 +3370,10 @@ mod tests {
     }
 
     /// A stand-in for Claude Code that takes any arguments and runs until killed.
-    fn lasting_agent() -> Vec<String> {
+    ///
+    /// Not the user's shell: bash and zsh refuse `--settings` and end at once, and a
+    /// terminal that ended is not written down, so a test would race that end.
+    pub(crate) fn lasting_agent() -> Vec<String> {
         let words: &[&str] = if cfg!(windows) {
             &["cmd", "/k", "rem"]
         } else {
@@ -3484,10 +3487,9 @@ mod tests {
 
     #[test]
     fn an_agent_is_started_with_its_conversation() {
-        // A stand-in for Claude Code that only shows how it was called.
+        // A stand-in for Claude Code that stays, to see how it was called.
         let hub = Hub::with_hooks(Clock::real(), || {});
-        let echo = default_command();
-        hub.set_agent_program(Some(vec![echo[0].clone()]));
+        hub.set_agent_program(Some(lasting_agent()));
         let session = hub
             .spawn_agent_resuming(None, Some("abc-123"), Some("haiku"))
             .unwrap();
@@ -3539,8 +3541,8 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "start"]);
 
         let hub = Hub::with_hooks(Clock::real(), || {});
-        // A stand-in for Claude Code, to see how it is called.
-        hub.set_agent_program(Some(vec![default_command()[0].clone()]));
+        // A stand-in for Claude Code that stays, to see how it is called.
+        hub.set_agent_program(Some(lasting_agent()));
         let first = hub.spawn(&[], Some(&main)).unwrap();
 
         // Off the main worktree, with a prompt: an agent in a worktree of its own.

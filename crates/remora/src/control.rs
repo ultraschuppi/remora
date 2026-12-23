@@ -1798,9 +1798,8 @@ worktree spare spike/search
         std::fs::create_dir_all(&here).unwrap();
         std::fs::create_dir_all(&bare).unwrap();
         let hub = Hub::with_hooks(Clock::real(), || {});
-        // A stand-in for Claude Code that only shows how it was called.
-        let echo = crate::session::default_command();
-        hub.set_agent_program(Some(vec![echo[0].clone()]));
+        // A stand-in for Claude Code that stays, to see how it was called.
+        hub.set_agent_program(Some(crate::hub::tests::lasting_agent()));
         hub.spawn(&[], Some(&here)).unwrap();
         hub.add_dormant(&bare, None);
         let mut ctl = Control::new(hub, Mode::Overview);
@@ -2042,9 +2041,8 @@ worktree spare spike/search
         let here = root.join("shop");
         std::fs::create_dir_all(&here).unwrap();
         let hub = Hub::with_hooks(Clock::real(), || {});
-        // A stand-in for Claude Code that only shows how it was called.
-        let echo = crate::session::default_command();
-        hub.set_agent_program(Some(vec![echo[0].clone()]));
+        // A stand-in for Claude Code that stays, to see how it was called.
+        hub.set_agent_program(Some(crate::hub::tests::lasting_agent()));
         hub.spawn(&[], Some(&here)).unwrap();
         hub.set_launchers(crate::board::Launcher::parse_all(&serde_json::json!([
             {"label": "Help", "match": "https://chat.example.com/t/", "prompt": "/thread-helper {url}"},
