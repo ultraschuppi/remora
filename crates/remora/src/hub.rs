@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use crate::board::{Group, Parent};
+use crate::board::{Group, Parent, State};
 use crate::git;
 use crate::hooks;
 use crate::session::{default_command, Clock, Kind, Session};
@@ -861,6 +861,29 @@ impl Hub {
             .collect();
         sorted.sort_by_key(|(at, _)| *at);
         *list = sorted.into_iter().map(|(_, s)| s).collect();
+    }
+
+    /// Moves a terminal so many places along its worktree; the first one is the large
+    /// tile on the board. Never past the worktree's ends, never a tile without a
+    /// terminal. The order is what `saved` writes, so it is kept for the next start.
+    pub fn move_session(&self, id: u32, step: i32) -> bool {
+        let mut list = self.sessions.lock().unwrap();
+        let Some(from) = list.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        let key = list[from].group().key;
+        let ours = |s: &Arc<Session>| s.group().key == key && s.state() != State::Dormant;
+        let run: Vec<usize> = (0..list.len()).filter(|i| ours(&list[*i])).collect();
+        let at = run.iter().position(|i| *i == from);
+        let to = at.and_then(|at| run.get((at as i32 + step).max(0) as usize).copied());
+        match to.filter(|to| *to != from && ours(&list[from])) {
+            Some(to) => {
+                let session = list.remove(from);
+                list.insert(to, session);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn list(&self) -> Vec<Arc<Session>> {
@@ -3168,6 +3191,42 @@ mod tests {
         let asked = asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
         assert!(!asked.iter().any(|d| git::same_dir(d, &new)));
+    }
+
+    #[test]
+    fn a_terminal_moves_along_its_worktree_and_the_order_is_written_down() {
+        let root = std::env::temp_dir().join(crate::test_dir()).join("move");
+        let _ = std::fs::remove_dir_all(&root);
+        let (a, b) = (root.join("a"), root.join("b"));
+        for dir in [&a, &b] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let hub = Hub::new(Clock::real(), || {});
+        let shell = hub.spawn(&[], Some(&a)).unwrap();
+        let agent = hub.spawn(&[], Some(&a)).unwrap();
+        agent.hook(r#"{"hook_event_name":"UserPromptSubmit","session_id":"abc-123"}"#);
+        let other = hub.spawn(&[], Some(&b)).unwrap();
+        hub.regroup();
+        let order = |hub: &Hub| hub.list().iter().map(|s| s.id).collect::<Vec<u32>>();
+        assert_eq!(order(&hub), [shell.id, agent.id, other.id]);
+        // The agent becomes the first of its worktree.
+        assert!(hub.move_session(agent.id, -1));
+        assert_eq!(order(&hub), [agent.id, shell.id, other.id]);
+        // Not past the worktree's ends, and never into another worktree.
+        assert!(!hub.move_session(agent.id, -1));
+        assert!(!hub.move_session(shell.id, 1));
+        assert!(!hub.move_session(other.id, -1));
+        assert!(!hub.move_session(9999, 1));
+        assert_eq!(order(&hub), [agent.id, shell.id, other.id]);
+        // Regrouping keeps it, and the next start gets the terminals in this order.
+        hub.regroup();
+        assert_eq!(order(&hub), [agent.id, shell.id, other.id]);
+        let saved: Value = serde_json::from_str(&hub.saved()).unwrap();
+        assert_eq!(saved["sessions"][0]["resume"], "abc-123");
+        assert_eq!(saved["sessions"][1]["agent"], false);
+        for s in hub.list() {
+            s.kill();
+        }
     }
 
     #[test]

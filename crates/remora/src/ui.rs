@@ -692,6 +692,18 @@ fn terminals_beside(items: &[Item], c: usize) -> usize {
         .count()
 }
 
+/// Where a step along its worktree takes the terminal at `c`: the place among the
+/// worktree's terminals so many on, if there is one. Tiles without a terminal stay.
+fn moved(items: &[Item], c: usize, step: i32) -> Option<usize> {
+    let here = items.get(c).filter(|i| i.state != State::Dormant)?;
+    let run: Vec<usize> = (0..items.len())
+        .filter(|i| items[*i].group.key == here.group.key && items[*i].state != State::Dormant)
+        .collect();
+    let at = run.iter().position(|i| *i == c)? as i32 + step;
+    let to = *run.get(usize::try_from(at).ok()?)?;
+    (to != c).then_some(to)
+}
+
 /// The keys of an open line: every other key is text.
 fn line_keys(input: &Input) -> Vec<Hint> {
     let paste = hint("ctrl+v", "paste", 2);
@@ -2253,6 +2265,8 @@ impl Ui {
             }
             if all || terminals > 1 {
                 keys.push(hint("s", "side by side", 2));
+                let does = if all { "move in its worktree" } else { "move" };
+                keys.push(hint("shift+left/right", does, 3));
             }
             keys.push(hint("b", "back", 4));
             keys.push(hint("n", "shell", 1));
@@ -2780,6 +2794,13 @@ impl Ui {
             Cmd::Left if cursor > 0 => self.cursor = cursor - 1,
             Cmd::Right if cursor + 1 < n => self.cursor = cursor + 1,
             Cmd::Up => self.cursor = row(false).unwrap_or(cursor),
+            // The tile goes, and the selection with it.
+            Cmd::Move(step) => {
+                if let Some(to) = moved(items, cursor, step) {
+                    self.cursor = to;
+                    return Effect::Move(cursor, step);
+                }
+            }
             Cmd::Down => self.cursor = row(true).unwrap_or(cursor),
             // A worktree without a terminal has nothing to zoom into: opening it starts a
             // shell there.
@@ -3268,6 +3289,41 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_moves_only_among_the_terminals_of_its_worktree() {
+        // shop: 1, billing: 3, notes: none, docs: 1.
+        let items = board(&[
+            ("shop", 0, 1),
+            ("billing", 0, 3),
+            ("notes", 0, 0),
+            ("docs", 0, 1),
+        ]);
+        assert_eq!(moved(&items, 2, -1), Some(1));
+        assert_eq!(moved(&items, 2, 1), Some(3));
+        assert_eq!(moved(&items, 1, -1), None, "not into shop");
+        assert_eq!(moved(&items, 3, 1), None, "not past the last");
+        assert_eq!(moved(&items, 0, 1), None, "alone in its worktree");
+        assert_eq!(moved(&items, 4, -1), None, "a tile without a terminal");
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.cursor = 3;
+        let effect = ui.apply(Cmd::Move(-1), &items, 1200.0, 800.0, 0);
+        assert_eq!((effect, ui.cursor), (Effect::Move(3, -1), 2));
+        // The line names the keys only where they do something.
+        assert!(keys_of(&ui.bottom(&items).hints).contains(&"shift+left/right"));
+        ui.cursor = 0;
+        assert!(!keys_of(&ui.bottom(&items).hints).contains(&"shift+left/right"));
+        // Shift makes an arrow move the tile; without it the selection.
+        use crate::keys::overview_cmd;
+        use winit::keyboard::{Key, NamedKey};
+        let left = Key::Named(NamedKey::ArrowLeft);
+        assert_eq!(overview_cmd(&left, true), Cmd::Move(-1));
+        assert_eq!(overview_cmd(&left, false), Cmd::Left);
+        assert_eq!(
+            overview_cmd(&Key::Named(NamedKey::ArrowRight), true),
+            Cmd::Move(1)
+        );
+    }
+
+    #[test]
     fn on_a_narrow_tile_the_label_gives_way_to_the_title() {
         let label = "working \u{b7} Edit \u{b7} ~$1.20";
         // Room for all of it.
@@ -3688,7 +3744,7 @@ mod tests {
         let on_board = letters(ui.board_keys(&items, true), false);
         let in_terminal = letters(ui.focus_keys(&items, true), true);
         for k in &on_board {
-            let cmd = overview_cmd(&Key::Character(k.as_str().into()));
+            let cmd = overview_cmd(&Key::Character(k.as_str().into()), false);
             match letter_cmd(k) {
                 Some(same) => {
                     assert_eq!(cmd, same, "{k}");
@@ -3709,9 +3765,12 @@ mod tests {
             assert!(on_board.contains(k), "{k} in a terminal, so on the board");
         }
         // hjkl no longer move: arrows do.
-        assert_eq!(overview_cmd(&Key::Character("k".into())), Cmd::Other);
-        assert_eq!(overview_cmd(&Key::Character("L".into())), Cmd::Launch);
-        assert_eq!(overview_cmd(&Key::Character("/".into())), Cmd::Find);
+        assert_eq!(overview_cmd(&Key::Character("k".into()), false), Cmd::Other);
+        assert_eq!(
+            overview_cmd(&Key::Character("L".into()), false),
+            Cmd::Launch
+        );
+        assert_eq!(overview_cmd(&Key::Character("/".into()), false), Cmd::Find);
     }
 
     #[test]

@@ -47,6 +47,7 @@ there**, and `?` on the board lists them all.
 | `Enter`, `Space` or `h` | | open the selected terminal |
 | | `Ctrl+Tab` or `Ctrl+Shift+H` | back to the board |
 | arrows | | move the selection |
+| `Shift+Left/Right` | | move the terminal within its worktree; the first is the large tile |
 | `1`-`9` | `Ctrl+Shift+1`-`9` | go to that worktree's most pressing terminal; press again for its next one |
 | | `Ctrl+Shift+Left/Right` | the previous / next terminal, across worktrees, round and round |
 | | `Ctrl+Shift+Up/Down` | the previous / next worktree |

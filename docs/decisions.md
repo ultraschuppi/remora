@@ -639,3 +639,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
     terminal needs you beats its title. Up and down now go to what stands wholly over
     or under a tile, the one most in line with it, since rows no longer line up.
     Not verified: real key events in the window.
+92. **The user picks the large tile by moving a terminal within its worktree** (the
+    owner, after decision 91; decision 60 had ordering as agreed next). `Shift+Left/Right`
+    on the board moves the selected terminal one place among its worktree's terminals;
+    the selection goes with it. Never into another worktree (the folder decides that),
+    never a tile without a terminal, and not from inside a terminal: like `x` and `p`
+    it acts on a tile that should be in sight. The order is the hub's list, which the
+    saved sessions follow, so it holds over a restart with no file of its own. remora
+    still never reorders on its own (decision 33). `remora shot --do move:N` and the
+    browser view (`move ID STEP`) take the same path.
+    Not verified: real key events in the window.

@@ -843,6 +843,9 @@ impl Control {
                 }
                 Err(e) => self.ui.message = Some(e),
             },
+            Effect::Move(i, step) => {
+                self.hub.move_session(list[i].id, step);
+            }
             Effect::Parent(i) => {
                 let key = list.get(i).map(|s| s.group().key);
                 if let (Some(key), Some(choice)) = (key, self.ui.chosen_parent.take()) {
@@ -1069,6 +1072,27 @@ mod tests {
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 0));
         run(&mut ctl, "toggle jump:9");
         assert_eq!(ctl.ui.mode, Mode::Overview, "there is no ninth session");
+    }
+
+    #[test]
+    fn shift_and_an_arrow_move_the_tile_and_the_selection_goes_with_it() {
+        let (mut ctl, _) = five();
+        let ids = |ctl: &Control| ctl.hub.list().iter().map(|s| s.id).collect::<Vec<u32>>();
+        let was = ids(&ctl);
+        // The second terminal becomes the first: the large tile.
+        run(&mut ctl, "right move:-1");
+        assert_eq!(ctl.ui.cursor, 0);
+        assert_eq!(ids(&ctl)[..2], [was[1], was[0]]);
+        // At the end of its worktree it stays.
+        run(&mut ctl, "move:-1");
+        assert_eq!((ctl.ui.cursor, ids(&ctl)[0]), (0, was[1]));
+        // And back, a step at a time.
+        run(&mut ctl, "move:1 move:1");
+        assert_eq!(ctl.ui.cursor, 2);
+        assert_eq!(ids(&ctl)[..3], [was[0], was[2], was[1]]);
+        // In a terminal the keys are the terminal's: nothing moves.
+        run(&mut ctl, "open move:-1");
+        assert_eq!(ids(&ctl)[..3], [was[0], was[2], was[1]]);
     }
 
     #[test]

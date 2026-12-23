@@ -526,6 +526,9 @@ pub enum Cmd {
     Quit,
     /// Pick what the selected worktree stands under.
     Parent,
+    /// Move the selected terminal so many places along its worktree: the first is the
+    /// large tile.
+    Move(i32),
     /// Any key that means nothing here. It still cancels a pending question.
     Other,
     /// Go to the next session that waits for the user; failing that, the next unseen one.
@@ -644,6 +647,8 @@ impl Cmd {
                     }
                 } else if let Some(n) = word.strip_prefix("sibling:") {
                     Cmd::Sibling(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(n) = word.strip_prefix("move:") {
+                    Cmd::Move(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("work:") {
                     Cmd::Work(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("scroll:") {
@@ -736,6 +741,8 @@ pub enum Effect {
     /// What the worktree of the tile at this index stands under, as the user chose
     /// (`Ui::chosen_parent`).
     Parent(usize),
+    /// Move the terminal at this index so many places along its worktree.
+    Move(usize, i32),
     /// Open the review thread of the pull request of the tile at this index. Without one, the
     /// user gets `NO_THREAD`.
     Thread(usize),
