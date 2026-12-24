@@ -18,6 +18,9 @@
 //! !+0 interrupted           the session was restored with its last turn cut off
 //! !+0 cost 1.42             what the agent cost so far, in dollars (`cost unknown`: it
 //!                           could not be read); shown as with `remora costs on`
+//! !+0 review asks new       what a team program says of its pull request's review:
+//!                           waiting, points, asks, done or unknown, `new` while the user
+//!                           has not looked; `review none` for no word from a program
 //! worktree docs-site main   a worktree with no terminal (optional: branch, then a pull
 //!                           request as above)
 //! making docs-site fetching origin
@@ -48,7 +51,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::git::Pr;
+use crate::git::{Pr, ReviewState, TeamReview};
 use crate::hub::Hub;
 use crate::session::Session;
 
@@ -62,6 +65,8 @@ pub enum Event {
     Interrupted,
     /// What the agent cost so far, in micro-dollars.
     Cost(Option<u64>),
+    /// What a team program says of the review of its pull request.
+    Review(Option<TeamReview>),
     End,
 }
 
@@ -144,6 +149,9 @@ fn apply(session: &Session, event: &Event) {
         Event::Pr(pr) => session.set_pr((**pr).clone()),
         Event::Interrupted => session.mark_interrupted(),
         Event::Cost(micro) => session.set_cost(*micro),
+        Event::Review(review) => {
+            session.set_review(*review);
+        }
         Event::End => session.end(),
     }
 }
@@ -339,6 +347,22 @@ impl Scenario {
                 '^' => Event::Hook(text.trim().to_string()),
                 '%' => Event::Pr(Box::new(Some(pr_from(text).map_err(err)?))),
                 '!' if text.trim() == "interrupted" => Event::Interrupted,
+                '!' if text.starts_with("review ") => {
+                    let words: Vec<&str> = text.split_whitespace().skip(1).collect();
+                    let state = match words.first().copied() {
+                        Some("none") => None,
+                        Some(w @ ("waiting" | "points" | "asks" | "done" | "unknown")) => {
+                            Some(ReviewState::parse(Some(w)))
+                        }
+                        _ => return Err(err("expected `!TIME review asks [new]`".into())),
+                    };
+                    let news = match words.get(1..).unwrap_or_default() {
+                        [] => false,
+                        ["new"] => true,
+                        _ => return Err(err("expected `!TIME review asks [new]`".into())),
+                    };
+                    Event::Review(state.map(|state| TeamReview { state, news }))
+                }
                 '!' => match text.trim().strip_prefix("cost ") {
                     Some("unknown") => Event::Cost(None),
                     Some(usd) => match usd.parse::<f64>() {

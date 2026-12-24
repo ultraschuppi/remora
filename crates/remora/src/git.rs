@@ -104,6 +104,52 @@ pub struct Pr {
     pub merged_at: Option<String>,
 }
 
+/// Whose turn it is in a pull request's review, as a team program reads the thread (#146).
+/// remora itself never reads the chat (decision 58).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewState {
+    /// The reviewer's turn.
+    Waiting,
+    /// Points are open: the agent's turn.
+    Points,
+    /// A question waits for a person.
+    Asks,
+    /// The reviewer is done; `reviewed` still comes from the label.
+    Done,
+    /// The thread could not be read, or the call failed.
+    Unknown,
+}
+
+impl ReviewState {
+    pub fn parse(text: Option<&str>) -> ReviewState {
+        match text {
+            Some("waiting") => ReviewState::Waiting,
+            Some("points") => ReviewState::Points,
+            Some("asks") => ReviewState::Asks,
+            Some("done") => ReviewState::Done,
+            _ => ReviewState::Unknown,
+        }
+    }
+
+    /// The word on the badge.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            ReviewState::Waiting => Some("in review"),
+            ReviewState::Points => Some("review: points open"),
+            ReviewState::Asks => Some("review asks you"),
+            ReviewState::Done => None,
+            ReviewState::Unknown => Some("review ?"),
+        }
+    }
+}
+
+/// A team program's review state, and whether it changed since the user last looked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TeamReview {
+    pub state: ReviewState,
+    pub news: bool,
+}
+
 /// What a repository says about its pull requests, in `.remora/pr.json` of the worktree:
 /// `{"thread_line": "Review thread: ", "ready_label": "ready", "done_comment": "## Tested"}`.
 /// Each key is optional. The words are the team's, so they live in its repository.
@@ -286,6 +332,27 @@ impl Pr {
     }
 
     pub fn badge(&self) -> Badge {
+        self.badge_with(None)
+    }
+
+    /// The review word for this pull request: the team program's where it says one, else
+    /// part 1's `in review` for a linked thread. Once the label says reviewed, only a
+    /// question to a person still shows: the label is GitHub's, and the program agrees.
+    fn review_word(&self, review: Option<TeamReview>) -> Option<&'static str> {
+        if !matches!(self.state.as_str(), "open" | "draft") {
+            return None;
+        }
+        match review.map(|r| r.state) {
+            Some(ReviewState::Asks) => ReviewState::Asks.word(),
+            _ if self.ready => None,
+            Some(state) => state.word(),
+            None => self.in_review().then_some("in review"),
+        }
+    }
+
+    /// The badge with what a team program says of the review (#146). A new question takes
+    /// the colour of news, never red: red is for an agent that waits (decision 15).
+    pub fn badge_with(&self, review: Option<TeamReview>) -> Badge {
         let mut text = format!("#{}", self.number);
         let mut tone = Tone::Dim;
         if self.state != "open" {
@@ -310,8 +377,9 @@ impl Pr {
             }
             if self.ready {
                 text.push_str(" \u{b7} reviewed");
-            } else if self.in_review() {
-                text.push_str(" \u{b7} in review");
+            }
+            if let Some(word) = self.review_word(review) {
+                text.push_str(&format!(" \u{b7} {word}"));
             }
             if self.auto_merge {
                 text.push_str(" \u{b7} auto-merge");
@@ -344,7 +412,16 @@ impl Pr {
             }
             None => {}
         }
+        if self.asks_anew(review) && tone != Tone::Bad {
+            tone = Tone::News;
+        }
         Badge { text, tone }
+    }
+
+    /// A team program says a question waits for a person, and the user has not looked yet.
+    fn asks_anew(&self, review: Option<TeamReview>) -> bool {
+        review.is_some_and(|r| r.news && r.state == ReviewState::Asks)
+            && self.review_word(review).is_some()
     }
 
     /// A review thread is linked and the team's review is not done: a review was opened.
@@ -366,7 +443,16 @@ impl Pr {
 impl Pr {
     /// The badge where room is short: the number and its most pressing word only.
     pub fn short_badge(&self) -> Badge {
-        let full = self.badge();
+        self.short_badge_with(None)
+    }
+
+    /// The same, with what a team program says of the review: a question to a person comes
+    /// right after `conflict` and `changes asked`; the other review words come last, in the
+    /// place of `in review`, before the `checks pass` that a quiet pull request falls back to.
+    pub fn short_badge_with(&self, review: Option<TeamReview>) -> Badge {
+        let full = self.badge_with(review);
+        let word = self.review_word(review);
+        let asks = word == ReviewState::Asks.word();
         let open = matches!(self.state.as_str(), "open" | "draft");
         let deployed = self
             .deployed
@@ -380,6 +466,7 @@ impl Pr {
             _ if !open => Some(self.state.as_str()),
             _ if self.conflict => Some("conflict"),
             _ if self.review == "changes" => Some("changes asked"),
+            _ if asks => word,
             _ if self.checks == "failing" => Some("checks fail"),
             _ if self.checks == "pending" => Some("checks run"),
             _ if self.state == "draft" => Some("draft"),
@@ -387,7 +474,7 @@ impl Pr {
             _ if self.auto_merge => Some("auto-merge"),
             _ if self.review == "approved" => Some("approved"),
             _ if self.ready => Some("reviewed"),
-            _ if self.in_review() => Some("in review"),
+            _ if word.is_some() => word,
             _ if self.checks == "passing" => Some("checks pass"),
             _ => None,
         };
@@ -747,6 +834,73 @@ pub(crate) mod tests {
         let merged = pr(json!({"state": "MERGED"}));
         assert!(!merged.badge().text.contains("in review"));
         assert!(!merged.short_badge().text.contains("in review"));
+    }
+
+    #[test]
+    fn a_team_programs_review_state_says_whose_turn_it_is() {
+        let pr = |v: Value| Pr::from_short(&v).unwrap();
+        let review = |state, news| Some(TeamReview { state, news });
+        let open = pr(json!({"number": 24, "checks": "passing",
+            "thread": "https://chat.example.com/t/24"}));
+        let full = |p: &Pr, r| p.badge_with(r).text;
+        let short = |p: &Pr, r| p.short_badge_with(r).text;
+        use ReviewState::*;
+        assert_eq!(
+            full(&open, review(Waiting, false)),
+            "#24 checks pass \u{b7} in review"
+        );
+        assert_eq!(
+            full(&open, review(Points, false)),
+            "#24 checks pass \u{b7} review: points open"
+        );
+        assert_eq!(full(&open, review(Done, false)), "#24 checks pass");
+        assert_eq!(
+            full(&open, review(Unknown, false)),
+            "#24 checks pass \u{b7} review ?"
+        );
+        // No program: part 1's word.
+        assert_eq!(full(&open, None), "#24 checks pass \u{b7} in review");
+
+        // A new question: the colour of news, never red, and gone once looked at.
+        assert_eq!(open.badge_with(review(Asks, true)).tone, Tone::News);
+        assert_eq!(open.badge_with(review(Asks, false)).tone, Tone::Good);
+        assert_eq!(open.badge_with(review(Points, true)).tone, Tone::Good);
+        let failing = pr(json!({"number": 24, "checks": "failing"}));
+        assert_eq!(failing.badge_with(review(Asks, true)).tone, Tone::Bad);
+
+        // Short: a question comes right after `conflict` and `changes asked`, before
+        // failing checks; the other words come last, before `checks pass`.
+        assert_eq!(short(&failing, review(Asks, false)), "#24 review asks you");
+        assert_eq!(short(&failing, review(Points, false)), "#24 checks fail");
+        assert_eq!(
+            short(&open, review(Points, false)),
+            "#24 review: points open"
+        );
+        let changes = pr(json!({"number": 24, "review": "changes"}));
+        assert_eq!(short(&changes, review(Asks, false)), "#24 changes asked");
+        let conflict = pr(json!({"number": 24, "conflict": true}));
+        assert_eq!(short(&conflict, review(Asks, false)), "#24 conflict");
+        let draft = pr(json!({"number": 24, "state": "draft"}));
+        assert_eq!(short(&draft, review(Waiting, false)), "#24 draft");
+        assert_eq!(short(&draft, review(Asks, false)), "#24 review asks you");
+
+        // The label says reviewed: only a question to a person still shows.
+        let ready = pr(json!({"number": 24, "checks": "passing", "ready": true,
+            "auto_merge": true}));
+        assert_eq!(
+            full(&ready, review(Points, false)),
+            "#24 checks pass \u{b7} reviewed \u{b7} auto-merge"
+        );
+        assert_eq!(
+            full(&ready, review(Asks, false)),
+            "#24 checks pass \u{b7} reviewed \u{b7} review asks you \u{b7} auto-merge"
+        );
+        assert_eq!(short(&ready, review(Asks, false)), "#24 review asks you");
+
+        // Merged or closed: a review says nothing any more.
+        let merged = pr(json!({"number": 24, "state": "merged"}));
+        assert_eq!(full(&merged, review(Asks, true)), "#24 merged");
+        assert_eq!(merged.badge_with(review(Asks, true)).tone, Tone::Dim);
     }
 
     #[test]

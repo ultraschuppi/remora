@@ -353,6 +353,7 @@ fn tone(tone: Tone) -> [u8; 3] {
         // Not the red of "needs you": a failing check is news, not a question.
         Tone::Bad => [0xe0, 0x8a, 0x4a],
         Tone::Wait => [0xe7, 0xc5, 0x47],
+        Tone::News => NEWS,
         Tone::Dim => DIM,
     }
 }
@@ -3951,6 +3952,7 @@ mod tests {
             tone(Tone::Good),
             tone(Tone::Bad),
             tone(Tone::Wait),
+            tone(Tone::News),
         ];
         for hue in WORKTREE_HUES {
             let (h, sat) = hue_sat(hue);

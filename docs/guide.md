@@ -195,6 +195,12 @@ service can be pinned the same way: `▲` where one fires, `○` where all is qu
 ![pinned switches on the board](shots/pins.png)
 ![pinned switches in focus](shots/pins-focus.png)
 
+A team program can also say whose turn it is in a pull request's review, on its badge:
+`in review` (the reviewer's), `review: points open` (the agent's), `review asks you` (a
+question waits for you, in the colour of news until you look), or `review ?` when it could
+not read the thread. remora itself never reads the chat; the program does, with its own
+sign-in.
+
 ## When remora is not in front
 
 The window and browser tab are named after who waits: `2 need you · remora`. When one

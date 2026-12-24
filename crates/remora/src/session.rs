@@ -15,7 +15,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 pub use crate::board::State;
 use crate::board::Tile;
 use crate::board::{Badge, Group};
-use crate::git::{self, Pr};
+use crate::git::{self, Pr, TeamReview};
 
 /// Output newer than this counts as "working".
 const WORKING_MS: u64 = 1200;
@@ -191,6 +191,8 @@ struct Shared {
     group: Group,
     /// The pull request of that branch, as last looked up.
     pr: Option<Pr>,
+    /// What a team program says of its review (#146).
+    review: Option<TeamReview>,
     /// When the agent last reported anything.
     last_hook: Option<u64>,
     /// Claude Code's own name for the conversation running here, from its hooks.
@@ -283,6 +285,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         stated_branch: None,
         group: Group::default(),
         pr: None,
+        review: None,
         last_hook: None,
         agent_id: None,
         cost: None,
@@ -844,14 +847,24 @@ impl Session {
         self.shared.lock().unwrap().pr = pr;
     }
 
+    /// What a team program says of the review of its pull request. True when that changed.
+    pub fn set_review(&self, review: Option<TeamReview>) -> bool {
+        let mut s = self.shared.lock().unwrap();
+        let changed = s.review != review;
+        s.review = review;
+        changed
+    }
+
     pub fn badge(&self) -> Option<Badge> {
         let s = self.shared.lock().unwrap();
-        with_kept(s.pr.as_ref().map(Pr::badge), s.kept.as_deref())
+        let badge = s.pr.as_ref().map(|p| p.badge_with(s.review));
+        with_kept(badge, s.kept.as_deref())
     }
 
     pub fn short_badge(&self) -> Option<Badge> {
         let s = self.shared.lock().unwrap();
-        with_kept(s.pr.as_ref().map(Pr::short_badge), s.kept.as_deref())
+        let badge = s.pr.as_ref().map(|p| p.short_badge_with(s.review));
+        with_kept(badge, s.kept.as_deref())
     }
 
     /// Says why a tile without a terminal stays: `3 uncommitted`.

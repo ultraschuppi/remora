@@ -114,16 +114,22 @@ remora, so that the user sees a device code or a browser prompt.
  "worktrees": [
    {"path": "/home/me/src/shop-wt/new-header", "branch": "new-header",
     "pr": {"repo": "owner/shop", "number": 7, "state": "merged",
-           "merge_sha": "9b7c…", "merged_at": "2026-12-18T10:00:00Z"}}
+           "merge_sha": "9b7c…", "merged_at": "2026-12-18T10:00:00Z",
+           "thread": "https://chat.example.com/archives/C1/p2"}}
  ]}
 ```
 
 - `worktrees`: the worktrees on the board that have a terminal (decision 39). `path` is the
   worktree's folder with `/` between its parts, on every system (`C:/src/shop-wt/new-header`
   on Windows). `branch` and `pr` only when remora knows them; `pr.state` is `open`, `draft`,
-  `merged` or `closed`, and `merge_sha` and `merged_at` come only with `merged`.
-- remora asks at once when a worktree with a terminal comes or goes, and otherwise every
-  `items_every_s`. With no such worktree it does not ask.
+  `merged` or `closed`, and `merge_sha` and `merged_at` come only with `merged`. `thread` is
+  the review thread's link from the pull request's body (`thread_line` in `.remora/pr.json`),
+  when there is one.
+- A program ignores keys it does not know. remora adds keys to the request within protocol 1,
+  as it added `thread`.
+- remora asks at once when a worktree with a terminal comes or goes, or when a worktree's pull
+  request number or thread changes, and otherwise every `items_every_s`. With no such worktree
+  it does not ask.
 - The program keeps which items belong to which worktree, keyed by the worktree's path. A user
   or an agent adds them with the program's own command inside the worktree (for example
   `acme remora pin widget.new-header`) and removes them the same way. remora keeps no list of
@@ -194,6 +200,33 @@ like a switch.
 - The program smooths alerts that flap, remora does not: a program should hold `firing` until
   the alert has been quiet for a while it chooses.
 
+### Kind `review`
+
+Whose turn it is in the review of the worktree's pull request (#146). The program reads the
+review thread with its own credentials; remora itself never reads the chat (decision 58).
+Nobody pins it: a review is there once the pull request links a thread.
+
+```json
+{"id": "review.acme/shop.7", "worktree": "/home/me/src/shop-wt/new-header",
+ "kind": "review", "title": "review",
+ "link": "https://chat.example.com/archives/C1/p2",
+ "state": "asks", "changed_at": "2026-12-24T09:48:00Z"}
+```
+
+- No `cells`: a review has no stages. `stage_errors` say nothing about it.
+- `state`: `waiting` (the reviewer's turn), `points` (points are open, the agent's turn),
+  `asks` (a question waits for a person), `done` (the reviewer is done) or `unknown` (the
+  thread could not be read). Any other word counts as `unknown`. A program that cannot read
+  the thread answers `unknown` for that item; it does not fail the call.
+- `changed_at`: when the state last changed. It is required for `asks`: without it, an
+  `asks` is never news. It moves forward when another question comes,
+  so that it is news again.
+- At most one per worktree. Only for an open or draft pull request; a program sends none for
+  one without a `thread`.
+- A review answers for the pull request named in the request. Once the worktree's pull
+  request changes, remora shows none until the program has answered for the new one.
+- No chat text reaches remora: only the state and the link.
+
 ## What remora shows for switches
 
 The program sends data; remora picks the words, so the rule lives in one place.
@@ -252,6 +285,31 @@ As for switches, with these differences:
 - Across items on one heading: a firing alert, then a waiting request, then a changed switch,
   then a `?`.
 - No red, and it does not count as "needs you" (decision 15).
+
+## What remora shows for reviews
+
+A review is a word on the pull request's badge, not on the heading or in the pin area:
+
+| `state` | Word on the badge |
+|---|---|
+| `waiting` | `in review` |
+| `points` | `review: points open` |
+| `asks` | `review asks you` |
+| `done` | none; `reviewed` still comes from the label |
+| `unknown` | `review ?` |
+
+- **A failed call** shows `review ?` for every review the program had, never the last good
+  state. Without a program, or for a pull request it sends no item for, the badge says
+  `in review` for a linked thread as before.
+- **`asks`** is news on its first sight, as a firing alert is: the badge takes the colour for
+  news (never over the colour of a failing check or of changes asked). Looking at the
+  worktree takes the colour away; the word stays until the state changes, since looking does
+  not answer a question in the chat. No red, and it does not count as "needs you" (decision 15).
+- **The label wins.** Once the pull request has the ready label (`reviewed`), only `asks` still
+  shows: a question to a person waits whatever the label says.
+- **Short badge.** `review asks you` comes right after `conflict` and `changes asked`. The other
+  words come last, where `in review` is, before `checks pass`.
+- Merged or closed: no review word.
 
 ## Rules for any program
 

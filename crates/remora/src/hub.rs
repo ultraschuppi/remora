@@ -42,6 +42,8 @@ pub struct Hub {
     team: Mutex<crate::team::Team>,
     /// What a scenario says they say, in place of asking any.
     team_shown: Mutex<Option<crate::board::TeamView>>,
+    /// The team programs are asked: their review states go to the terminals (#146).
+    team_asked: AtomicBool,
     /// Terminals running a team program's login: once one ends, logins are read again.
     logins: Mutex<Vec<Arc<Session>>>,
     /// The folder remora was started in: its repository's worktrees get tiles.
@@ -351,6 +353,7 @@ impl Hub {
             requests: Mutex::new(Vec::new()),
             team: Mutex::new(crate::team::Team::default()),
             team_shown: Mutex::new(None),
+            team_asked: AtomicBool::new(false),
             logins: Mutex::new(Vec::new()),
             home: std::env::current_dir().ok(),
             hidden: Mutex::new(Vec::new()),
@@ -1716,7 +1719,40 @@ impl Hub {
 
     /// The user looks at the worktree with this group key: what changed there is seen.
     pub fn team_look(&self, key: &str) {
-        self.team.lock().unwrap().look(&|w| w == key);
+        // Called on every wake of the window: spread only when something was new.
+        if self.team.lock().unwrap().look(&|w| w == key) {
+            self.spread_reviews();
+        }
+    }
+
+    /// Gives each terminal what a team program says of its pull request's review. Only
+    /// while the programs are asked, so a scenario's own review states stay.
+    fn spread_reviews(&self) {
+        if !self.team_asked.load(Ordering::Relaxed) {
+            return;
+        }
+        let keyed: Vec<(Arc<Session>, String, Option<u64>)> = self
+            .list()
+            .into_iter()
+            .filter_map(|s| {
+                let pr = s.pr().map(|p| p.number);
+                s.worktree().map(|d| (s.clone(), group_key(&d), pr))
+            })
+            .collect();
+        let reviews: Vec<_> = {
+            let team = self.team.lock().unwrap();
+            keyed
+                .iter()
+                .map(|(_, key, pr)| team.review(key, *pr))
+                .collect()
+        };
+        let mut changed = false;
+        for ((s, _, _), review) in keyed.iter().zip(reviews) {
+            changed |= s.set_review(review);
+        }
+        if changed {
+            self.wake();
+        }
     }
 
     /// `remora login ID`: the team program's login, in a new terminal in the user's home
@@ -1739,12 +1775,13 @@ impl Hub {
     fn watch_team(self: &Arc<Hub>, dir: PathBuf) {
         use crate::team::{self, Reply};
         *self.team.lock().unwrap() = team::Team::new(team::Seen::load(dir.join("team-seen.json")));
+        self.team_asked.store(true, Ordering::Relaxed);
         let weak = Arc::downgrade(self);
         let file = dir.join("team-programs.json");
         std::thread::spawn(move || {
             let running: Arc<Mutex<HashSet<(String, &'static str)>>> = Arc::default();
             let mut read: Option<Option<(std::time::SystemTime, u64)>> = None;
-            let mut asked_last: Vec<String> = Vec::new();
+            let mut asked_last: Vec<(String, Option<serde_json::Value>)> = Vec::new();
             let start = std::time::Instant::now();
             loop {
                 let Some(hub) = weak.upgrade() else { return };
@@ -1780,27 +1817,15 @@ impl Hub {
                             let dir = s.worktree()?;
                             let key = group_key(&dir);
                             seen.insert(key.clone()).then(|| {
-                                let pr = s.pr().map(|p| {
-                                    let mut v =
-                                        serde_json::json!({"number": p.number, "state": p.state});
-                                    for (key, value) in [
-                                        ("repo", &p.repo),
-                                        ("merge_sha", &p.merge_sha),
-                                        ("merged_at", &p.merged_at),
-                                    ] {
-                                        if let Some(value) = value {
-                                            v[key] = serde_json::json!(value);
-                                        }
-                                    }
-                                    v
-                                });
+                                let pr = s.pr().as_ref().map(team::pr_request);
                                 (key, s.group().branch, pr)
                             })
                         })
                         .collect()
                 };
-                // A worktree came or went: ask about it now, not at the next turn.
-                let asked: Vec<String> = worktrees.iter().map(|w| w.0.clone()).collect();
+                // A worktree came or went, or its pull request or review thread changed: ask
+                // about it now, not at the next turn.
+                let asked = team::asked_again_on(&worktrees);
                 let now = start.elapsed().as_millis() as u64;
                 let (describe, logins, items) = {
                     let mut t = hub.team.lock().unwrap();
@@ -1876,8 +1901,12 @@ impl Hub {
                         &p.id,
                         "items",
                         Box::new(move || {
-                            let asked: Vec<String> =
-                                worktrees.iter().map(|w| w.0.clone()).collect();
+                            let asked: Vec<(String, Option<u64>)> = worktrees
+                                .iter()
+                                .map(|w| {
+                                    (w.0.clone(), w.2.as_ref().and_then(|p| p["number"].as_u64()))
+                                })
+                                .collect();
                             let reply = match asked.is_empty() {
                                 // Nothing to ask about: nothing to say.
                                 true => Reply::Ok(
@@ -1892,12 +1921,15 @@ impl Hub {
                                 ),
                             };
                             if let Some(hub) = weak.upgrade() {
-                                hub.team.lock().unwrap().take_items(&id, reply, &asked);
+                                hub.team.lock().unwrap().take_items_for(&id, reply, &asked);
+                                hub.spread_reviews();
                                 hub.wake();
                             }
                         }),
                     );
                 }
+                // A terminal that came since the last reply gets its worktree's review too.
+                hub.spread_reviews();
                 drop(hub);
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -3980,5 +4012,72 @@ pub(crate) mod tests {
             s.kill();
         }
         hub.cleanup();
+    }
+
+    #[test]
+    fn a_team_programs_review_reaches_the_badge_of_each_terminal_in_its_worktree() {
+        let dir = std::env::temp_dir().join(format!("remora-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let hub = Hub::new(Clock::real(), || {});
+        let shell = hub.spawn(&[], Some(&dir)).unwrap();
+        wait_for("its worktree", || shell.worktree().is_some());
+        shell.set_pr(git::Pr::from_short(&serde_json::json!({"number": 24,
+            "checks": "passing", "thread": "https://chat.example.com/t/24"})));
+        let key = group_key(&shell.worktree().unwrap());
+        {
+            let mut team = hub.team.lock().unwrap();
+            team.set_programs(Some(vec![crate::team::Program {
+                id: "acme".into(),
+                command: vec!["acme".into()],
+            }]));
+            let reply = serde_json::json!({"protocol": 1, "items": [{"id": "review.acme/shop.24",
+                "worktree": key, "kind": "review", "title": "review", "state": "points",
+                "changed_at": "2026-12-24T09:48:00Z"}]});
+            team.take_items_for(
+                "acme",
+                crate::team::Reply::Ok(reply),
+                &[(key.clone(), Some(24))],
+            );
+        }
+        // Not while the programs are not asked: a scenario's own states stay.
+        hub.spread_reviews();
+        assert_eq!(
+            shell.badge().unwrap().text,
+            "#24 checks pass \u{b7} in review"
+        );
+        hub.team_asked.store(true, Ordering::Relaxed);
+        hub.spread_reviews();
+        assert_eq!(
+            shell.badge().unwrap().text,
+            "#24 checks pass \u{b7} review: points open"
+        );
+        assert_eq!(shell.short_badge().unwrap().text, "#24 review: points open");
+
+        // A look with nothing new spreads nothing: it runs on every wake of the window.
+        let stale = git::TeamReview {
+            state: git::ReviewState::Done,
+            news: false,
+        };
+        shell.set_review(Some(stale));
+        hub.team_look(&key);
+        assert!(
+            shell.badge().unwrap().text.ends_with("checks pass"),
+            "untouched"
+        );
+        hub.spread_reviews();
+
+        // The worktree switched to another branch: #25 has no review until the program
+        // answers for it, only part 1's word.
+        shell.set_pr(git::Pr::from_short(&serde_json::json!({"number": 25,
+            "checks": "passing", "thread": "https://chat.example.com/t/25"})));
+        hub.spread_reviews();
+        assert_eq!(
+            shell.badge().unwrap().text,
+            "#25 checks pass \u{b7} in review"
+        );
+        shell.kill();
+        hub.cleanup();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

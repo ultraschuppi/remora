@@ -492,6 +492,8 @@ pub enum Tone {
     Good,
     Bad,
     Wait,
+    /// A team program's question to a person, while it is new (#146).
+    News,
     Dim,
 }
 
@@ -501,12 +503,13 @@ impl Tone {
             Tone::Good => "good",
             Tone::Bad => "bad",
             Tone::Wait => "wait",
+            Tone::News => "news",
             Tone::Dim => "dim",
         }
     }
 
     pub fn parse(name: &str) -> Tone {
-        [Tone::Good, Tone::Bad, Tone::Wait]
+        [Tone::Good, Tone::Bad, Tone::Wait, Tone::News]
             .into_iter()
             .find(|t| t.name() == name)
             .unwrap_or(Tone::Dim)
