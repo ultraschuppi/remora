@@ -111,6 +111,9 @@ impl Tile for Mirror {
     fn group(&self) -> Group {
         self.group.clone()
     }
+    fn has_thread(&self) -> bool {
+        self.thread.is_some()
+    }
     fn badge(&self) -> Option<Badge> {
         self.badge.clone()
     }

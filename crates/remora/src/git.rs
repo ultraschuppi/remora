@@ -310,6 +310,8 @@ impl Pr {
             }
             if self.ready {
                 text.push_str(" \u{b7} reviewed");
+            } else if self.in_review() {
+                text.push_str(" \u{b7} in review");
             }
             if self.auto_merge {
                 text.push_str(" \u{b7} auto-merge");
@@ -343,6 +345,12 @@ impl Pr {
             None => {}
         }
         Badge { text, tone }
+    }
+
+    /// A review thread is linked and the team's review is not done: a review was opened.
+    /// It says nothing of how the review goes (#146).
+    pub fn in_review(&self) -> bool {
+        matches!(self.state.as_str(), "open" | "draft") && self.thread.is_some() && !self.ready
     }
 
     /// Reviewed, green and mergeable, but nobody turned auto-merge on: one click is left.
@@ -379,6 +387,7 @@ impl Pr {
             _ if self.auto_merge => Some("auto-merge"),
             _ if self.review == "approved" => Some("approved"),
             _ if self.ready => Some("reviewed"),
+            _ if self.in_review() => Some("in review"),
             _ if self.checks == "passing" => Some("checks pass"),
             _ => None,
         };
@@ -704,6 +713,40 @@ pub(crate) mod tests {
         // An open pull request has no deploy words, whatever it carries.
         let open = Pr::from_short(&json!({"number": 40, "deployed": {"none": true}})).unwrap();
         assert_eq!(open.badge().text, "#40");
+    }
+
+    #[test]
+    fn a_linked_thread_says_in_review_until_the_review_is_done() {
+        let rules = PrRules::parse(&json!({"thread_line": "Review thread: ",
+            "ready_label": "ready-for-merge"}));
+        let green = json!([{"status": "COMPLETED", "conclusion": "SUCCESS"}]);
+        let body = "Review thread: https://chat.example.com/t/24\n";
+        let pr = |extra: Value| {
+            let mut v = json!({"number": 24, "state": "OPEN", "isDraft": false,
+                               "statusCheckRollup": green.clone(), "body": body});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Pr::from_gh_by(&v, &rules).unwrap()
+        };
+        let open = pr(json!({}));
+        assert_eq!(open.badge().text, "#24 checks pass \u{b7} in review");
+        assert_eq!(open.badge().tone, Tone::Good, "a word, not a colour");
+        assert_eq!(open.short_badge().text, "#24 in review");
+        let draft = pr(json!({"isDraft": true}));
+        assert_eq!(draft.badge().text, "#24 draft checks pass \u{b7} in review");
+        // The label says the review is done: `reviewed`, not both.
+        let done = pr(json!({"labels": [{"name": "ready-for-merge"}]}));
+        assert_eq!(
+            done.badge().text,
+            "#24 checks pass \u{b7} reviewed \u{b7} merge: click"
+        );
+        // No thread linked, or no longer open: nothing claimed.
+        let none = pr(json!({"body": "Fixes the header."}));
+        assert_eq!(none.badge().text, "#24 checks pass");
+        let merged = pr(json!({"state": "MERGED"}));
+        assert!(!merged.badge().text.contains("in review"));
+        assert!(!merged.short_badge().text.contains("in review"));
     }
 
     #[test]

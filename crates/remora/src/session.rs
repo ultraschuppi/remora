@@ -1109,6 +1109,10 @@ impl Tile for Arc<Session> {
     fn group(&self) -> Group {
         Session::group(self)
     }
+    fn has_thread(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        s.pr.as_ref().is_some_and(|p| p.thread.is_some())
+    }
     fn badge(&self) -> Option<Badge> {
         Session::badge(self)
     }

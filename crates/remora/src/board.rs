@@ -275,6 +275,8 @@ pub struct Item {
     pub state: State,
     pub title: String,
     pub group: Group,
+    /// Its pull request links a review thread, so `t` has somewhere to go.
+    pub thread: bool,
 }
 
 /// The models `w` offers, after Claude Code's own default (no `--model`). Claude Code
@@ -423,6 +425,7 @@ pub fn items<T: Tile>(tiles: &[T]) -> Vec<Item> {
         state: t.state(),
         title: t.title(),
         group: t.group(),
+        thread: t.has_thread(),
     };
     tiles.iter().map(item).collect()
 }
@@ -463,6 +466,10 @@ pub trait Tile {
     /// The process outside remora that runs this folder's conversation (#103).
     fn outside(&self) -> Option<u32> {
         None
+    }
+    /// Its pull request links a review thread (`t`).
+    fn has_thread(&self) -> bool {
+        false
     }
     /// A worktree being made here: the step, and how long it has taken so far (ms).
     fn making(&self) -> Option<(String, u64)> {
