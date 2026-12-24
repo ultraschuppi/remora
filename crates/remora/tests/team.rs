@@ -246,7 +246,7 @@ fn a_review_programs_recorded_reply_puts_whose_turn_it_is_on_the_badge() {
     team.take_items("acme", recorded("review"), &asked);
     let states: Vec<_> = asked
         .iter()
-        .map(|w| team.review(w).map(|r| (r.state, r.news)))
+        .map(|w| team.review(w, None).map(|r| (r.state, r.news)))
         .collect();
     assert_eq!(
         states,
@@ -270,7 +270,7 @@ fn a_review_programs_recorded_reply_puts_whose_turn_it_is_on_the_badge() {
     .unwrap();
     let badges: Vec<String> = asked
         .iter()
-        .map(|w| pr.badge_with(team.review(w)).text)
+        .map(|w| pr.badge_with(team.review(w, None)).text)
         .collect();
     assert_eq!(
         badges,
@@ -283,18 +283,18 @@ fn a_review_programs_recorded_reply_puts_whose_turn_it_is_on_the_badge() {
         ]
     );
     let c = &asked[2];
-    assert_eq!(pr.badge_with(team.review(c)).tone, Tone::News);
+    assert_eq!(pr.badge_with(team.review(c, None)).tone, Tone::News);
     assert_eq!(
-        pr.short_badge_with(team.review(c)).text,
+        pr.short_badge_with(team.review(c, None)).text,
         "#24 review asks you"
     );
 
     // Looking takes the colour away; the word stays until the state changes.
     team.look(&|w| w == c);
-    assert_eq!(team.review(c).map(|r| r.news), Some(false));
-    assert_eq!(pr.badge_with(team.review(c)).tone, Tone::Good);
+    assert_eq!(team.review(c, None).map(|r| r.news), Some(false));
+    assert_eq!(pr.badge_with(team.review(c, None)).tone, Tone::Good);
     assert!(pr
-        .badge_with(team.review(c))
+        .badge_with(team.review(c, None))
         .text
         .ends_with("review asks you"));
 
@@ -302,9 +302,9 @@ fn a_review_programs_recorded_reply_puts_whose_turn_it_is_on_the_badge() {
     team.take_items("acme", Reply::Failed, &asked);
     assert!(asked
         .iter()
-        .all(|w| team.review(w).map(|r| r.state) == Some(ReviewState::Unknown)));
+        .all(|w| team.review(w, None).map(|r| r.state) == Some(ReviewState::Unknown)));
     assert_eq!(
-        pr.badge_with(team.review(c)).text,
+        pr.badge_with(team.review(c, None)).text,
         "#24 checks pass \u{b7} review ?"
     );
 }

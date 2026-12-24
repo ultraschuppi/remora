@@ -690,6 +690,8 @@ struct State {
     items: Option<Vec<Switch>>,
     /// The items of the last good reply, for their titles once a call failed.
     last_items: Vec<Switch>,
+    /// The pull request number each worktree had in the request of that reply.
+    asked_prs: HashMap<String, Option<u64>>,
     /// Items that had a word on the last look.
     news: HashSet<String>,
     /// Alert cells, `item@stage`, that fired in the last good reply (or since, unread).
@@ -708,8 +710,9 @@ pub struct Team {
     words: HashMap<String, Vec<String>>,
     /// The pinned items of each worktree, by its path as sent.
     pins: HashMap<String, Vec<crate::board::Pin>>,
-    /// The review of each worktree's pull request, by its path as sent: at most one.
-    reviews: HashMap<String, TeamReview>,
+    /// The review of each worktree's pull request, by its path as sent: at most one, with
+    /// the pull request number of the request it answers.
+    reviews: HashMap<String, (TeamReview, Option<u64>)>,
 }
 
 pub use crate::board::TeamView as View;
@@ -738,6 +741,8 @@ impl Team {
                 ..State::default()
             }));
         }
+        // What a program that left said leaves the screen with it.
+        self.reword();
     }
 
     pub fn programs(&self) -> Vec<Program> {
@@ -843,12 +848,21 @@ impl Team {
         }
     }
 
+    /// The reply to a request that named no pull request numbers.
     pub fn take_items(&mut self, id: &str, reply: Reply, asked: &[String]) {
+        let asked: Vec<(String, Option<u64>)> = asked.iter().map(|w| (w.clone(), None)).collect();
+        self.take_items_for(id, reply, &asked);
+    }
+
+    /// The reply to an `items` request for these worktrees, with the pull request number
+    /// each had in it: a review is only ever shown on that pull request.
+    pub fn take_items_for(&mut self, id: &str, reply: Reply, asked: &[(String, Option<u64>)]) {
         let Some(s) = self.state(id) else {
             return;
         };
+        let paths: Vec<String> = asked.iter().map(|(w, _)| w.clone()).collect();
         let items = match reply {
-            Reply::Ok(v) => Some(switches(&v, asked)),
+            Reply::Ok(v) => Some(switches(&v, &paths)),
             Reply::Protocol(n) => {
                 s.protocol = Some(n);
                 None
@@ -864,6 +878,8 @@ impl Team {
         let s = self.state(id).unwrap();
         if let Some(items) = &items {
             s.last_items = items.clone();
+            // A failed call keeps those of the last good reply, which its `?` is about.
+            s.asked_prs = asked.iter().cloned().collect();
         }
         s.items = items;
         if save {
@@ -872,8 +888,9 @@ impl Team {
         self.reword();
     }
 
-    /// The user looked at a worktree: every cell of its items is seen.
-    pub fn look(&mut self, worktree: &dyn Fn(&str) -> bool) {
+    /// The user looked at a worktree: every cell of its items is seen. True when a seen
+    /// time changed.
+    pub fn look(&mut self, worktree: &dyn Fn(&str) -> bool) -> bool {
         let mut save = false;
         for s in &self.states {
             let Some(p) = &s.program else { continue };
@@ -885,12 +902,13 @@ impl Team {
             self.seen.save();
             self.reword();
         }
+        save
     }
 
     fn reword(&mut self) {
         let mut words: HashMap<String, Vec<(u8, String)>> = HashMap::new();
         let mut pins: HashMap<String, Vec<crate::board::Pin>> = HashMap::new();
-        let mut reviews: HashMap<String, TeamReview> = HashMap::new();
+        let mut reviews: HashMap<String, (TeamReview, Option<u64>)> = HashMap::new();
         for s in &mut self.states {
             let Some(p) = &s.program else { continue };
             let mut news = HashSet::new();
@@ -915,7 +933,8 @@ impl Team {
             let list = s.items.as_ref().unwrap_or(&s.last_items);
             for i in list.iter().filter(|i| i.kind == Kind::Review) {
                 if let Some(r) = review(i, seen) {
-                    reviews.entry(i.worktree.clone()).or_insert(r);
+                    let pr = s.asked_prs.get(&i.worktree).copied().flatten();
+                    reviews.entry(i.worktree.clone()).or_insert((r, pr));
                 }
             }
             match &s.items {
@@ -973,9 +992,12 @@ impl Team {
         self.reviews = reviews;
     }
 
-    /// What a program says of the review of this worktree's pull request (#146).
-    pub fn review(&self, worktree: &str) -> Option<TeamReview> {
-        self.reviews.get(worktree).copied()
+    /// What a program says of the review of this worktree's pull request (#146), as long
+    /// as `pr` is the number the request named: after a switch of branch, nothing until
+    /// the program answered for the new one.
+    pub fn review(&self, worktree: &str, pr: Option<u64>) -> Option<TeamReview> {
+        let (review, asked) = self.reviews.get(worktree)?;
+        (*asked == pr).then_some(*review)
     }
 
     /// The command for `remora login ID`, and the program's id.
@@ -1055,6 +1077,21 @@ pub fn pr_request(p: &Pr) -> Value {
         }
     }
     v
+}
+
+/// What asks the programs again at once when it changes: the worktrees, and the number
+/// and review thread of each one's pull request. A review answers for one pull request,
+/// so a switch of branch must not wait for the next turn.
+pub fn asked_again_on(
+    worktrees: &[(String, Option<String>, Option<Value>)],
+) -> Vec<(String, Option<Value>)> {
+    worktrees
+        .iter()
+        .map(|(path, _, pr)| {
+            let pr = pr.as_ref().map(|p| json!([p["number"], p["thread"]]));
+            (path.clone(), pr)
+        })
+        .collect()
 }
 
 /// The `items` request for these worktrees: (path, branch, pull request).
@@ -1572,7 +1609,7 @@ mod tests {
     fn a_review_question_is_news_until_seen_and_again_when_another_comes() {
         let mut team = team_with_items();
         let asked = vec!["/w/header".to_string()];
-        let now = |team: &Team| team.review("/w/header").map(|r| (r.state, r.news));
+        let now = |team: &Team| team.review("/w/header", None).map(|r| (r.state, r.news));
         // First seen waiting: no news.
         team.take_items("acme", review("waiting", "08:00:00", json!({})), &asked);
         assert_eq!(now(&team), Some((ReviewState::Waiting, false)));
@@ -1598,6 +1635,62 @@ mod tests {
     }
 
     #[test]
+    fn a_program_taken_out_of_the_file_takes_its_review_and_words_along() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        team.take_items("acme", review("points", "08:00:00", json!({})), &asked);
+        assert!(team.review("/w/header", None).is_some());
+        team.set_programs(Some(vec![]));
+        assert_eq!(team.review("/w/header", None), None);
+        assert!(team.view().words.is_empty() && team.view().pins.is_empty());
+    }
+
+    #[test]
+    fn a_review_shows_only_on_the_pull_request_the_request_named() {
+        let mut team = team_with_items();
+        let asked = [("/w/header".to_string(), Some(7))];
+        team.take_items_for("acme", review("asks", "08:00:00", json!({})), &asked);
+        let state = |team: &Team, pr| team.review("/w/header", pr).map(|r| r.state);
+        assert_eq!(state(&team, Some(7)), Some(ReviewState::Asks));
+        // The worktree switched branch: its new pull request has no review yet.
+        assert_eq!(state(&team, Some(8)), None);
+        assert_eq!(state(&team, None), None);
+        // A failed call for #8 is about what was known, #7's review: `?` there only.
+        let now = [("/w/header".to_string(), Some(8))];
+        team.take_items_for("acme", Reply::Failed, &now);
+        assert_eq!(state(&team, Some(7)), Some(ReviewState::Unknown));
+        assert_eq!(state(&team, Some(8)), None);
+        // The program answers for #8.
+        team.take_items_for("acme", review("waiting", "09:00:00", json!({})), &now);
+        assert_eq!(state(&team, Some(8)), Some(ReviewState::Waiting));
+        assert_eq!(state(&team, Some(7)), None);
+    }
+
+    #[test]
+    fn programs_are_asked_again_when_a_pull_request_or_its_thread_changes() {
+        let at = |pr: Value| asked_again_on(&[("/w/a".into(), Some("feat/a".into()), Some(pr))]);
+        let base = at(json!({"number": 7, "state": "open"}));
+        assert_ne!(base, at(json!({"number": 8, "state": "open"})));
+        assert_ne!(
+            base,
+            at(json!({"number": 7, "state": "open", "thread": "https://chat.example.com/t/7"}))
+        );
+        // Other changes wait for the next turn, as before.
+        assert_eq!(base, at(json!({"number": 7, "state": "merged"})));
+        assert_ne!(base, asked_again_on(&[("/w/a".into(), None, None)]));
+    }
+
+    #[test]
+    fn a_look_says_whether_anything_was_new() {
+        let mut team = team_with_items();
+        let asked = vec!["/w/header".to_string()];
+        team.take_items("acme", review("asks", "08:00:00", json!({})), &asked);
+        assert!(team.look(&|w| w == "/w/header"));
+        assert!(!team.look(&|w| w == "/w/header"), "seen already");
+        assert!(!team.look(&|w| w == "/w/other"));
+    }
+
+    #[test]
     fn a_question_seen_before_remora_started_again_is_no_news() {
         let file = std::env::temp_dir().join(format!("remora-seen-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&file);
@@ -1611,7 +1704,7 @@ mod tests {
         again.set_programs(team.programs().into());
         again.take_described("acme", Reply::Ok(json!({"protocol": 1})));
         again.take_items("acme", review("asks", "09:48:00", json!({})), &asked);
-        assert_eq!(again.review("/w/header").map(|r| r.news), Some(false));
+        assert_eq!(again.review("/w/header", None).map(|r| r.news), Some(false));
         let _ = std::fs::remove_file(&file);
     }
 

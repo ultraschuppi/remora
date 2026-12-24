@@ -125,8 +125,11 @@ remora, so that the user sees a device code or a browser prompt.
   `merged` or `closed`, and `merge_sha` and `merged_at` come only with `merged`. `thread` is
   the review thread's link from the pull request's body (`thread_line` in `.remora/pr.json`),
   when there is one.
-- remora asks at once when a worktree with a terminal comes or goes, and otherwise every
-  `items_every_s`. With no such worktree it does not ask.
+- A program ignores keys it does not know. remora adds keys to the request within protocol 1,
+  as it added `thread`.
+- remora asks at once when a worktree with a terminal comes or goes, or when a worktree's pull
+  request number or thread changes, and otherwise every `items_every_s`. With no such worktree
+  it does not ask.
 - The program keeps which items belong to which worktree, keyed by the worktree's path. A user
   or an agent adds them with the program's own command inside the worktree (for example
   `acme remora pin widget.new-header`) and removes them the same way. remora keeps no list of
@@ -215,10 +218,13 @@ Nobody pins it: a review is there once the pull request links a thread.
   `asks` (a question waits for a person), `done` (the reviewer is done) or `unknown` (the
   thread could not be read). Any other word counts as `unknown`. A program that cannot read
   the thread answers `unknown` for that item; it does not fail the call.
-- `changed_at`: when the state last changed. It moves forward when another question comes,
+- `changed_at`: when the state last changed. It is required for `asks`: without it, an
+  `asks` is never news. It moves forward when another question comes,
   so that it is news again.
 - At most one per worktree. Only for an open or draft pull request; a program sends none for
   one without a `thread`.
+- A review answers for the pull request named in the request. Once the worktree's pull
+  request changes, remora shows none until the program has answered for the new one.
 - No chat text reaches remora: only the state and the link.
 
 ## What remora shows for switches
