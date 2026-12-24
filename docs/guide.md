@@ -246,6 +246,17 @@ it needs one more step:
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
     cargo xtask web
 
+Dictation needs one key more there. A canvas takes no dictation, so `Ctrl+;` hands the
+keys to a text field hidden under the terminal's cursor; the bottom line says dictation is
+on. Then start your system's dictation (`Win+H` on Windows, `Fn Fn` on macOS) and speak.
+The words show underlined at the cursor while you talk and are typed in as keys, line
+breaks as spaces, with no `Enter`: into the terminal in focus, or into an open line. `Esc`
+or `Ctrl+;` again stops. Any other key that isn't text (`Enter`, an arrow, `Backspace`, a
+`Ctrl` or `Alt` chord) stops it and then goes to the terminal as usual, so `Enter` sends
+what you said. `Cmd` and `Win` chords stay the system's. A click elsewhere, or another tab,
+stops it too. On the board, with no line open, `Ctrl+;` only says where dictation goes.
+Tried in Chrome and Edge on Windows; not yet in Safari or Firefox.
+
 ## State folder
 
 `remora-terminals` in the system's place for app state (`%LOCALAPPDATA%`,

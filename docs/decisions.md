@@ -579,8 +579,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
     may still correct them), and an Enter it pressed itself would be a key it sent on its
     own: a misheard sentence would run. So line breaks in dictated text become spaces and
     Enter stays the user's. The overview drops dictated text, as its letters are commands.
-    The browser view is left out for now (a canvas takes no dictation without an HTML
-    field). Not verified here: real dictation on macOS and Windows. Tried on a Mac, macOS
+    The browser view takes dictation since #144: a canvas takes none, so `Ctrl+;` gives the
+    keys to a textarea hidden under the cursor (transparent, never clicked; no visible HTML
+    UI, as everything is drawn by `render.rs`). Its compositions feed the same preedit, and
+    its words go through `Ui::ime_commit`, the rule the window uses too, so they are typed,
+    not pasted. `Esc` stops; any other key that isn't text stops it, gives the keys back to
+    the canvas and then goes to the terminal, so Enter is still the user's own; `Cmd`/`Win`
+    chords stay with the system (`Win+H` starts its dictation there). A text bar in
+    `index.html`, as the first proof of concept had, was turned down as HTML UI. Tried in
+    Chrome and Edge on Windows through their input method path (composition and commit
+    driven over the debugging port); not tried: Safari, Firefox, real `Win+H` speech.
+    Not verified here: real dictation on macOS and Windows. Tried on a Mac, macOS
     dictation did not start at all: winit 0.30 tells it there is no insertion point
     (`selectedRange` is `{NSNotFound, 0}`). `dictation.rs` replaces that one answer of
     winit's view with `{0, 0}` on macOS, the change that made it work there; chosen over a

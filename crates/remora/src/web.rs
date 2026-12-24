@@ -24,7 +24,7 @@ use crate::board::{
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
-use crate::ui::{Mode, Ui, BACKDROP};
+use crate::ui::{Mode, Typed, Ui, BACKDROP};
 
 // The kinds of binary message, as in `server.rs`.
 const FRAME_OUTPUT: u8 = 0;
@@ -59,6 +59,212 @@ fn write_clipboard(text: &str) {
 
 fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
+}
+
+/// What the hidden dictation field heard, until the view takes it (#144).
+enum Heard {
+    /// Words the system is still putting together.
+    Preedit(String),
+    /// Words it handed over.
+    Commit(String),
+    /// Dictation ended: a key that stops it, or the field lost the keys.
+    Stop,
+}
+
+/// System dictation in a browser: a canvas takes none, so a text field does, hidden under
+/// the terminal's cursor, and only while the user dictates (`Ctrl+;`). It shows nothing
+/// itself: its words go into the preedit, drawn at the cursor like the window's, and are
+/// typed through `Ui::ime_commit` (#144, decision 86).
+struct Dictation {
+    field: web_sys::HtmlTextAreaElement,
+    canvas: HtmlCanvasElement,
+    heard: Rc<RefCell<Vec<Heard>>>,
+}
+
+/// The field's style: there to take the keys and the words, and to place the system's own
+/// window beside the cursor, never seen or clicked.
+const FIELD_STYLE: &str = "position:fixed;width:2px;height:1em;margin:0;padding:0;border:0;\
+    outline:none;resize:none;overflow:hidden;opacity:0;color:transparent;\
+    background:transparent;caret-color:transparent;pointer-events:none;font-size:16px;";
+
+impl Dictation {
+    fn new(proxy: EventLoopProxy<()>) -> Result<Self, JsValue> {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .ok_or("no document")?;
+        let canvas: HtmlCanvasElement = document
+            .get_element_by_id("c")
+            .ok_or("no canvas")?
+            .dyn_into()?;
+        let field: web_sys::HtmlTextAreaElement =
+            document.create_element("textarea")?.dyn_into()?;
+        for (name, value) in [
+            ("style", FIELD_STYLE),
+            ("tabindex", "-1"),
+            ("aria-label", "dictation"),
+            ("autocomplete", "off"),
+            ("autocorrect", "off"),
+            ("autocapitalize", "off"),
+            ("spellcheck", "false"),
+        ] {
+            field.set_attribute(name, value)?;
+        }
+        document.body().ok_or("no body")?.append_child(&field)?;
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let d = Dictation {
+            field,
+            canvas,
+            heard,
+        };
+        d.listen(proxy)?;
+        Ok(d)
+    }
+
+    fn listen(&self, proxy: EventLoopProxy<()>) -> Result<(), JsValue> {
+        let on = |kind: &str, f: Box<dyn FnMut(web_sys::Event)>| {
+            let closure = Closure::wrap(f);
+            let done = self
+                .field
+                .add_event_listener_with_callback(kind, closure.as_ref().unchecked_ref());
+            closure.forget();
+            done
+        };
+        let tell = {
+            let heard = self.heard.clone();
+            move |h: Heard| {
+                heard.borrow_mut().push(h);
+                let _ = proxy.send_event(());
+            }
+        };
+        let field = self.field.clone();
+        let take = move || {
+            let text = field.value();
+            field.set_value("");
+            text
+        };
+        // While composing, the field holds only the words not yet handed over.
+        let t = tell.clone();
+        on(
+            "compositionupdate",
+            Box::new(move |ev| {
+                if let Some(ev) = ev.dyn_ref::<web_sys::CompositionEvent>() {
+                    t(Heard::Preedit(ev.data().unwrap_or_default()));
+                }
+            }),
+        )?;
+        let (t, take_end) = (tell.clone(), take.clone());
+        on(
+            "compositionend",
+            Box::new(move |ev| {
+                let data = ev
+                    .dyn_ref::<web_sys::CompositionEvent>()
+                    .and_then(|ev| ev.data())
+                    .unwrap_or_default();
+                take_end();
+                t(Heard::Preedit(String::new()));
+                t(Heard::Commit(data));
+            }),
+        )?;
+        let t = tell.clone();
+        let field = self.field.clone();
+        on(
+            "input",
+            Box::new(move |ev| {
+                let Some(ev) = ev.dyn_ref::<web_sys::InputEvent>() else {
+                    return;
+                };
+                if ev.is_composing() {
+                    t(Heard::Preedit(field.value()));
+                    return;
+                }
+                // Some browsers put the composed words in once more after its end; they
+                // were handed over then.
+                let kind = ev.input_type();
+                let text = take();
+                if kind.starts_with("insert") && !kind.ends_with("FromComposition") {
+                    t(Heard::Commit(text));
+                }
+            }),
+        )?;
+        // Keys that are not text end dictation; all but Esc then go to the terminal, as
+        // if the canvas had had them (`keys::dictating`).
+        let t = tell.clone();
+        let canvas = self.canvas.clone();
+        on(
+            "keydown",
+            Box::new(move |ev| {
+                let Some(ev) = ev.dyn_ref::<web_sys::KeyboardEvent>() else {
+                    return;
+                };
+                let what = keys::dictating(
+                    &ev.key(),
+                    ev.ctrl_key(),
+                    ev.alt_key(),
+                    ev.meta_key(),
+                    ev.is_composing(),
+                );
+                if what == keys::Dictating::Keep {
+                    return;
+                }
+                ev.prevent_default();
+                t(Heard::Stop);
+                let _ = canvas.focus();
+                if what == keys::Dictating::StopAndPass {
+                    let init = web_sys::KeyboardEventInit::new();
+                    init.set_key(&ev.key());
+                    init.set_code(&ev.code());
+                    init.set_location(ev.location());
+                    init.set_repeat(ev.repeat());
+                    init.set_ctrl_key(ev.ctrl_key());
+                    init.set_shift_key(ev.shift_key());
+                    init.set_alt_key(ev.alt_key());
+                    init.set_meta_key(ev.meta_key());
+                    init.set_bubbles(true);
+                    init.set_cancelable(true);
+                    if let Ok(again) =
+                        web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init)
+                    {
+                        let _ = canvas.dispatch_event(&again);
+                    }
+                }
+            }),
+        )?;
+        // A click elsewhere, or another tab: dictation ends, and the keys go back.
+        on("blur", Box::new(move |_| tell(Heard::Stop)))?;
+        Ok(())
+    }
+
+    /// Puts the field over a spot of the window (CSS pixels) and gives it the keys.
+    fn start(&self, x: f32, y: f32) {
+        self.place(x, y);
+        self.field.set_value("");
+        let _ = self.field.focus();
+    }
+
+    fn place(&self, x: f32, y: f32) {
+        let style = format!("{FIELD_STYLE}left:{x}px;top:{y}px;");
+        let _ = self.field.set_attribute("style", &style);
+    }
+
+    /// The keys go back to the canvas, unless the user gave them to something else.
+    fn stop(&self) {
+        self.field.set_value("");
+        let document = web_sys::window().and_then(|w| w.document());
+        let active = document.as_ref().and_then(|d| d.active_element());
+        let body = document.and_then(|d| d.body());
+        let field: &JsValue = self.field.as_ref();
+        let ours = |a: &web_sys::Element| {
+            let a = JsValue::from(a.clone());
+            a == *field || body.as_ref().is_some_and(|b| a == JsValue::from(b.clone()))
+        };
+        if active.as_ref().is_none_or(ours) {
+            let _ = self.canvas.focus();
+        }
+    }
+
+    fn take(&self) -> Vec<Heard> {
+        std::mem::take(&mut self.heard.borrow_mut())
+    }
 }
 
 /// One session of the host, mirrored here.
@@ -307,6 +513,8 @@ struct App {
     pasted: Rc<RefCell<Option<String>>>,
     /// What the host was last told this view is looking at.
     watching: u32,
+    /// The hidden field for the system's dictation; none if the page could not make one.
+    dictation: Option<Dictation>,
 }
 
 impl App {
@@ -359,8 +567,96 @@ impl App {
         self.ws.send_with_str(text).is_ok()
     }
 
+    /// `Ctrl+;`: the hidden field takes the keys, for the system's dictation (#144). Its
+    /// words go where a typed key would: a terminal in focus, or an open line.
+    fn dictate(&mut self) {
+        if self.dictation.is_none() {
+            return;
+        }
+        let open = self.ui.input.is_some();
+        if !(open || self.ui.mode == Mode::Focus) || self.ui.asking() {
+            let text = "dictation types into a terminal in focus, or into an open line";
+            self.ui.message = Some(text.into());
+            self.redraw();
+            return;
+        }
+        let (x, y) = self.cursor_spot();
+        if let Some(d) = &self.dictation {
+            d.start(x, y);
+        }
+        self.ui.dictating = true;
+        self.redraw();
+    }
+
+    fn stop_dictating(&mut self) {
+        self.ui.dictating = false;
+        self.ui.preedit = None;
+        if let Some(d) = &self.dictation {
+            d.stop();
+        }
+    }
+
+    /// Where the system's window for dictation should stand, in CSS pixels: at the cursor
+    /// of the terminal in focus, or at the bottom, where an open line is.
+    fn cursor_spot(&self) -> (f32, f32) {
+        let scale = self.ui.scale.max(0.1);
+        let cell = self
+            .selected
+            .filter(|_| self.ui.input.is_none())
+            .and_then(|id| {
+                let board = self.board.borrow();
+                let mirror = board.mirrors.iter().find(|m| m.id == id)?;
+                let (row, col) = mirror.parser.screen().cursor_position();
+                self.ui.cell_rect(row, col)
+            });
+        match cell {
+            Some((x, y, _, _)) => (x / scale, y / scale),
+            None => {
+                let h = self.gpu.borrow().as_ref().map_or(0.0, |g| g.size().1);
+                (0.0, (h / scale - 24.0).max(0.0))
+            }
+        }
+    }
+
+    /// Takes what the dictation field heard: words still being put together show at the
+    /// cursor; words handed over are typed as keys would be, never with an Enter.
+    fn heard(&mut self) {
+        let Some(heard) = self.dictation.as_ref().map(Dictation::take) else {
+            return;
+        };
+        if heard.is_empty() {
+            return;
+        }
+        for h in heard {
+            match h {
+                Heard::Preedit(text) if self.ui.dictating => self.ui.ime_preedit(&text),
+                Heard::Preedit(_) => {}
+                // Words handed over as the field lost the keys still count.
+                Heard::Commit(text) => {
+                    if let (Typed::Terminal(text), Some(id)) =
+                        (self.ui.ime_commit(&text), self.selected)
+                    {
+                        self.input(id, text.as_bytes());
+                    }
+                }
+                Heard::Stop => self.stop_dictating(),
+            }
+        }
+        if self.ui.dictating {
+            let (x, y) = self.cursor_spot();
+            if let Some(d) = &self.dictation {
+                d.place(x, y);
+            }
+        }
+        self.redraw();
+    }
+
     /// Brings the view in line with the host's list and tells the host what is watched.
     fn reconcile(&mut self) {
+        // Dictation only goes where a key would be typed.
+        if self.ui.dictating && !(self.ui.mode == Mode::Focus || self.ui.input.is_some()) {
+            self.stop_dictating();
+        }
         let now = self.now();
         let ids: Vec<u32> = self.board.borrow().mirrors.iter().map(|m| m.id).collect();
         if self.board.borrow().closed {
@@ -590,6 +886,7 @@ impl ApplicationHandler<()> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        self.heard();
         // The tab's name counts who waits, so it shows while another tab is in front.
         let title = {
             let board = self.board.borrow();
@@ -682,6 +979,12 @@ impl ApplicationHandler<()> for App {
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // What the dictation field heard comes before the key that ended it.
+                self.heard();
+                if keys::dictation_start(&event, self.mods.get()) {
+                    self.dictate();
+                    return;
+                }
                 // An open line takes every key.
                 if self.ui.input.is_some() {
                     self.apply(keys::line_cmd(
@@ -876,6 +1179,9 @@ pub fn start() -> Result<(), JsValue> {
     target.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref())?;
     on_paste.forget();
 
+    let dictation = Dictation::new(proxy.clone())
+        .map_err(|e| web_sys::console::error_1(&e))
+        .ok();
     event_loop.spawn_app(App {
         board,
         ui,
@@ -897,6 +1203,7 @@ pub fn start() -> Result<(), JsValue> {
         before: None,
         title: String::new(),
         pasted,
+        dictation,
     });
     Ok(())
 }

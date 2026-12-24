@@ -176,6 +176,10 @@ agent, `x` takes it off the board.
 The browser view is the same board and terminals in a browser tab, on 127.0.0.1 only, with
 the same keys. A browser keeps `Ctrl+Tab`, `Ctrl+Shift+N`, `T`, `W` and `R` for itself, so
 there use `Ctrl+Shift+H` for the board and the plain letters on the board for the others.
+A canvas takes no dictation by itself, so in the browser view press `Ctrl+;` first, then
+start your system's dictation: the words show underlined at the cursor as in the window.
+`Esc` or `Ctrl+;` stops; any other key that isn't text (`Enter`, an arrow, a `Ctrl` chord)
+stops and then goes to the terminal, so `Enter` still sends.
 
 ## Inside a terminal
 

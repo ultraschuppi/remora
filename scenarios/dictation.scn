@@ -6,6 +6,11 @@
 #
 # Speaking:  remora shot --scenario scenarios/dictation.scn --at 3000 --view focus --do "preedit:add_a_retry_with_backoff_to_the" --out dictation.png
 # Handed over: remora shot --scenario scenarios/dictation.scn --at 3000 --view focus --do "dictate:add_a_retry_with_backoff_to_the_charge_call" --out dictation-done.png
+#
+# The browser view takes dictation after Ctrl+; (#144): a hidden field under the cursor has
+# the keys, its words show the same way, and the bottom line says how it ends. Try it with
+# remora serve --scenario scenarios/dictation.scn, or see the bottom line with
+# remora shot --scenario scenarios/dictation.scn --at 3000 --view focus --do "dictating preedit:add_a_retry" --out dictating.png
 
 session payments 80x16
 @0 \e]0;payments\x07

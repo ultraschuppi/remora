@@ -580,6 +580,21 @@ fn chord(key: impl Into<String>, does: impl Into<String>, rank: u8) -> Hint {
     }
 }
 
+/// Where text from an input method goes (`Ui::ime_commit`).
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    /// Into the open line; it is there already.
+    Line,
+    /// Into the terminal in focus, as this text.
+    Terminal(String),
+    /// Nowhere: the overview, a question on screen, or nothing to type.
+    Nowhere,
+}
+
+/// The bottom line while the browser view takes dictation (#144). The system's own
+/// dictation still has to be started: remora listens to nothing itself (decision 86).
+pub const DICTATING: &str = "dictation: start your system's dictation and speak";
+
 /// What the line names before the first chord.
 const CHORD: &str = "ctrl+shift +";
 
@@ -791,6 +806,9 @@ pub struct Ui {
     /// What an input method is still putting together (dictation while you speak, or a
     /// word being composed): drawn at the cursor of the terminal in focus, not yet sent.
     pub preedit: Option<String>,
+    /// True while the browser view takes dictation (#144): its hidden field has the keys,
+    /// and the bottom line says so.
+    pub dictating: bool,
     /// Stages that were news when the user came into focus on this worktree: they keep
     /// the colour for news in the band until the user leaves, though looking has made
     /// them seen (#132). `program/item@stage`.
@@ -843,6 +861,7 @@ impl Ui {
             browser_key: false,
             selection: None,
             preedit: None,
+            dictating: false,
             held: (None, std::collections::HashSet::new()),
             term: std::cell::Cell::new(None),
             input: None,
@@ -2232,10 +2251,26 @@ impl Ui {
         }
         if let Some(input) = &self.input {
             // What went wrong ("no launcher takes this link") stands first; the line stays.
+            let lead = match (&self.message, self.dictating) {
+                (Some(message), _) => Some(message.clone()),
+                (None, true) => Some(DICTATING.to_string()),
+                (None, false) => None,
+            };
             return Bottom {
-                lead: self.message.clone().unwrap_or_default(),
-                loud: self.message.is_some(),
+                loud: lead.is_some(),
+                lead: lead.unwrap_or_default(),
                 hints: line_keys(input, &self.model_label(input, items)),
+            };
+        }
+        // The keys are in the browser's hidden field: how dictation ends.
+        if self.dictating {
+            return Bottom {
+                lead: DICTATING.into(),
+                loud: true,
+                hints: vec![
+                    hint("esc", "stop", 0),
+                    hint("enter, arrows, ctrl+…", "stop, then to the terminal", 0),
+                ],
             };
         }
         if self.confirm_close {
@@ -2340,6 +2375,11 @@ impl Ui {
         let window = all || !web;
         let c = self.cursor.min(items.len().saturating_sub(1));
         let mut keys = vec![hint("shift+pgup", "scroll back", 3)];
+        // Only the browser view needs a key of its own for dictation: the window takes
+        // the system's dictation as it is. Before the chords, as it is not one.
+        if web {
+            keys.push(hint("ctrl+;", "dictate", 3));
+        }
         keys.push(chord("h", "board", 0));
         keys.push(chord("j", next_waiting(items, c), 0));
         // The arrows walk every light; side by side needs another terminal in the worktree.
@@ -2423,6 +2463,37 @@ impl Ui {
         self.cursor = i;
         self.go(Mode::Focus, n, now);
         true
+    }
+
+    /// Text an input method hands over: dictation, or a composed word. It goes where a
+    /// typed key would go, as if typed: into the open line, or into the terminal in focus,
+    /// with no Enter (decision 86). The window and the browser view both come here, so
+    /// the rule is the same in both. Says where it goes; the caller types it.
+    pub fn ime_commit(&mut self, text: &str) -> Typed {
+        self.preedit = None;
+        // Line breaks would submit; the user's Enter does that.
+        let text: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if text.is_empty() {
+            return Typed::Nowhere;
+        }
+        if self.paste(&text) {
+            return Typed::Line;
+        }
+        if self.mode != Mode::Focus || self.asking() {
+            return Typed::Nowhere;
+        }
+        self.selection = None;
+        Typed::Terminal(text)
+    }
+
+    /// What an input method is still putting together; empty when it stopped. Shown only
+    /// at the cursor of a terminal in focus.
+    pub fn ime_preedit(&mut self, text: &str) {
+        let shown = self.mode == Mode::Focus && self.input.is_none();
+        self.preedit = (shown && !text.is_empty()).then(|| text.to_string());
     }
 
     /// Pasted text goes into the open line, on one line. Returns false with no line open.
@@ -3737,6 +3808,56 @@ mod tests {
             keys_of(&ui.bottom(&items).hints),
             ["up/down", "enter", "esc", "ctrl+v"]
         );
+    }
+
+    #[test]
+    fn dictated_text_is_typed_where_a_key_would_go_without_its_line_breaks() {
+        let items = board(&[("shop", 0, 1)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        // The board's letters are commands: dictation there goes nowhere.
+        ui.ime_preedit("fix the");
+        assert_eq!(ui.preedit, None);
+        assert_eq!(ui.ime_commit("fix the tests"), Typed::Nowhere);
+        ui.mode = Mode::Focus;
+        ui.ime_preedit("fix the");
+        assert_eq!(ui.preedit.as_deref(), Some("fix the"));
+        assert_eq!(
+            ui.ime_commit("fix the\ntests\r"),
+            Typed::Terminal("fix the tests ".into())
+        );
+        assert_eq!(ui.preedit, None);
+        assert_eq!(ui.ime_commit(""), Typed::Nowhere);
+        // A question on screen takes the next key, not dictation.
+        ui.confirm_close = true;
+        assert_eq!(ui.ime_commit("yes"), Typed::Nowhere);
+        ui.confirm_close = false;
+        // An open line takes it, on one line, and shows no words at the cursor.
+        ui.apply(Cmd::Agent, &items, 1200.0, 800.0, 0);
+        ui.ime_preedit("half");
+        assert_eq!(ui.preedit, None);
+        assert_eq!(ui.ime_commit("add a test"), Typed::Line);
+        assert_eq!(ui.input.as_ref().unwrap().text, "add a test");
+    }
+
+    #[test]
+    fn while_the_browser_view_dictates_the_bottom_line_says_so_and_how_it_ends() {
+        let items = board(&[("shop", 0, 1)]);
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.toggle_key = "ctrl+shift+h";
+        // The browser view names its key for it; the window has none.
+        assert!(keys_of(&ui.focus_keys(&items, false)).contains(&"ctrl+;"));
+        let window = Ui::new(Mode::Focus, 1.0);
+        assert!(!keys_of(&window.focus_keys(&items, false)).contains(&"ctrl+;"));
+        ui.dictating = true;
+        let line = ui.bottom(&items);
+        assert_eq!(line.lead, DICTATING);
+        assert!(line.loud);
+        assert_eq!(keys_of(&line.hints)[0], "esc");
+        // In an open line its keys stay; the lead says dictation is on.
+        ui.apply(Cmd::Agent, &items, 1200.0, 800.0, 0);
+        let line = ui.bottom(&items);
+        assert_eq!(line.lead, DICTATING);
+        assert!(keys_of(&line.hints).contains(&"enter"));
     }
 
     #[test]
