@@ -292,6 +292,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     names those words, so remora holds no team's names and needs no chat sign-in. `t`
     opens the thread link; the badge gains `reviewed`, `merge: click`, `auto-merge`,
     `tested` and `not tested`. Comments are fetched only when `done_comment` is set.
+    This is about what remora itself reads and signs in to. A team program may bring a
+    review state (kind `review`, #146): it reads the thread with its own credentials and
+    sends only a state and a link, as an `alert` does. remora still has no chat sign-in,
+    makes no chat call and gets no chat text. `asks` is never red and not counted by `j`
+    (decision 15); with the ready label only `asks` still shows, since the label is GitHub's.
 
 59. **What an agent cost is an opt-in estimate** (#60). It does not answer "which
     session needs me?", lengthens the state label, and on a subscription the list price

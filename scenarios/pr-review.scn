@@ -5,6 +5,10 @@
 # `menu` has a thread and no review yet: `#43 checks pass · in review`, and `t` in the
 # key line; on `login`, which links none, the line offers no `t` (#146).
 #   remora shot --scenario scenarios/pr-review.scn --at 2000 --do "right right right right" --out in-review.png
+# What a team program says of the review (#146): on `cart` the reviewer asks the user, in
+# the colour of news until 4 s, when it stands for the user having looked; `footer` has
+# points open, the agent's turn.
+#   remora shot --scenario scenarios/pr-review.scn --at 2000 --size 1900x800 --out review-state.png
 # The footer's "PR #41" is an OSC 8 link, as Claude Code writes it: Ctrl+click opens it,
 # also in a browser tab that connects after it was written (#143).
 
@@ -38,3 +42,18 @@ session menu 80x20
 branch feat/menu
 %0 {"number":43,"state":"open","checks":"passing","thread":"https://chat.example.com/t/43"}
 @0 \e[1m> fold the menu on small screens\e[0m\n\nOpened #43; the review thread is linked.\n
+
+session cart 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/cart"}
+branch feat/cart
+%0 {"number":44,"state":"open","checks":"passing","thread":"https://chat.example.com/t/44"}
+!0 review asks new
+@0 \e[1m> keep the cart between visits\e[0m\n\nThe reviewer's points are answered.\n
+!4000 review asks
+
+session footer 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/footer"}
+branch feat/footer
+%0 {"number":45,"state":"open","checks":"passing","thread":"https://chat.example.com/t/45"}
+!0 review points
+@0 \e[1m> move the footer links\e[0m\n\nWaiting for the review.\n

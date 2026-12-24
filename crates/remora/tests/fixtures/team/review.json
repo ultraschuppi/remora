@@ -1,0 +1,51 @@
+{
+  "items": [
+    {
+      "changed_at": "2026-11-11T05:48:11Z",
+      "id": "review.acme/shop.1",
+      "kind": "review",
+      "link": "https://chat.example.com/archives/C1/p1700000000000001",
+      "state": "waiting",
+      "title": "review",
+      "worktree": "/home/me/src/shop-wt/a"
+    },
+    {
+      "changed_at": "2026-11-11T05:48:11Z",
+      "id": "review.acme/shop.2",
+      "kind": "review",
+      "link": "https://chat.example.com/archives/C1/p1700000000000002",
+      "state": "points",
+      "title": "review",
+      "worktree": "/home/me/src/shop-wt/b"
+    },
+    {
+      "changed_at": "2026-11-11T05:48:11Z",
+      "id": "review.acme/shop.3",
+      "kind": "review",
+      "link": "https://chat.example.com/archives/C1/p1700000000000003",
+      "state": "asks",
+      "title": "review",
+      "worktree": "/home/me/src/shop-wt/c"
+    },
+    {
+      "changed_at": "2026-11-11T05:48:11Z",
+      "id": "review.acme/shop.4",
+      "kind": "review",
+      "link": "https://chat.example.com/archives/C1/p1700000000000004",
+      "state": "done",
+      "title": "review",
+      "worktree": "/home/me/src/shop-wt/d"
+    },
+    {
+      "changed_at": "2026-11-11T05:48:11Z",
+      "id": "review.acme/shop.5",
+      "kind": "review",
+      "link": "https://chat.example.com/archives/C1/p1700000000000005",
+      "state": "unknown",
+      "title": "review",
+      "worktree": "/home/me/src/shop-wt/e"
+    }
+  ],
+  "protocol": 1,
+  "stage_errors": {}
+}

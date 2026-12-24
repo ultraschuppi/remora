@@ -229,3 +229,82 @@ fn a_real_programs_recorded_replies_read_as_the_contract_says() {
     team.take_items("acme", Reply::Failed, std::slice::from_ref(&worktree));
     assert_eq!(team.view().words_of(&worktree), ["widget.new-header: ?"]);
 }
+
+#[test]
+fn a_review_programs_recorded_reply_puts_whose_turn_it_is_on_the_badge() {
+    use remora_ui::board::Tone;
+    use remora_ui::git::{Pr, ReviewState};
+    let mut team = team::Team::default();
+    team.set_programs(Some(vec![team::Program {
+        id: "acme".into(),
+        command: vec!["acme".into(), "remora".into()],
+    }]));
+    let asked: Vec<String> = "abcde"
+        .chars()
+        .map(|c| format!("/home/me/src/shop-wt/{c}"))
+        .collect();
+    team.take_items("acme", recorded("review"), &asked);
+    let states: Vec<_> = asked
+        .iter()
+        .map(|w| team.review(w).map(|r| (r.state, r.news)))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            Some((ReviewState::Waiting, false)),
+            Some((ReviewState::Points, false)),
+            // A question to a person is news on its first sight, as a firing alert is.
+            Some((ReviewState::Asks, true)),
+            Some((ReviewState::Done, false)),
+            Some((ReviewState::Unknown, false)),
+        ]
+    );
+    // On the badge only: no word on the heading, nothing pinned.
+    let view = team.view();
+    assert!(asked.iter().all(|w| view.words_of(w).is_empty()));
+    assert!(view.pins.values().all(|p| p.is_empty()));
+
+    // The badge of each, for an open pull request with passing checks and a thread.
+    let pr = Pr::from_short(&json!({"number": 24, "state": "open", "checks": "passing",
+        "thread": "https://chat.example.com/archives/C1/p1700000000000003"}))
+    .unwrap();
+    let badges: Vec<String> = asked
+        .iter()
+        .map(|w| pr.badge_with(team.review(w)).text)
+        .collect();
+    assert_eq!(
+        badges,
+        [
+            "#24 checks pass \u{b7} in review",
+            "#24 checks pass \u{b7} review: points open",
+            "#24 checks pass \u{b7} review asks you",
+            "#24 checks pass",
+            "#24 checks pass \u{b7} review ?",
+        ]
+    );
+    let c = &asked[2];
+    assert_eq!(pr.badge_with(team.review(c)).tone, Tone::News);
+    assert_eq!(
+        pr.short_badge_with(team.review(c)).text,
+        "#24 review asks you"
+    );
+
+    // Looking takes the colour away; the word stays until the state changes.
+    team.look(&|w| w == c);
+    assert_eq!(team.review(c).map(|r| r.news), Some(false));
+    assert_eq!(pr.badge_with(team.review(c)).tone, Tone::Good);
+    assert!(pr
+        .badge_with(team.review(c))
+        .text
+        .ends_with("review asks you"));
+
+    // A failed call says `review ?` for every one, never the last good state.
+    team.take_items("acme", Reply::Failed, &asked);
+    assert!(asked
+        .iter()
+        .all(|w| team.review(w).map(|r| r.state) == Some(ReviewState::Unknown)));
+    assert_eq!(
+        pr.badge_with(team.review(c)).text,
+        "#24 checks pass \u{b7} review ?"
+    );
+}
