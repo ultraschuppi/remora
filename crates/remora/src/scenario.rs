@@ -26,6 +26,9 @@
 //!                           its branch); find offers it
 //! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
 //!                           a launcher for `l`, as in `launchers.json`
+//! default-model opus        what `default` means in every worktree, as if a settings
+//!                           file said so; `last claude-sonnet-5-5` as if only seen in
+//!                           the newest conversation, `none` for nothing found
 //! update behind 3           what remora knows about a newer remora of itself: `behind N`
 //!                           commits, `running TEXT`, `ready COMMIT` or `failed TEXT`;
 //!                           with auto update `waiting COMMIT`, `paused WHY`, and
@@ -92,6 +95,8 @@ pub struct Scenario {
     pub others: Vec<(String, Option<String>)>,
     /// Launchers for `l`.
     pub launchers: Vec<crate::board::Launcher>,
+    /// What `default` means everywhere, made up (`default-model`).
+    pub default_model: Option<crate::model::Resolved>,
     /// Where updating remora itself stands, when the scenario says.
     pub update: Option<crate::hub::Update>,
     /// What team programs say, when the scenario says (words by worktree name).
@@ -155,6 +160,7 @@ impl Scenario {
         let mut team = None;
         let mut countdown = false;
         let mut others = Vec::new();
+        let mut default_model = None;
         let mut launchers = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let err = |what: String| format!("line {}: {what}", n + 1);
@@ -256,6 +262,16 @@ impl Scenario {
                 let mut words = rest.split_whitespace();
                 let name = words.next().unwrap_or("").to_string();
                 others.push((name, words.next().map(str::to_string)));
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("default-model ") {
+                use crate::model::Resolved;
+                let rest = rest.trim();
+                default_model = Some(match rest.strip_prefix("last ") {
+                    _ if rest == "none" => Resolved::Unknown,
+                    Some(m) => Resolved::Last(m.trim().to_string()),
+                    None => Resolved::Set(rest.to_string()),
+                });
                 continue;
             }
             if let Some(json) = line.strip_prefix("launcher ") {
@@ -370,6 +386,7 @@ impl Scenario {
             countdown,
             others,
             launchers,
+            default_model,
         })
     }
 
@@ -416,6 +433,7 @@ impl Scenario {
                 .collect(),
         );
         hub.set_launchers(self.launchers.clone());
+        hub.set_default_model(self.default_model.clone());
         if let Some(update) = &self.update {
             hub.set_update(update.clone());
         }

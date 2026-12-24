@@ -366,6 +366,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
             "team": hub.team_view().to_json(),
             "meter": hub.meter().map(|m| m.to_json()),
             "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
+            "defaults": hub.default_models(),
             "others": crate::control::others(hub)
                 .iter()
                 .map(|o| json!({ "name": o.name, "branch": o.branch, "key": o.key }))
@@ -425,6 +426,11 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
                 let id = words.next().and_then(|v| v.parse::<u32>().ok());
                 let kind = words.next().unwrap_or("");
                 let failed = match (word, id) {
+                    // A picker opened in the view: find out what `default` means now.
+                    ("models", _) => {
+                        hub.resolve_default_models();
+                        None
+                    }
                     // Beside the terminal named, in its worktree.
                     ("new", _) => hub.spawn(&[], beside(hub, id).as_deref()).err(),
                     // `agent ID [MODEL [PROMPT...]]`, MODEL `default` for Claude's own.

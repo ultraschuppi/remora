@@ -5,6 +5,11 @@
 # Image:
 #   remora shot --scenario scenarios/launchers.scn --at 3000 --do "launch type:https://chat.example.com/t/C1/p2+why+is+it+red down" --out launchers.png
 #   remora shot --scenario scenarios/launchers.scn --at 3000 --do "launch type:https://chat.example.com/t/C1/p2" --out launchers-repo.png
+#   remora shot --scenario scenarios/launchers.scn --at 3000 --do "agent" --out default-model.png
+#
+# `default` shows what it means here, as if `~/.claude/settings.json` said `opus` (#145).
+
+default-model opus
 
 launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
 launcher {"label":"Analyze","match":"https://chat.example.com/t/","prompt":"/analyze-thread {url} {text}","model":"opus"}

@@ -145,6 +145,8 @@ struct Board {
     others: Vec<Other>,
     /// The user's launchers, for `l`.
     launchers: Vec<crate::board::Launcher>,
+    /// What `default` means, by group key, as the host found it (#145).
+    default_models: crate::board::Defaults,
     /// True once the connection to the host is gone.
     closed: bool,
 }
@@ -164,6 +166,15 @@ impl Board {
         self.team = crate::board::TeamView::from_json(&value["team"]);
         self.meter = crate::board::Meter::from_json(&value["meter"]);
         self.launchers = crate::board::Launcher::parse_all(&value["launchers"]);
+        self.default_models = value["defaults"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| {
+                let at = |i: usize| v.get(i)?.as_str().map(str::to_string);
+                Some((k.clone(), [at(0)?, at(1)?]))
+            })
+            .collect();
         self.others = value["others"]
             .as_array()
             .into_iter()
@@ -361,6 +372,7 @@ impl App {
         // (not while an update runs), as in the window.
         self.ui.others = self.board.borrow().others.clone();
         self.ui.launchers = self.board.borrow().launchers.clone();
+        self.ui.default_models = self.board.borrow().default_models.clone();
         self.ui.team = self.board.borrow().team.clone();
         self.ui.meter = self.board.borrow().meter.clone();
         if let Some(key) = self.wanted_key.clone() {
@@ -443,6 +455,10 @@ impl App {
             Some(gpu) => gpu.size(),
             None => return,
         };
+        // A picker opens: the host finds out what `default` means now, and its list says.
+        if matches!(cmd, Cmd::Agent | Cmd::NewWork | Cmd::Launch) {
+            self.send("models");
+        }
         let here = ids.get(self.ui.cursor).copied().unwrap_or(0);
         match self.ui.apply(cmd, &tiles, w, h, self.now()) {
             Effect::Back => {
