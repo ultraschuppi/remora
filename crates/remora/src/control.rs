@@ -10,7 +10,7 @@ pub use crate::board::Cmd;
 use crate::board::{Effect, State};
 use crate::hub::Hub;
 use crate::session::Session;
-use crate::ui::{Mode, Ui, VIEWS_MAX};
+use crate::ui::{Mode, Typed, Ui, VIEWS_MAX};
 
 /// The window counts as one viewer of a session; browser views get other numbers.
 pub const WINDOW: u32 = 0;
@@ -141,31 +141,18 @@ impl Control {
     }
 
     /// Text an input method hands over: dictation, or a composed word. It goes where a
-    /// typed key would go, as if typed: into the open line, or into the terminal in focus,
-    /// with no Enter. The user's dictation shortcut, then their Enter, are the keys
-    /// (decision 86). Says where it went.
+    /// typed key would go (`Ui::ime_commit`, shared with the browser view). The user's
+    /// dictation shortcut, then their Enter, are the keys (decision 86). Says where it went.
     pub fn ime_commit(&mut self, text: &str) -> ImeTo {
         self.key_pressed();
-        self.ui.preedit = None;
-        // Line breaks would submit; the user's Enter does that.
-        let text: String = text
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        if text.is_empty() {
-            return ImeTo::Nowhere;
-        }
-        if self.ui.input.is_some() {
-            self.ui.paste(&text);
-            return ImeTo::Line;
-        }
-        if self.ui.mode != Mode::Focus || self.ui.asking() {
-            return ImeTo::Nowhere;
-        }
+        let text = match self.ui.ime_commit(text) {
+            Typed::Line => return ImeTo::Line,
+            Typed::Nowhere => return ImeTo::Nowhere,
+            Typed::Terminal(text) => text,
+        };
         let Some(session) = self.selected() else {
             return ImeTo::Nowhere;
         };
-        self.ui.selection = None;
         session.scroll(i32::MIN / 2);
         session.write(text.as_bytes());
         ImeTo::Terminal(session.id, text)
@@ -173,8 +160,7 @@ impl Control {
 
     /// What an input method is still putting together; empty when it stopped.
     pub fn ime_preedit(&mut self, text: &str) {
-        let shown = self.ui.mode == Mode::Focus && self.ui.input.is_none();
-        self.ui.preedit = (shown && !text.is_empty()).then(|| text.to_string());
+        self.ui.ime_preedit(text);
     }
 
     /// The cursor of the terminal in focus, in window pixels, for the input method's window.

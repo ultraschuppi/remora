@@ -179,6 +179,69 @@ pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
     }
 }
 
+/// `Ctrl+;` starts dictation in the browser view (#144): a key no browser and no view of
+/// remora takes. On layouts where `;` needs Shift, the key where it sits on US keyboards
+/// does the same.
+pub fn dictation_start(ev: &KeyEvent, mods: ModifiersState) -> bool {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let semicolon = matches!(&ev.logical_key, Key::Character(s) if s == ";")
+        || ev.physical_key == PhysicalKey::Code(KeyCode::Semicolon);
+    mods.control_key() && !mods.alt_key() && semicolon
+}
+
+/// What a key does while the browser view takes dictation, by the browser's name for it
+/// (`KeyboardEvent.key`). The hidden field that takes the words has the keys then, not
+/// the canvas (#144).
+#[derive(Debug, PartialEq)]
+pub enum Dictating {
+    /// The field's: text, a bare modifier, a key the input method is using, or a chord
+    /// with Cmd or Win (the system's own: `Win+H` starts its dictation).
+    Keep,
+    /// Ends dictation and does nothing else: `Esc`, and `Ctrl+;` again.
+    Stop,
+    /// Ends dictation, then goes to the terminal as it would have: `Enter`, the arrows,
+    /// `Backspace`, a `Ctrl` or `Alt` chord. Dictated text never submits by itself.
+    StopAndPass,
+}
+
+pub fn dictating(key: &str, ctrl: bool, alt: bool, meta: bool, composing: bool) -> Dictating {
+    const KEEP: [&str; 15] = [
+        "Process",
+        "Unidentified",
+        "Dead",
+        "Shift",
+        "Control",
+        "Alt",
+        "AltGraph",
+        "Meta",
+        "OS",
+        "Super",
+        "Hyper",
+        "Fn",
+        "FnLock",
+        "CapsLock",
+        "NumLock",
+    ];
+    let one = key.chars().count() == 1;
+    if composing || KEEP.contains(&key) {
+        return Dictating::Keep;
+    }
+    if key == "Escape" || (ctrl && !alt && key == ";") {
+        return Dictating::Stop;
+    }
+    // AltGr arrives as Ctrl+Alt on Windows; then it is text.
+    if one && ctrl && alt {
+        return Dictating::Keep;
+    }
+    if ctrl || alt {
+        return Dictating::StopAndPass;
+    }
+    if meta || one {
+        return Dictating::Keep;
+    }
+    Dictating::StopAndPass
+}
+
 /// The number on a digit key of the top row, 1 to 9.
 fn digit(key: winit::keyboard::PhysicalKey) -> Option<usize> {
     use winit::keyboard::{KeyCode, PhysicalKey};
@@ -276,6 +339,45 @@ mod tests {
             key(NamedKey::ArrowRight, ModifiersState::CONTROL),
             "\x1b[1;5C"
         );
+    }
+
+    #[test]
+    fn while_dictating_text_stays_esc_stops_and_other_keys_stop_and_go_on() {
+        use super::{dictating, Dictating::*};
+        let plain = |key| dictating(key, false, false, false, false);
+        let ctrl = |key| dictating(key, true, false, false, false);
+        // Text and bare modifiers stay with the field, as does whatever the input
+        // method is putting together.
+        assert_eq!(plain("a"), Keep);
+        assert_eq!(plain(" "), Keep);
+        assert_eq!(plain("é"), Keep);
+        assert_eq!(plain("Shift"), Keep);
+        assert_eq!(ctrl("Control"), Keep);
+        assert_eq!(plain("Process"), Keep);
+        assert_eq!(dictating("Enter", false, false, false, true), Keep);
+        // The system's own chords: Win+H starts its dictation.
+        assert_eq!(dictating("h", false, false, true, false), Keep);
+        assert_eq!(dictating("Meta", false, false, true, false), Keep);
+        // AltGr is Ctrl+Alt on Windows: text.
+        assert_eq!(dictating("@", true, true, false, false), Keep);
+        // Esc and the start key again only stop.
+        assert_eq!(plain("Escape"), Stop);
+        assert_eq!(ctrl(";"), Stop);
+        // The rest stops, then goes to the terminal: Enter is the user's own.
+        for key in [
+            "Enter",
+            "ArrowUp",
+            "ArrowLeft",
+            "Backspace",
+            "Tab",
+            "F5",
+            "PageUp",
+        ] {
+            assert_eq!(plain(key), StopAndPass, "{key}");
+        }
+        assert_eq!(ctrl("c"), StopAndPass);
+        assert_eq!(ctrl("ArrowRight"), StopAndPass);
+        assert_eq!(dictating("b", false, true, false, false), StopAndPass);
     }
 
     fn screen(setup: &[u8]) -> vt100::Parser {

@@ -225,6 +225,9 @@ fn shot(a: Args) -> Result<(), String> {
                 ctl.ime_preedit(&text.replace('_', " "));
             } else if let Some(text) = word.strip_prefix("dictate:") {
                 ctl.ime_commit(&text.replace('_', " "));
+            } else if word == "dictating" {
+                // The browser view after Ctrl+;, its hidden field holding the keys.
+                ctl.ui.dictating = true;
             } else {
                 for cmd in Cmd::parse_steps(word)? {
                     ctl.apply(cmd, w, h);
