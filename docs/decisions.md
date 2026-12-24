@@ -660,3 +660,18 @@ Calls made by agents while building remora, newest last. One short entry each: w
     browser view as `/favicon.png`, which like the page needs only the right Host.
     Not verified: the macOS dock and the Linux window (built by CI only), and the icon
     on the running window here.
+94. **`default` shows what it means, found the way Claude Code finds it** (#145):
+    `default (opus)` in the `a`, `w` and `l` pickers. First hit: `ANTHROPIC_MODEL` of
+    remora, `model` in the worktree's `.claude/settings.local.json`, then
+    `.claude/settings.json`, then in Claude Code's own `settings.json`. Values show as
+    written, alias or full id. With none, the model of the newest reply in the newest
+    transcript, but as `default (last: …)`: it was seen, not set, and the plan or account
+    can change it, so the label must not claim more. Nothing found: `default (Claude
+    Code's own)`. remora reads these files, never writes them, and adds no default
+    of its own that could drift from Claude Code's. It looks when a picker opens (the
+    browser view asks the host with `models`), not on every frame, and only for real
+    worktrees: a scenario says `default-model`, a test has nothing, so shots never show
+    the real home folder. For `w` the selected worktree's `settings.local.json` is left
+    out: it is untracked, so the new worktree will not have it. Its tracked
+    `settings.json` stands in for the one on the branch the new worktree comes off.
+    Not verified: a real Claude Code session started on `default` reporting that model.

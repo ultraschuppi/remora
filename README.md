@@ -121,7 +121,7 @@ These open a line over the board. In any line (find and `p` too):
 |---|---|
 | `Enter` | go |
 | `Esc` | cancel |
-| `Tab` | (`a`, `w`) next model: `default`, `opus`, `sonnet`, `haiku`, `fable` |
+| `Tab` | (`a`, `w`) next model: `default`, `opus`, `sonnet`, `haiku`, `fable`. `default` shows what it means there: `default (opus)`, or `default (last: …)` when it was only seen in your newest conversation |
 | `Shift+Tab` | (`w`) where the new worktree comes off: the selected worktree, the main one, or origin's default branch |
 | `Up`/`Down` | (find, `l`, `p`) pick from the list |
 | `Ctrl+V` (macOS `Cmd+V`) | paste |

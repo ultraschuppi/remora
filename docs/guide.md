@@ -154,7 +154,12 @@ remora ships no launchers. They come from two files, read again when they change
 
 - `match`: the start of the link, with holes like `{n}` (letters, digits, `.`, `_`, `-`).
 - `prompt`: the first prompt; may use `{url}`, `{text}` (words after the link) and holes.
-- `model`: `opus`, `sonnet`, `haiku`, `fable` or `default`.
+- `model`: `opus`, `sonnet`, `haiku`, `fable` or `default` (also when left out): no `--model`,
+  so Claude Code picks. The list shows what that is in the worktree, as Claude Code would
+  find it: `ANTHROPIC_MODEL`, then `model` in the worktree's `.claude/settings.local.json`
+  and `.claude/settings.json`, then in `~/.claude/settings.json`; with none of them the
+  model of your newest conversation, as `default (last: …)`, since your plan or account
+  can change it. remora only reads these files.
 
 ## Costs and load
 

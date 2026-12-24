@@ -26,6 +26,8 @@ pub mod hooks;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hub;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod model;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scenario;

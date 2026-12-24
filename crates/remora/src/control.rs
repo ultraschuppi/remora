@@ -773,6 +773,11 @@ impl Control {
         if cmd == Cmd::Launch {
             self.ui.launchers = self.hub.launchers();
         }
+        // A picker opens: what `default` means is found out now, once, not on every frame.
+        if matches!(cmd, Cmd::Agent | Cmd::NewWork | Cmd::Launch) {
+            self.hub.resolve_default_models();
+            self.ui.default_models = self.hub.default_models();
+        }
         self.follow();
         let list = self.hub.list();
         let tiles = crate::board::items(&list);
@@ -966,6 +971,55 @@ mod tests {
                 ctl.apply(cmd, W, H);
             }
         }
+    }
+
+    #[test]
+    fn a_picker_shows_what_default_means_as_found_when_it_opens() {
+        use crate::model::Resolved;
+        let text = "session shop\n\
+                    ^0 {\"hook_event_name\":\"Stop\",\"cwd\":\"/home/me/src/shop\"}\n@0 x\n";
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = Scenario::parse(text).unwrap().start(&hub);
+        player.advance(&hub, 100);
+        let mut ctl = Control::new(hub.clone(), Mode::Overview);
+        ctl.sync();
+        let tab = |ctl: &Control| {
+            let list = ctl.hub.list();
+            let bottom = ctl.ui.bottom(&crate::board::items(&list));
+            bottom
+                .hints
+                .into_iter()
+                .find(|h| h.key == "tab")
+                .map(|h| h.does)
+        };
+        // Nothing to go by (a test has no files to look in): `default` alone.
+        run(&mut ctl, "agent");
+        assert_eq!(tab(&ctl).as_deref(), Some("model: default"));
+        run(&mut ctl, "cancel");
+        // What it means is found as the picker opens, and stays while it is open.
+        hub.set_default_model(Some(Resolved::Set("opus".into())));
+        run(&mut ctl, "agent");
+        assert_eq!(tab(&ctl).as_deref(), Some("model: default (opus)"));
+        hub.set_default_model(Some(Resolved::Set("sonnet".into())));
+        assert_eq!(tab(&ctl).as_deref(), Some("model: default (opus)"));
+        // A model picked by name is just its name; the order of Tab is as before.
+        run(&mut ctl, "down");
+        assert_eq!(tab(&ctl).as_deref(), Some("model: opus"));
+        run(&mut ctl, "cancel");
+        // Only seen in a conversation: said so.
+        hub.set_default_model(Some(Resolved::Last("claude-sonnet-5-5".into())));
+        run(&mut ctl, "new-work");
+        assert_eq!(
+            tab(&ctl).as_deref(),
+            Some("model: default (last: claude-sonnet-5-5)")
+        );
+        run(&mut ctl, "cancel");
+        hub.set_default_model(Some(Resolved::Unknown));
+        run(&mut ctl, "agent");
+        assert_eq!(
+            tab(&ctl).as_deref(),
+            Some("model: default (Claude Code's own)")
+        );
     }
 
     #[test]

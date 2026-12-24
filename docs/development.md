@@ -41,6 +41,7 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
 - `hub.rs`: all sessions. `scenario.rs`: scripted sessions on a timeline.
 - `hooks.rs`: the `remora hook` command and the Claude Code settings entries.
 - `cost.rs`: what a conversation cost so far, from its transcript and list prices.
+- `model.rs`: what `default` means (no `--model`): from Claude Code's settings, read only.
 - `git.rs`: worktrees and branches from git's files, pull requests from `gh`.
 - `control.rs`: what the user can do, as commands. Keys, tests and shots all go through it.
 - `dictation.rs` (macOS only): lets the system's dictation into winit's view (#125).

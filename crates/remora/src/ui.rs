@@ -705,7 +705,7 @@ fn moved(items: &[Item], c: usize, step: i32) -> Option<usize> {
 }
 
 /// The keys of an open line: every other key is text.
-fn line_keys(input: &Input) -> Vec<Hint> {
+fn line_keys(input: &Input, model: &str) -> Vec<Hint> {
     let paste = hint("ctrl+v", "paste", 2);
     let cancel = hint("esc", "cancel", 0);
     if input.find {
@@ -731,7 +731,6 @@ fn line_keys(input: &Input) -> Vec<Hint> {
             cancel,
         ];
     }
-    let model = input.model_name().unwrap_or("default");
     let enter = match input.agent {
         true => "start it",
         false => "make it",
@@ -777,6 +776,9 @@ pub struct Ui {
     pub others: Vec<Other>,
     /// The user's launchers, for `l`.
     pub launchers: Vec<Launcher>,
+    /// What `default` means, by group key, as the host found it when a picker opened
+    /// (#145). A worktree not in it shows `default` alone.
+    pub default_models: crate::board::Defaults,
     /// Something the user should read once, shown where the key hints are.
     pub message: Option<String>,
     /// How the key that zooms in and out is called here; a browser needs another one.
@@ -834,6 +836,7 @@ impl Ui {
             meter_on: true,
             others: Vec::new(),
             launchers: Vec::new(),
+            default_models: crate::board::Defaults::new(),
             message: None,
             toggle_key: "ctrl+tab",
             browser_key: false,
@@ -871,8 +874,30 @@ impl Ui {
         ui.team = self.team.clone();
         ui.others = self.others.clone();
         ui.launchers = self.launchers.clone();
+        ui.default_models = self.default_models.clone();
         ui.last_model = self.last_model;
         ui
+    }
+
+    /// `default`, with what it means in the worktree `key` (or, with `new`, in a new
+    /// worktree off it) when the host found that out: `default (opus)`,
+    /// `default (last: sonnet)` (#145).
+    fn default_label(&self, key: Option<&str>, new: bool) -> String {
+        match self.default_models.get(key.unwrap_or("")) {
+            Some([here, off]) => format!("default ({})", if new { off } else { here }),
+            None => "default".into(),
+        }
+    }
+
+    /// The model a new worktree or agent starts with, as shown: one picked by name, or
+    /// `default` as it is where the agent starts: the selected worktree, or for `w` a new
+    /// worktree off it.
+    fn model_label(&self, input: &Input, items: &[Item]) -> String {
+        let new = !input.agent && !input.launch;
+        match input.model_name() {
+            Some(m) => m.to_string(),
+            None => self.default_label(here(items, self.cursor), new),
+        }
     }
 
     /// Goes to the board or into the selected terminal at once, without the zoom: for a
@@ -1387,7 +1412,10 @@ impl Ui {
         // The line for a new worktree says more on its second row: where it comes off
         // from, the model and their keys.
         let new_work = !input.find && !input.agent && !input.parent && !input.launch;
-        let chars = if new_work { 96.0 } else { 72.0 };
+        // Wider by what `default` says about itself (#145), so the keys after it still fit.
+        let said = self.model_label(input, list).chars().count();
+        let more = said.saturating_sub("default".len()) as f32;
+        let chars = if new_work { 96.0 + more } else { 72.0 };
         let bw = (m.cw * chars + 2.0 * pad).min(w - 4.0 * pad);
         let fits = match input.launch {
             true => launches(&self.launchers, here(list, self.cursor), &input.text),
@@ -1464,7 +1492,11 @@ impl Ui {
                 }
                 let mut x = bx + pad;
                 x += r.text(x, y, px, TEXT, &clip(&l.label, 20)) + m.cw * 2.0;
-                x += r.text(x, y, px, DIM, l.model.unwrap_or("default")) + m.cw * 2.0;
+                let model = match l.model {
+                    Some(m) => m.to_string(),
+                    None => self.default_label(here(list, self.cursor), false),
+                };
+                x += r.text(x, y, px, DIM, &model) + m.cw * 2.0;
                 let from = if l.repo.is_some() { "repo" } else { "mine" };
                 x += r.text(x, y, px, DIM, from) + m.cw * 2.0;
                 let room = ((bx + bw - pad - x) / m.cw).max(0.0) as usize;
@@ -1518,7 +1550,7 @@ impl Ui {
         }
         if !input.find {
             let from = list.get(self.cursor).map(|i| i.group.name.clone());
-            let model = input.model_name().unwrap_or("default");
+            let model = self.model_label(input, list);
             let place = from.unwrap_or_else(|| "here".into());
             let text = match input.agent {
                 true => format!("in {place}    tab  model: {model}    enter  start it"),
@@ -2202,7 +2234,7 @@ impl Ui {
             return Bottom {
                 lead: self.message.clone().unwrap_or_default(),
                 loud: self.message.is_some(),
-                hints: line_keys(input),
+                hints: line_keys(input, &self.model_label(input, items)),
             };
         }
         if self.confirm_close {

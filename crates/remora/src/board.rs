@@ -282,6 +282,11 @@ pub struct Item {
 /// that picked the others before it came still pick them.
 pub const MODELS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
+/// What `default` (no `--model`) means, by group key (#145): in the worktree, and in a new
+/// worktree off it, which has none of its untracked settings. Found by the host when a
+/// picker opens; a worktree not in it shows `default` alone.
+pub type Defaults = std::collections::HashMap<String, [String; 2]>;
+
 /// A way to start an agent from a pasted link (`l`): the user's own rule, from
 /// `launchers.json` in the state folder. The repository holds none: a team keeps its
 /// skills and prompts there, not in remora.

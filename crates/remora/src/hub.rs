@@ -90,6 +90,14 @@ pub struct Hub {
             ),
         >,
     >,
+    /// What `default` means in each worktree on the board, by group key, as found when a
+    /// picker last opened (`resolve_default_models`).
+    default_models: Mutex<crate::board::Defaults>,
+    /// True to look in Claude Code's files for it: only with real worktrees
+    /// (`watch_places`), never for a scenario's made-up folders.
+    models_from_files: AtomicBool,
+    /// A scenario's made-up answer for every worktree.
+    scripted_model: Mutex<Option<crate::model::Resolved>>,
     /// True once remora is closing: the saved list stays as it is.
     frozen: AtomicBool,
     /// Where `persist` writes.
@@ -185,6 +193,7 @@ impl Hub {
     /// Starts giving the worktrees around remora their tiles and looking up their pull
     /// requests. Not for scripted sessions, whose folders are made up.
     pub fn watch_places(self: &Arc<Hub>) {
+        self.models_from_files.store(true, Ordering::Relaxed);
         if let Ok(dir) = crate::server::state_dir() {
             let _ = std::fs::create_dir_all(&dir);
             self.load_parents(dir.join("worktrees.json"));
@@ -359,6 +368,9 @@ impl Hub {
             launchers_file: Mutex::new(None),
             launchers: Mutex::new(Vec::new()),
             launchers_seen: Mutex::new(HashMap::new()),
+            default_models: Mutex::new(HashMap::new()),
+            models_from_files: AtomicBool::new(false),
+            scripted_model: Mutex::new(None),
             frozen: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
@@ -690,6 +702,67 @@ impl Hub {
     /// Sets the user's launchers; for scenarios and tests, which have no state folder.
     pub fn set_launchers(&self, launchers: Vec<crate::board::Launcher>) {
         *self.launchers.lock().unwrap() = launchers;
+    }
+
+    /// Finds again what `default` means in each worktree on the board (`model::resolve`):
+    /// when a picker opens, not on every frame. With a scenario its made-up answer;
+    /// without files to look in (a test) nothing, and `default` stands alone.
+    pub fn resolve_default_models(&self) {
+        let found = match self.scripted_model.lock().unwrap().clone() {
+            Some(r) => self
+                .keys()
+                .into_iter()
+                .map(|k| (k, [r.label(), r.label()]))
+                .collect(),
+            None if self.models_from_files.load(Ordering::Relaxed) => {
+                let env = std::env::var("ANTHROPIC_MODEL").ok();
+                self.models_in(env.as_deref(), hooks::claude_dir().as_deref())
+            }
+            None => HashMap::new(),
+        };
+        *self.default_models.lock().unwrap() = found;
+    }
+
+    /// The group keys of the board.
+    fn keys(&self) -> HashSet<String> {
+        let list = self.list();
+        crate::board::items(&list)
+            .into_iter()
+            .map(|i| i.group.key)
+            .collect()
+    }
+
+    /// What `default` means in each worktree on the board and in a new worktree off it,
+    /// with `env` for `ANTHROPIC_MODEL` and `claude` for Claude Code's own folder.
+    fn models_in(&self, env: Option<&str>, claude: Option<&Path>) -> crate::board::Defaults {
+        // The newest conversation: read once for all worktrees, and only if one needs it.
+        let mut seen: Option<Option<String>> = None;
+        let mut last = || {
+            seen.get_or_insert_with(|| {
+                claude.and_then(|c| crate::model::last_model(&c.join("projects")))
+            })
+            .clone()
+        };
+        let mut found = HashMap::new();
+        for key in self.keys() {
+            // A terminal outside every worktree has the empty key.
+            let tree = (!key.is_empty()).then(|| PathBuf::from(&key));
+            let mut at =
+                |local| crate::model::resolve(env, tree.as_deref(), local, claude, &mut last);
+            // A new worktree gets the tracked `settings.json`, not `settings.local.json`.
+            found.insert(key, [at(true).label(), at(false).label()]);
+        }
+        found
+    }
+
+    /// What `default` means, by group key, as last found (`resolve_default_models`).
+    pub fn default_models(&self) -> crate::board::Defaults {
+        self.default_models.lock().unwrap().clone()
+    }
+
+    /// Sets what `default` means everywhere; for scenarios, whose folders are made up.
+    pub fn set_default_model(&self, model: Option<crate::model::Resolved>) {
+        *self.scripted_model.lock().unwrap() = model;
     }
 
     /// Sets the worktrees off the board; for scenarios, whose folders are made up.
@@ -2282,6 +2355,60 @@ fn plain(path: PathBuf) -> PathBuf {
 pub(crate) mod tests {
     use super::*;
     use crate::board::{Base, State};
+
+    #[test]
+    fn each_worktree_on_the_board_gets_what_default_means_there() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-models");
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["shop/.claude", "docs", "home/.claude"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(
+            root.join("shop/.claude/settings.json"),
+            r#"{"model":"sonnet"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("home/.claude/settings.json"),
+            r#"{"model":"opus"}"#,
+        )
+        .unwrap();
+        let local = r#"{"model":"claude-haiku-4-5"}"#;
+        std::fs::write(root.join("shop/.claude/settings.local.json"), local).unwrap();
+        let cwd = |name: &str| root.join(name).to_string_lossy().replace('\\', "/");
+        let text = format!(
+            "session a\n^0 {{\"hook_event_name\":\"Stop\",\"cwd\":\"{}\"}}\n@0 a\n\
+             session b\n^0 {{\"hook_event_name\":\"Stop\",\"cwd\":\"{}\"}}\n@0 b\n",
+            cwd("shop"),
+            cwd("docs")
+        );
+        let hub = Hub::new(Clock::fixed(), || {});
+        let mut player = crate::scenario::Scenario::parse(&text).unwrap().start(&hub);
+        player.advance(&hub, 100);
+        let claude = root.join("home/.claude");
+        let at = |found: &crate::board::Defaults, name: &str| {
+            let [here, off] = found.get(&group_key(&root.join(name))).cloned()?;
+            Some((here, off))
+        };
+        let pair = |here: &str, off: &str| Some((here.to_string(), off.to_string()));
+        let found = hub.models_in(None, Some(&claude));
+        // In shop its local file counts; a new worktree off it gets only the tracked one.
+        assert_eq!(at(&found, "shop"), pair("claude-haiku-4-5", "sonnet"));
+        assert_eq!(at(&found, "docs"), pair("opus", "opus"), "the user's");
+        let found = hub.models_in(Some("fable"), Some(&claude));
+        assert_eq!(
+            at(&found, "shop"),
+            pair("fable", "fable"),
+            "the environment wins"
+        );
+        assert_eq!(at(&found, "docs"), pair("fable", "fable"));
+        // A hub that does not watch real places (a test, a scenario) reads no files.
+        hub.resolve_default_models();
+        assert!(hub.default_models().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
         let start = std::time::Instant::now();
