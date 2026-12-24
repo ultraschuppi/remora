@@ -3,7 +3,32 @@
 //! committed, and the folder of the checkout. Without git (or outside a checkout) the
 //! notes stay empty and remora only knows its version.
 
+//!
+//! For Windows it also puts remora's icon into the program, where Explorer, the Start
+//! menu and the taskbar look for it.
+
 use std::process::Command;
+
+#[allow(dead_code)]
+#[path = "src/icon.rs"]
+mod icon;
+
+/// Writes the icon as a `.ico` and has the resource compiler link it into the programs.
+#[cfg(windows)]
+fn embed_icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let ico = out.join("remora.ico");
+    std::fs::write(&ico, icon::ico(&icon::ICO_SIZES)).expect("write the icon");
+    let rc = out.join("remora.rc");
+    let path = ico.display().to_string().replace('\\', "\\\\");
+    std::fs::write(&rc, format!("1 ICON \"{path}\"\n")).expect("write the resource file");
+    embed_resource::compile(&rc, embed_resource::NONE)
+        .manifest_optional()
+        .expect("compile the icon resource");
+}
 
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
@@ -30,6 +55,9 @@ fn main() {
     println!("cargo:rustc-env=REMORA_BRANCH={branch}");
     println!("cargo:rustc-env=REMORA_DIRTY={dirty}");
     println!("cargo:rustc-env=REMORA_SOURCE={source}");
+    #[cfg(windows)]
+    embed_icon();
+    println!("cargo:rerun-if-changed=src/icon.rs");
     // Build again when the commit or the working files change.
     for file in [".git/HEAD", ".git/index", ".git/packed-refs"] {
         println!("cargo:rerun-if-changed={}", root.join(file).display());

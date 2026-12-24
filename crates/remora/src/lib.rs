@@ -2,6 +2,8 @@
 
 pub mod board;
 pub mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod icon;
 pub mod keys;
 pub mod render;
 
@@ -15,6 +17,8 @@ pub mod cost;
 pub mod deploy;
 #[cfg(target_os = "macos")]
 mod dictation;
+#[cfg(target_os = "macos")]
+mod dock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod git;
 #[cfg(not(target_arch = "wasm32"))]

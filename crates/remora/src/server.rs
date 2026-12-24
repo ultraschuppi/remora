@@ -272,6 +272,12 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<(
         return Ok(());
     }
 
+    if req.path == "/favicon.png" {
+        let size = 64;
+        let png =
+            crate::shot::encode_png(&crate::icon::pixels(size), size, size).unwrap_or_default();
+        return respond(&mut stream, "200 OK", "image/png", &png);
+    }
     let (file, kind) = match req.path.as_str() {
         "/" | "/index.html" => ("index.html", "text/html; charset=utf-8"),
         "/remora.js" => ("remora.js", "text/javascript"),

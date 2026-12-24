@@ -44,6 +44,10 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
 - `git.rs`: worktrees and branches from git's files, pull requests from `gh`.
 - `control.rs`: what the user can do, as commands. Keys, tests and shots all go through it.
 - `dictation.rs` (macOS only): lets the system's dictation into winit's view (#125).
+- `icon.rs`: the app's icon, drawn in code at any size, and as a Windows `.ico`. The
+  window, the browser tab (`/favicon.png`), the macOS dock (`dock.rs`) and, through
+  `build.rs`, the Windows program all take it from here. No dependencies: `build.rs`
+  compiles the same file.
 - `board.rs`: what window and browser share: states, commands, what a tile needs.
 - `ui.rs`: board and focus, and what each command does to them. Built for the window and
   the browser.
