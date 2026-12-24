@@ -1033,7 +1033,10 @@ impl Session {
         let (tx, rx) = channel();
         let screen = s.parser.screen();
         let (rows, cols) = screen.size();
-        let state = screen.state_formatted().into_bytes();
+        let mut state = screen.state_formatted().into_bytes();
+        // The snapshot has no OSC 8 marks: without them a link like Claude Code's "PR #7"
+        // would not open in the browser until the program drew it again (#143).
+        state.extend(s.parser.callbacks().links.replay(screen));
         if s.exited {
             let _ = tx.send(Msg::Exited);
         } else {
@@ -1145,7 +1148,23 @@ fn with_kept(badge: Option<Badge>, kept: Option<&str>) -> Option<Badge> {
 
 #[cfg(test)]
 mod tests {
-    use super::program_name;
+    use super::{program_name, Clock, Session};
+
+    #[test]
+    fn a_new_viewer_can_open_the_osc_8_links_already_on_screen() {
+        let s = Session::scripted(1, "claude", 40, 4, Clock::fixed());
+        s.feed(b"\x1b[2mmain \x1b]8;;https://example.com/pull/7\x1b\\PR #7\x1b]8;;\x1b\\\x1b[m");
+        let (cols, rows, state, _rx) = s.subscribe();
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let links = crate::board::Links::default();
+        let mut viewer = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 0, links);
+        viewer.process(&state);
+        let url = crate::board::url_at(viewer.screen(), viewer.callbacks(), 0, 5);
+        assert_eq!(url, s.link_at(0, 5), "as in the window");
+        assert_eq!(url.as_deref(), Some("https://example.com/pull/7"));
+        assert_eq!(viewer.screen().contents(), "main PR #7");
+        assert_eq!(viewer.screen().cursor_position(), (0, 10));
+    }
 
     #[test]
     fn a_title_that_is_only_a_program_path_is_cut_to_the_program() {

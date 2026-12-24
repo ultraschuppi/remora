@@ -214,7 +214,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
     host, no user part, no whitespace or control character, at most 4096 bytes. The
     window hands it as one argument to `rundll32 url.dll,FileProtocolHandler`, `open`
     or `xdg-open`; the browser view calls `window.open(url, "_blank", "noopener")`.
-    OSC 8 links are not kept by the terminal parser, so they do not open yet.
+    OSC 8 links (Claude Code's "PR #123" in its footer) open too. The terminal parser
+    does not keep them, so remora notes them as they pass, and opens one only while its
+    cells still hold the text it marked. A browser tab that connects later gets them
+    after the screen snapshot: their cells drawn again between the OSC 8 marks, then the
+    cursor and attributes put back (#143).
 51. **The tree shows as families, the parent in the heading** (#41). A `└` for every depth
     could not tell a child from a grandchild, and families mixed on one line. Now each
     family with children keeps its lines and gets a band; roots without children still

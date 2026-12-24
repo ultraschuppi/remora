@@ -2,12 +2,15 @@
 #
 # Image:  remora shot --scenario scenarios/pr-review.scn --at 2000 --out pr-review.png
 # `t` opens the selected tile's review thread:  --do "thread"
+# The footer's "PR #41" is an OSC 8 link, as Claude Code writes it: Ctrl+click opens it,
+# also in a browser tab that connects after it was written (#143).
 
 session header 80x20
 ^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/header"}
 branch feat/header
 %0 {"number":41,"state":"open","checks":"passing","ready":true,"thread":"https://chat.example.com/t/41"}
 @0 \e[1m> make the header sticky\e[0m\n\nDone. Review is green.\n
+@0 \n\e[2mfeat/header \e]8;;https://code.example.com/shop/pull/41\e\\PR #41\e]8;;\e\\\e[0m
 
 session invoices 80x20
 ^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/invoices"}
