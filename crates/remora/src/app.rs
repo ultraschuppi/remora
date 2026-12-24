@@ -180,12 +180,21 @@ impl ApplicationHandler<()> for App {
         crate::dictation::name_process();
         let attrs = Window::default_attributes()
             .with_title("remora")
-            .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 760.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(1200.0, 760.0))
+            .with_window_icon(icon(32));
+        // The taskbar takes the large icon; the title bar the small one.
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs.with_taskbar_icon(icon(64))
+        };
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
         // Text from input methods: the system's dictation, and composed characters.
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
         crate::dictation::let_dictation_in();
+        #[cfg(target_os = "macos")]
+        crate::dock::show_icon();
         self.ctl.set_scale(window.scale_factor() as f32);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),
@@ -445,6 +454,11 @@ impl ApplicationHandler<()> for App {
 
 /// Opens the window and runs until it closes or the last session ends. With a scenario the
 /// sessions are scripted and the window starts in the overview.
+/// remora's icon (`icon.rs`) at `size` pixels, as the window system takes it.
+fn icon(size: u32) -> Option<winit::window::Icon> {
+    winit::window::Icon::from_rgba(crate::icon::pixels(size), size, size).ok()
+}
+
 pub fn run(
     command: &[String],
     with_web: bool,

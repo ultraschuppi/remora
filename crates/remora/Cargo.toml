@@ -27,6 +27,10 @@ getrandom = "0.4"
 arboard = { version = "3", default-features = false }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
+# Puts the icon into the Windows program (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 # The version winit uses: remora replaces one method of winit's view for dictation (#125).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.5"

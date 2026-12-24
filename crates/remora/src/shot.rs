@@ -122,13 +122,21 @@ async fn render(
         pixels.extend_from_slice(&data[start..start + (width * 4) as usize]);
     }
 
-    let file = std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    std::fs::write(out, encode_png(&pixels, width, height)?)
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok((width, height))
+}
+
+/// RGBA rows from the top as a PNG file.
+pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut enc = png::Encoder::new(&mut bytes, width, height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let mut writer = enc.write_header().map_err(|e| format!("png: {e}"))?;
     writer
-        .write_image_data(&pixels)
+        .write_image_data(rgba)
         .map_err(|e| format!("png: {e}"))?;
-    Ok((width, height))
+    writer.finish().map_err(|e| format!("png: {e}"))?;
+    Ok(bytes)
 }

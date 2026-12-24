@@ -649,3 +649,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     still never reorders on its own (decision 33). `remora shot --do move:N` and the
     browser view (`move ID STEP`) take the same path.
     Not verified: real key events in the window.
+
+93. **The icon is a board of four tiles, one lit in the colour of "needs you"**, drawn
+    in code (`icon.rs`), not kept as an image file. It is the app's question, it stays
+    legible at 16 pixels (a remora fish does not), and its colours are the app's own, so
+    a change of palette is one place. Tile edges sit on whole pixels so small sizes stay
+    sharp. Windows gets it in the program itself (a resource compiled in `build.rs` with
+    `embed-resource`) and on the window; Linux on the window; macOS in the dock, set at
+    start-up, as macOS ignores window icons and remora has no `.app` bundle yet; the
+    browser view as `/favicon.png`, which like the page needs only the right Host.
+    Not verified: the macOS dock and the Linux window (built by CI only), and the icon
+    on the running window here.
