@@ -818,6 +818,57 @@ impl Links {
         let same = cells(screen, row, *a, *b) == *text;
         (!blank && same && allowed_url(url)).then(|| url.clone())
     }
+
+    /// The bytes that mark the links again on a parser just rebuilt from
+    /// `screen.state_formatted()`, which leaves OSC 8 out (#143): each span that still holds
+    /// its text is drawn over with the same cells between an OSC 8 open and close, and a
+    /// link still open gets its open mark, so the text the program writes next joins it.
+    /// Ends with the cursor and drawing attributes of `screen`, so the screen looks the
+    /// same and goes on the same.
+    pub fn replay(&self, screen: &vt100::Screen) -> Vec<u8> {
+        let mut out = String::new();
+        for (row, a, b, url, text) in &self.spans {
+            if cells(screen, *row, *a, *b) != *text || !allowed_url(url) {
+                continue;
+            }
+            out.push_str(&format!(
+                "\x1b[m\x1b[{};{}H\x1b]8;;{url}\x1b\\",
+                row + 1,
+                a + 1
+            ));
+            draw_cells(&mut out, screen, *row, *a, *b);
+            out.push_str("\x1b]8;;\x1b\\");
+        }
+        if let Some((url, (row, start))) = &self.open {
+            let (here_row, here_col) = screen.cursor_position();
+            if here_row == *row && here_col >= *start && allowed_url(url) {
+                out.push_str(&format!(
+                    "\x1b[m\x1b[{};{}H\x1b]8;;{url}\x1b\\",
+                    row + 1,
+                    start + 1
+                ));
+                draw_cells(&mut out, screen, *row, *start, here_col);
+            }
+        }
+        if out.is_empty() {
+            return Vec::new();
+        }
+        out.push_str(&screen.cursor_state_formatted());
+        out.push_str(&screen.attributes_formatted());
+        out.into_bytes()
+    }
+}
+
+/// Draws cells `a..b` of `row` as they are, the cursor standing at `a` with cleared
+/// attributes. Leaves the cursor after them, as writing them did.
+fn draw_cells(out: &mut String, screen: &vt100::Screen, row: u16, a: u16, b: u16) {
+    let cols = screen.size().1.get();
+    let b = b.min(cols);
+    if b > a {
+        if let Some(cells) = screen.rows_formatted(a, b - a).nth(usize::from(row)) {
+            out.push_str(&cells);
+        }
+    }
 }
 
 impl vt100::Callbacks for Links {
@@ -1020,6 +1071,114 @@ mod tests {
         // The text scrolls on and other text takes its cells: that is no link.
         p.process(b"\r\x1b[2Kx other text here");
         assert_eq!(url_at(p.screen(), p.callbacks(), 0, 3), None);
+    }
+
+    /// What a new browser viewer gets: the snapshot plus `replay`, fed to a fresh parser.
+    fn rebuilt(p: &vt100::Parser<Links>) -> vt100::Parser<Links> {
+        let (rows, cols) = p.screen().size();
+        let mut fresh = vt100::Parser::new_with_callbacks(rows, cols, 0, Links::default());
+        fresh.process(p.screen().state_formatted().as_bytes());
+        fresh.process(&p.callbacks().replay(p.screen()));
+        fresh
+    }
+
+    /// The rebuilt screen is the same as the one it was rebuilt from.
+    fn same_screen(a: &vt100::Screen, b: &vt100::Screen) {
+        assert_eq!(a.contents_formatted(), b.contents_formatted(), "cells");
+        assert_eq!(a.cursor_position(), b.cursor_position(), "cursor");
+        assert_eq!(
+            a.attributes_formatted(),
+            b.attributes_formatted(),
+            "attributes"
+        );
+        assert_eq!(a.hide_cursor(), b.hide_cursor(), "cursor shown");
+    }
+
+    #[test]
+    fn a_new_viewer_gets_the_osc_8_links_of_the_screen() {
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new_with_callbacks(nz(4), nz(30), 0, Links::default());
+        p.process(
+            b"x \x1b[1;33m\x1b]8;;https://example.com/pull/7\x1b\\PR #7\x1b]8;;\x1b\\\x1b[m y\r\n\
+              \x1b]8;;https://example.com/b\x1b\\b\x1b]8;;\x1b\\\r\n\x1b[4mtyped",
+        );
+        // Without the replay, a fresh parser knows no link (the bug).
+        let (rows, cols) = p.screen().size();
+        let mut plain = vt100::Parser::new_with_callbacks(rows, cols, 0, Links::default());
+        plain.process(p.screen().state_formatted().as_bytes());
+        assert_eq!(url_at(plain.screen(), plain.callbacks(), 0, 3), None);
+
+        let fresh = rebuilt(&p);
+        let at = |r, c| url_at(fresh.screen(), fresh.callbacks(), r, c);
+        let pr = Some("https://example.com/pull/7".to_string());
+        assert_eq!(at(0, 2), pr, "first letter");
+        assert_eq!(at(0, 6), pr, "last letter");
+        assert_eq!(at(0, 1), None, "before");
+        assert_eq!(at(0, 7), None, "after");
+        assert_eq!(
+            at(1, 0).as_deref(),
+            Some("https://example.com/b"),
+            "second row"
+        );
+        same_screen(p.screen(), fresh.screen());
+        // The program goes on writing where it was, in its attributes.
+        let mut fresh = fresh;
+        p.process(b" more\x1b[2;1Hz");
+        fresh.process(b" more\x1b[2;1Hz");
+        same_screen(p.screen(), fresh.screen());
+    }
+
+    #[test]
+    fn a_new_viewer_gets_no_link_whose_text_is_gone() {
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new_with_callbacks(nz(3), nz(30), 0, Links::default());
+        p.process(b"x \x1b]8;;https://example.com/pull/7\x1b\\PR #7\x1b]8;;\x1b\\ y");
+        p.process(b"\r\x1b[2Kx other text here");
+        let fresh = rebuilt(&p);
+        assert_eq!(url_at(fresh.screen(), fresh.callbacks(), 0, 3), None);
+        assert!(
+            p.callbacks().replay(p.screen()).is_empty(),
+            "nothing to send"
+        );
+        same_screen(p.screen(), fresh.screen());
+    }
+
+    #[test]
+    fn a_link_at_the_end_of_a_row_comes_back_whole() {
+        // The span ends in the last column: the cursor waits there to wrap.
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new_with_callbacks(nz(3), nz(10), 0, Links::default());
+        p.process("ab\x1b]8;;https://example.com/x\x1b\\PR #7 \u{4e2d}\x1b]8;;\x1b\\".as_bytes());
+        assert_eq!(p.screen().cursor_position(), (0, 10), "waits to wrap");
+        let mut fresh = rebuilt(&p);
+        let url = Some("https://example.com/x".to_string());
+        assert_eq!(url_at(fresh.screen(), fresh.callbacks(), 0, 2), url);
+        assert_eq!(
+            url_at(fresh.screen(), fresh.callbacks(), 0, 8),
+            url,
+            "wide letter"
+        );
+        same_screen(p.screen(), fresh.screen());
+        // The next letter wraps in both.
+        p.process(b"z");
+        fresh.process(b"z");
+        same_screen(p.screen(), fresh.screen());
+        assert!(fresh.screen().row_wrapped(0));
+    }
+
+    #[test]
+    fn a_link_still_open_for_a_new_viewer_closes_on_its_text() {
+        let nz = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+        let mut p = vt100::Parser::new_with_callbacks(nz(3), nz(30), 0, Links::default());
+        p.process(b"x \x1b]8;;https://example.com/pull/7\x1b\\PR");
+        let mut fresh = rebuilt(&p);
+        same_screen(p.screen(), fresh.screen());
+        p.process(b" #7\x1b]8;;\x1b\\ y");
+        fresh.process(b" #7\x1b]8;;\x1b\\ y");
+        let url = Some("https://example.com/pull/7".to_string());
+        assert_eq!(url_at(fresh.screen(), fresh.callbacks(), 0, 2), url);
+        assert_eq!(url_at(fresh.screen(), fresh.callbacks(), 0, 6), url);
+        same_screen(p.screen(), fresh.screen());
     }
 
     #[test]
