@@ -170,7 +170,7 @@ agent, `x` takes it off the board.
 | On the board | In a terminal | Does |
 |---|---|---|
 | `r` | `Ctrl+Shift+R` | open the worktree's pull request in the browser |
-| `t` | `Ctrl+Shift+T` | open its review thread (needs `.remora/pr.json`, see the guide) |
+| `t` | `Ctrl+Shift+T` | open its review thread, where its pull request links one (needs `.remora/pr.json`, see the guide); the badge says `in review` until the review is done |
 | | `Ctrl+Shift+O` | open remora's browser view on the selected terminal |
 
 The browser view is the same board and terminals in a browser tab, on 127.0.0.1 only, with

@@ -2,6 +2,9 @@
 #
 # Image:  remora shot --scenario scenarios/pr-review.scn --at 2000 --out pr-review.png
 # `t` opens the selected tile's review thread:  --do "thread"
+# `menu` has a thread and no review yet: `#43 checks pass · in review`, and `t` in the
+# key line; on `login`, which links none, the line offers no `t` (#146).
+#   remora shot --scenario scenarios/pr-review.scn --at 2000 --do "right right right right" --out in-review.png
 # The footer's "PR #41" is an OSC 8 link, as Claude Code writes it: Ctrl+click opens it,
 # also in a browser tab that connects after it was written (#143).
 
@@ -29,3 +32,9 @@ session login 80x20
 branch fix/login
 %0 {"number":37,"state":"merged","tested":true}
 @0 \e[1m> fix the login loop\e[0m\n\nTried on test: works.\n
+
+session menu 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/menu"}
+branch feat/menu
+%0 {"number":43,"state":"open","checks":"passing","thread":"https://chat.example.com/t/43"}
+@0 \e[1m> fold the menu on small screens\e[0m\n\nOpened #43; the review thread is linked.\n

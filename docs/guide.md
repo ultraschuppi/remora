@@ -121,7 +121,9 @@ A team can tell remora more in `.remora/pr.json` of its repository (each key opt
      "deploys": [{"stage": "test", "workflow": "deploy-test.yaml"},
                  {"stage": "live", "workflow": "release-live.yaml"}]}
 
-- `thread_line`: the line of the PR body that holds the review thread's link; `t` opens it.
+- `thread_line`: the line of the PR body that holds the review thread's link; `t` opens it,
+  and is offered only where the selected tile has one. Until the team's review is done
+  the badge says `in review`: a review was opened, nothing about how it goes.
 - `ready_label`: the label that means the team's review is done (`reviewed`,
   `merge: click`, `auto-merge`).
 - `done_comment`: a comment starting with it means the merged change was tried

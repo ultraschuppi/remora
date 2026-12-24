@@ -2306,7 +2306,10 @@ impl Ui {
             keys.push(hint("l", "link", 2));
             keys.push(hint("w", "new worktree", 1));
             keys.push(hint("r", "pull request", 2));
-            keys.push(hint("t", "thread", 4));
+            // Only where there is a thread to open: a key that does nothing is not offered.
+            if all || items.get(c).is_some_and(|i| i.thread) {
+                keys.push(hint("t", "thread", 4));
+            }
             if in_worktree {
                 keys.push(hint("p", "parent", 4));
             }
@@ -2365,7 +2368,9 @@ impl Ui {
             keys.push(chord("r", "pull request", 2));
             keys.push(chord("n", "shell", 2));
             keys.push(chord("w", "worktree", 2));
-            keys.push(chord("t", "thread", 3));
+            if all || items.get(c).is_some_and(|i| i.thread) {
+                keys.push(chord("t", "thread", 3));
+            }
             keys.push(chord("c", "copy", 3));
             keys.push(chord("v", "paste", 3));
         }
@@ -3053,6 +3058,7 @@ mod tests {
                     state,
                     title: "shell".into(),
                     group: group.clone(),
+                    thread: false,
                 });
             }
         }
@@ -3635,6 +3641,17 @@ mod tests {
             "three worktrees: numbers go somewhere"
         );
         assert!(!keys.contains(&"o"), "no browser view to open");
+        assert!(!keys.contains(&"t"), "no thread linked: t would go nowhere");
+        items[0].thread = true;
+        assert!(
+            keys_of(&ui.bottom(&items).hints).contains(&"t"),
+            "a thread to open"
+        );
+        ui.cursor = 1;
+        assert!(
+            !keys_of(&ui.bottom(&items).hints).contains(&"t"),
+            "only the selected one counts"
+        );
 
         // A worktree nobody is in: what can be started there.
         ui.cursor = 3;
@@ -3659,7 +3676,8 @@ mod tests {
 
     #[test]
     fn in_focus_the_line_names_the_chords_that_go_somewhere_from_here() {
-        let items = board(&[("shop", 0, 1), ("billing", 0, 2)]);
+        let mut items = board(&[("shop", 0, 1), ("billing", 0, 2)]);
+        items[0].thread = true;
         let mut ui = Ui::new(Mode::Focus, 1.0);
         ui.browser_key = true;
         let line = ui.bottom(&items);
@@ -3674,6 +3692,11 @@ mod tests {
         ] {
             assert!(keys.contains(&key), "{key} in {keys:?}");
         }
+        items[0].thread = false;
+        let no_thread = ui.bottom(&items);
+        let without = keys_of(&no_thread.hints);
+        assert!(!without.contains(&"t"), "no thread linked: {without:?}");
+        items[0].thread = true;
         // Alone in its worktree: nothing to put beside it, but the lights go on.
         assert!(!keys.contains(&"s") && keys.contains(&"left/right"));
         ui.cursor = 1;
