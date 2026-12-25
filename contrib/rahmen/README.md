@@ -18,7 +18,10 @@ you want it, and what it sends is listed below.
 | `remora.watch.1` | The worktree you pinned, in detail: its terminals, its pull request line by line. |
 
 When the lines run out, the quietest worktrees are left out first and the last line says
-how many.
+how many. That holds for the lines this program sends, 16 at most. A panel that shows
+fewer cuts off at the bottom, and a quiet worktree can then stand where a working one is
+missing. So say how many lines your panel shows of the sessions: `--lines 8` for a
+7.3-inch panel lying on its side with the sessions as lead tile.
 
 ## Set it up
 
