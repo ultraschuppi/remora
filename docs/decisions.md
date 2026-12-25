@@ -726,6 +726,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     on someone else's screen). Pinning a worktree is the sender's command, as with a
     team program: an agent can start it, only a running program can keep a tile fresh.
     Polling every 20 s instead of remora calling the sender on change: the sender has to
-    loop for the 5 minutes anyway, and the panel redraws in minutes. Not verified: a
-    real panel, and a rahmen server that takes lines with cells (the request itself is
-    tested against a listener in the tests; the form against rahmen's code as read).
+    loop for the 5 minutes anyway, and the panel redraws in minutes. Checked on rahmen's
+    side: the tiles `show` prints for a made-up board went through its storing and its
+    drawing unchanged, in the version that takes lines with cells. Not verified: a real
+    panel, and the request against a real rahmen server (it is tested against a listener
+    in the tests).

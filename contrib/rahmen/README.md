@@ -32,11 +32,15 @@ how many.
    Not into remora's own folder, and not onto the command line.
 3. **Try it.** `remora-rahmen show` prints the tiles and sends nothing.
    `remora-rahmen run --url http://rahmen.local:8765 --once` sends them once.
-4. **A page for the panel.** In rahmen under Settings › Frame › Pages and schedule, give the
+4. **Pages for the panel.** In rahmen under Settings › Frame › Pages and schedule, give the
    panel a board with `remora.sessions` first and *lead tile* switched on, then
-   `remora.waits`, `remora.prs` and `remora.watch.1`. The sessions then take the left half
-   at full height. Show that page every few minutes in the schedule; the panel only redraws
-   when something changed.
+   `remora.waits` and `remora.prs`. The sessions then take the left half at full height.
+   Beside a lead tile a list is short: on a 7.3-inch panel lying on its side about two
+   lines. So put what you want to read in full on a second page, for example
+   `remora.prs` as its lead tile with `remora.watch.1` beside it, and let the schedule
+   change between the two every few minutes. All four tiles on one page work too, only
+   tightly; a panel standing upright has more room. The panel only redraws when something
+   changed.
 5. **Let it run.** `remora-rahmen run --url …` and leave it, for example started at login.
    It asks remora every 20 seconds, sends a tile when it changed, and all of them every
    5 minutes.
