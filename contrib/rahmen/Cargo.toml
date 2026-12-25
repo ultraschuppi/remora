@@ -1,0 +1,10 @@
+[package]
+name = "remora-rahmen"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Shows remora's board on an e-paper panel, through a rahmen server"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }

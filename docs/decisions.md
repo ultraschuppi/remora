@@ -711,3 +711,21 @@ Calls made by agents while building remora, newest last. One short entry each: w
     anywhere by itself: a script that shows the board elsewhere asks for the list.
     Checked against a real `gh`: `gh pr view` gives `baseRefName` with the other fields.
     Not verified: a real pull request that stands on another, on a running board.
+96. **The board on an e-paper panel is a program beside remora, `contrib/rahmen`** (the
+    owner's wish; he decided it lives here). remora gets no network code, holds no token
+    of another service and does not know the panel exists: `remora-rahmen` asks for the
+    list like any script (decision 95), makes four tiles of it and gives them to a rahmen
+    server with `curl`, as remora uses `gh`. It lives in this repository because it hangs
+    on the list's shape: a change there is checked against it by CI (`checks.yml` runs its
+    tests too). It is the one place that names another product; the core stays free of
+    it, and deleting the folder and its workspace entry removes it whole. What it may
+    send is fixed and tested: names of worktrees and branches, states, pull request
+    numbers and counts, never `title` or `note`; `--short-names` sends initials. It
+    sends every tile again every 5 minutes with 15 minutes of validity, so a stopped
+    sender shows on the panel as old tiles, not as the last good state (honest lights,
+    on someone else's screen). Pinning a worktree is the sender's command, as with a
+    team program: an agent can start it, only a running program can keep a tile fresh.
+    Polling every 20 s instead of remora calling the sender on change: the sender has to
+    loop for the 5 minutes anyway, and the panel redraws in minutes. Not verified: a
+    real panel, and a rahmen server that takes lines with cells (the request itself is
+    tested against a listener in the tests; the form against rahmen's code as read).

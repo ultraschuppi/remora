@@ -44,9 +44,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
       - name: Clippy
-        run: cargo clippy -p remora --all-targets -- -D warnings
+        run: cargo clippy -p remora -p remora-rahmen --all-targets -- -D warnings
       - name: Tests
-        run: cargo test -p remora
+        run: cargo test -p remora -p remora-rahmen
 
   web:
     runs-on: ubuntu-latest

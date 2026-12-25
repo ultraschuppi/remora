@@ -262,6 +262,10 @@ know. Each entry of `sessions` is a terminal, or a worktree on the board without
 - `title` and `note` can carry text from a conversation. Leave them out of anything a
   script sends off the machine.
 
+One such script comes with remora: [`contrib/rahmen`](../contrib/rahmen/README.md) shows
+the board on an e-paper panel on your desk. It is a program of its own that you start
+yourself; remora sends nothing anywhere.
+
 ## The browser view
 
 The same board and terminals in a browser, served on 127.0.0.1 only. `Ctrl+Shift+O` in
