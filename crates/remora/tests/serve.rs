@@ -183,6 +183,10 @@ fn a_fresh_start_runs_nothing_and_waits_with_the_start_folders_worktree() {
     let list = listed().unwrap();
     let tile = &list["sessions"][0];
     assert_eq!(tile["state"], "dormant", "{list}");
+    // For scripts: which repository the worktree is of, and that nothing stands above it.
+    assert_eq!(tile["group"]["repo"], "shop", "{list}");
+    assert!(tile["group"]["parent"].is_null(), "{list}");
+    assert!(tile["pr"].is_null(), "{list}");
     let _ = child.kill();
     let _ = child.wait();
 }

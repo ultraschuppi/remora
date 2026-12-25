@@ -855,6 +855,11 @@ impl Session {
         changed
     }
 
+    /// What a team program says of the review of its pull request, if any does.
+    pub fn review(&self) -> Option<TeamReview> {
+        self.shared.lock().unwrap().review
+    }
+
     pub fn badge(&self) -> Option<Badge> {
         let s = self.shared.lock().unwrap();
         let badge = s.pr.as_ref().map(|p| p.badge_with(s.review));

@@ -235,6 +235,33 @@ it does nothing. The hooks only report; remora never answers a prompt for you.
 `remora ctl` never types into a terminal. `remora serve` runs terminals without a window,
 for the browser view and `ctl` alone.
 
+### For scripts
+
+`remora ctl list --json` is meant for scripts: a status bar, a desk display, a check before
+you shut down. Keys are only ever added, so a script should ignore the ones it does not
+know. Each entry of `sessions` is a terminal, or a worktree on the board without one
+(`"state": "dormant"`):
+
+- `state`: `needs-you`, `working`, `unseen`, `idle`, `ended` or `dormant`.
+- `group`: the worktree it belongs to. `key` is its folder, `name` and `branch` as the
+  heading shows them, `depth` how deep it stands under other worktrees and `parent` the
+  `key` of the one directly above it (`null` at the top). `repo` is the folder name of
+  the repository's main worktree, the same for all worktrees of one repository (`null`
+  outside a repository).
+- `pr`: the pull request of its branch, or `null`. `number`; `state` (`open`, `draft`,
+  `merged`, `closed`); `checks` (`passing`, `failing`, `pending`, `none`) with `counts` of
+  the checks behind that word (`passed`, `failed`, `pending`); `review` (`approved`,
+  `changes`, `none`); `conflict`, `ready` and `auto_merge` as true or false. When remora
+  knows them: `repo`, `url`, `base` (the branch it is to be merged into; when that is
+  another pull request's branch, it stands on that one), `thread`, `merged_at`, `tested`,
+  `turn` (whose turn a team program says it is in the review: `waiting`, `points`, `asks`,
+  `done`, `unknown`) and `comments`. A key that is missing means remora does not know,
+  never zero or false. `comments` is only there when the repository's `.remora/pr.json`
+  names a `done_comment`, because only then does remora read the comments at all.
+- `badge` holds the same as words for people; do not take it apart.
+- `title` and `note` can carry text from a conversation. Leave them out of anything a
+  script sends off the machine.
+
 ## The browser view
 
 The same board and terminals in a browser, served on 127.0.0.1 only. `Ctrl+Shift+O` in

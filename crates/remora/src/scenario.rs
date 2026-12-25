@@ -14,7 +14,9 @@
 //!                           an agent hook event, as Claude Code would send it
 //! $+500                     the program ends
 //! %+500 {"number":12,"state":"open","checks":"passing","review":"approved"}
-//!                           the pull request of its branch, as a lookup would find it
+//!                           the pull request of its branch, as a lookup would find it;
+//!                           for scripts also `"base":"feat/cart"`, `"comments":4` and
+//!                           `"counts":{"passed":2,"failed":0,"pending":1}`
 //! !+0 interrupted           the session was restored with its last turn cut off
 //! !+0 cost 1.42             what the agent cost so far, in dollars (`cost unknown`: it
 //!                           could not be read); shown as with `remora costs on`

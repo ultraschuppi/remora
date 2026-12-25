@@ -102,6 +102,41 @@ pub struct Pr {
     /// Once merged: the merge commit and when (RFC 3339), for team programs.
     pub merge_sha: Option<String>,
     pub merged_at: Option<String>,
+    /// The branch it is to be merged into. Another pull request's branch: it stands on that one.
+    pub base: Option<String>,
+    /// How many checks there are of each outcome, behind the one word in `checks`.
+    pub counts: CheckCounts,
+    /// How many comments it has. None unless the repository's rules already read the
+    /// comments (`PrRules::done_comment`): remora does not fetch them all for a number.
+    pub comments: Option<u32>,
+}
+
+/// The checks of a pull request, counted by outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckCounts {
+    pub passed: u32,
+    pub failed: u32,
+    pub pending: u32,
+}
+
+impl CheckCounts {
+    fn from_short(v: &Value) -> CheckCounts {
+        let n = |key: &str| {
+            v[key]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        CheckCounts {
+            passed: n("passed"),
+            failed: n("failed"),
+            pending: n("pending"),
+        }
+    }
+
+    fn to_json(self) -> Value {
+        serde_json::json!({ "passed": self.passed, "failed": self.failed, "pending": self.pending })
+    }
 }
 
 /// Whose turn it is in a pull request's review, as a team program reads the thread (#146).
@@ -128,6 +163,17 @@ impl ReviewState {
             Some("asks") => ReviewState::Asks,
             Some("done") => ReviewState::Done,
             _ => ReviewState::Unknown,
+        }
+    }
+
+    /// The word a team program sent, for scripts that read `remora ctl list --json`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReviewState::Waiting => "waiting",
+            ReviewState::Points => "points",
+            ReviewState::Asks => "asks",
+            ReviewState::Done => "done",
+            ReviewState::Unknown => "unknown",
         }
     }
 
@@ -202,8 +248,8 @@ impl PrRules {
         if self.done_comment.is_some() {
             fields.push_str(",comments");
         }
-        // Small, and wanted by deploys and team programs alike.
-        fields.push_str(",url,mergeCommit,mergedAt");
+        // Small, and wanted by deploys, team programs and scripts alike.
+        fields.push_str(",url,mergeCommit,mergedAt,baseRefName");
         fields
     }
 }
@@ -237,7 +283,44 @@ impl Pr {
             url: v["url"].as_str().and_then(plain_link),
             merge_sha: v["merge_sha"].as_str().map(str::to_string),
             merged_at: v["merged_at"].as_str().map(str::to_string),
+            base: v["base"].as_str().map(str::to_string),
+            counts: CheckCounts::from_short(&v["counts"]),
+            comments: v["comments"].as_u64().and_then(|n| u32::try_from(n).ok()),
         })
+    }
+
+    /// For scripts (`remora ctl list --json`): what remora knows of the pull request, as
+    /// fields rather than the badge's words. Keys are only ever added. A key is left out
+    /// when remora does not know its value, never filled with a guess.
+    pub fn to_json(&self, review: Option<TeamReview>) -> Value {
+        let mut v = serde_json::json!({
+            "number": self.number, "state": self.state,
+            "checks": self.checks, "counts": self.counts.to_json(),
+            "review": self.review, "conflict": self.conflict,
+            "ready": self.ready, "auto_merge": self.auto_merge,
+        });
+        for (key, value) in [
+            ("repo", &self.repo),
+            ("url", &self.url),
+            ("base", &self.base),
+            ("thread", &self.thread),
+            ("merged_at", &self.merged_at),
+        ] {
+            if let Some(value) = value {
+                v[key] = serde_json::json!(value);
+            }
+        }
+        if let Some(comments) = self.comments {
+            v["comments"] = serde_json::json!(comments);
+        }
+        if let Some(tested) = self.tested {
+            v["tested"] = serde_json::json!(tested);
+        }
+        // Whose turn it is, as a team program said it; only while the review is open.
+        if let Some(review) = review.filter(|_| matches!(self.state.as_str(), "open" | "draft")) {
+            v["turn"] = serde_json::json!(review.state.name());
+        }
+        v
     }
 
     /// From `gh pr view --json number,state,isDraft,reviewDecision,statusCheckRollup,mergeable`.
@@ -254,8 +337,7 @@ impl Pr {
             _ => "open",
         };
         // A check run has a status and a conclusion, a commit status has a state.
-        let mut failing = false;
-        let mut pending = false;
+        let mut counts = CheckCounts::default();
         let checks = v["statusCheckRollup"]
             .as_array()
             .cloned()
@@ -268,12 +350,12 @@ impl Pr {
                 (_, _, state) => state,
             };
             match result {
-                "SUCCESS" | "NEUTRAL" | "SKIPPED" => {}
-                "PENDING" | "EXPECTED" | "" => pending = true,
-                _ => failing = true,
+                "SUCCESS" | "NEUTRAL" | "SKIPPED" => counts.passed += 1,
+                "PENDING" | "EXPECTED" | "" => counts.pending += 1,
+                _ => counts.failed += 1,
             }
         }
-        let checks = match (checks.is_empty(), failing, pending) {
+        let checks = match (checks.is_empty(), counts.failed > 0, counts.pending > 0) {
             (true, _, _) => "none",
             (_, true, _) => "failing",
             (_, _, true) => "pending",
@@ -328,6 +410,15 @@ impl Pr {
                 .as_str()
                 .filter(|t| !t.is_empty())
                 .map(str::to_string),
+            base: v["baseRefName"]
+                .as_str()
+                .filter(|b| !b.is_empty())
+                .map(str::to_string),
+            counts,
+            // Only there when the rules asked for the comments; never asked for a number alone.
+            comments: v["comments"]
+                .as_array()
+                .and_then(|c| u32::try_from(c.len()).ok()),
         })
     }
 
@@ -741,7 +832,9 @@ pub(crate) mod tests {
             {"stage": "test", "workflow": "deploy-test.yaml"},
             {"stage": "live", "workflow": "release-live.yaml"}]}));
         assert_eq!(rules.deploys.len(), 2);
-        assert!(rules.fields().ends_with(",url,mergeCommit,mergedAt"));
+        assert!(rules
+            .fields()
+            .ends_with(",url,mergeCommit,mergedAt,baseRefName"));
         let v = json!({"number": 39, "state": "MERGED",
             "url": "https://github.com/owner/shop/pull/39",
             "mergeCommit": {"oid": "9b7c"}, "mergedAt": "2026-12-18T10:00:00Z"});
@@ -992,6 +1085,81 @@ pub(crate) mod tests {
     fn all_green_again() -> Value {
         json!({"statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
                "reviewDecision": "APPROVED"})
+    }
+
+    #[test]
+    fn a_script_gets_the_pull_request_as_fields() {
+        let run =
+            |status: &str, conclusion: &str| json!({"status": status, "conclusion": conclusion});
+        let gh = json!({
+            "number": 12, "state": "OPEN", "isDraft": false,
+            "statusCheckRollup": [run("COMPLETED", "SUCCESS"), run("COMPLETED", "SKIPPED"),
+                                  run("IN_PROGRESS", ""), run("COMPLETED", "FAILURE"),
+                                  {"state": "SUCCESS"}],
+            "reviewDecision": "CHANGES_REQUESTED", "mergeable": "CONFLICTING",
+            "baseRefName": "feat/cart",
+            "url": "https://code.example.com/owner/shop/pull/12",
+        });
+        let pr = Pr::from_gh(&gh).unwrap();
+        // Every check is counted once, under the outcome that gave the one word.
+        assert_eq!(
+            pr.counts,
+            CheckCounts {
+                passed: 3,
+                failed: 1,
+                pending: 1
+            }
+        );
+        assert_eq!(pr.checks, "failing");
+        assert_eq!(pr.base.as_deref(), Some("feat/cart"));
+        // Nobody asked for the comments, so there is no number: not 0.
+        assert_eq!(pr.comments, None);
+        assert_eq!(
+            pr.to_json(None),
+            json!({
+                "number": 12, "state": "open", "checks": "failing",
+                "counts": {"passed": 3, "failed": 1, "pending": 1},
+                "review": "changes", "conflict": true, "ready": false, "auto_merge": false,
+                "repo": "owner/shop", "url": "https://code.example.com/owner/shop/pull/12",
+                "base": "feat/cart",
+            })
+        );
+
+        // The comments are counted where the repository's rules read them anyway.
+        let rules = PrRules {
+            done_comment: Some("## Tested".into()),
+            ..PrRules::default()
+        };
+        assert!(rules.fields().contains(",comments"));
+        assert!(rules.fields().contains("baseRefName"));
+        assert!(!PrRules::default().fields().contains("comments"));
+        let mut with_comments = gh.clone();
+        with_comments["comments"] = json!([{"body": "one"}, {"body": "two"}]);
+        let pr = Pr::from_gh_by(&with_comments, &rules).unwrap();
+        assert_eq!(pr.to_json(None)["comments"], 2);
+
+        // Whose turn it is comes from a team program, and only while the review is open.
+        let asks = Some(TeamReview {
+            state: ReviewState::Asks,
+            news: true,
+        });
+        assert_eq!(pr.to_json(asks)["turn"], "asks");
+        let merged = Pr::from_short(&json!({"number": 7, "state": "merged"})).unwrap();
+        assert!(merged.to_json(asks).get("turn").is_none());
+        assert!(merged.to_json(None).get("base").is_none());
+
+        // A scenario states the same in remora's short form.
+        let short = Pr::from_short(&json!({"number": 8, "base": "feat/cart", "comments": 4,
+                                           "counts": {"passed": 2, "pending": 1}}))
+        .unwrap();
+        assert_eq!(
+            (short.base.as_deref(), short.comments, short.counts.passed),
+            (Some("feat/cart"), Some(4), 2)
+        );
+        assert_eq!(
+            short.to_json(None)["counts"],
+            json!({"passed": 2, "failed": 0, "pending": 1})
+        );
     }
 
     #[test]

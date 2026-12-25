@@ -320,6 +320,38 @@ fn describe(session: &Session) -> Value {
     })
 }
 
+/// The key of the worktree each session's worktree stands under; None at the top. From
+/// the list's order, in which a worktree follows the one it stands under (`Hub::regroup`),
+/// as `ui::parent_names` reads it for the headings.
+fn parent_keys(sessions: &[Arc<Session>]) -> Vec<Option<String>> {
+    let mut stack: Vec<(u8, String)> = Vec::new();
+    let mut out = Vec::with_capacity(sessions.len());
+    let (mut key, mut parent): (Option<String>, Option<String>) = (None, None);
+    for session in sessions {
+        let group = session.group();
+        if key.as_deref() != Some(group.key.as_str()) {
+            while stack.last().is_some_and(|(depth, _)| *depth >= group.depth) {
+                stack.pop();
+            }
+            parent = match group.depth {
+                0 => None,
+                _ => stack.last().map(|(_, key)| key.clone()),
+            };
+            stack.push((group.depth, group.key.clone()));
+            key = Some(group.key);
+        }
+        out.push(parent.clone());
+    }
+    out
+}
+
+/// The name of the repository a worktree is of: the folder of its main worktree. None
+/// outside a repository, and for folders that are not there (a scenario's).
+fn repo_name(worktree: &std::path::Path) -> Option<String> {
+    let main = crate::git::worktrees(worktree).into_iter().next()?;
+    Some(main.file_name()?.to_string_lossy().into_owned())
+}
+
 /// A message for the browser view about one session: kind, id, payload.
 fn frame(kind: u8, id: u32, payload: &[u8]) -> Message {
     let mut bytes = Vec::with_capacity(5 + payload.len());
@@ -584,12 +616,25 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
     };
     match body.get("cmd").and_then(Value::as_str).unwrap_or("") {
         "list" => {
-            let sessions: Vec<Value> = hub
-                .list()
+            let list = hub.list();
+            let parents = parent_keys(&list);
+            // Read from git's files once per worktree, not once per terminal.
+            let mut repos: HashMap<String, Option<String>> = HashMap::new();
+            let sessions: Vec<Value> = list
                 .iter()
-                .map(|s| {
+                .zip(parents)
+                .map(|(s, parent)| {
                     let mut v = describe(s);
                     v["link"] = json!(web.link(s.id));
+                    // For scripts: the pull request as fields, what the worktree stands
+                    // under and which repository it is of. The browser view draws from
+                    // the badge and the depth alone.
+                    v["pr"] = json!(s.pr().map(|p| p.to_json(s.review())));
+                    v["group"]["parent"] = json!(parent);
+                    let repo = repos
+                        .entry(s.group().key)
+                        .or_insert_with(|| s.group_dir().and_then(|dir| repo_name(&dir)));
+                    v["group"]["repo"] = json!(repo);
                     v
                 })
                 .collect();
