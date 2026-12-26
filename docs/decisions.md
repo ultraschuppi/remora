@@ -710,7 +710,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     of running checks would send it again for nothing. remora still sends nothing
     anywhere by itself: a script that shows the board elsewhere asks for the list.
     Checked against a real `gh`: `gh pr view` gives `baseRefName` with the other fields.
-    Not verified: a real pull request that stands on another, on a running board.
+    Checked later on a running board: a real pull request that stands on another gave
+    the other's branch as `base`, with its counts.
 96. **The board on an e-paper panel is a program beside remora, `contrib/rahmen`** (the
     owner's wish; he decided it lives here). remora gets no network code, holds no token
     of another service and does not know the panel exists: `remora-rahmen` asks for the
@@ -728,6 +729,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     Polling every 20 s instead of remora calling the sender on change: the sender has to
     loop for the 5 minutes anyway, and the panel redraws in minutes. Checked on rahmen's
     side: the tiles `show` prints for a made-up board went through its storing and its
-    drawing unchanged, in the version that takes lines with cells. Not verified: a real
-    panel, and the request against a real rahmen server (it is tested against a listener
-    in the tests).
+    drawing unchanged, in the version that takes lines with cells. Checked against a
+    real rahmen server and a 7.3-inch panel on mains power: `run` filled the four tiles
+    from a running board with a pull request standing on another, the server took the
+    lines with cells without the fallback, and the owner saw the page with the sessions
+    on the panel. Not verified: the fallback to plain lines against a real older server
+    (it is tested against a listener in the tests), and the panel through days of use.
