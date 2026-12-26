@@ -693,3 +693,21 @@ Calls made by agents while building remora, newest last. One short entry each: w
     out: it is untracked, so the new worktree will not have it. Its tracked
     `settings.json` stands in for the one on the branch the new worktree comes off.
     Not verified: a real Claude Code session started on `default` reporting that model.
+95. **`remora ctl list --json` is an interface for scripts, and it carries the pull request
+    as fields.** A script used to get the badge's words and had to take them apart; words
+    for people change. Now `pr` holds the pull request's state, with the counts of checks
+    behind the one word, and `base`, the branch the pull request is to be merged into
+    (`baseRefName`, in the same `gh pr view` call): only that says honestly that one pull
+    request stands on another. `group.parent` is a different fact, the worktree a
+    worktree stands under on the board, and is given as well, with `group.repo`, the
+    repository's name, so a script can sort by repository.
+    Rules, so that later changes do not break scripts by accident: keys are only added; a
+    value remora does not know is left out, never 0 or false; the number of comments is
+    given only where the repository's rules already read the comments (`done_comment`),
+    because fetching every comment of every pull request on every lookup for one number
+    was ruled out when `done_comment` came. The fields are added in `ctl list` only, not in the list the
+    browser view gets on every change: it draws from the badge and the depth, and counts
+    of running checks would send it again for nothing. remora still sends nothing
+    anywhere by itself: a script that shows the board elsewhere asks for the list.
+    Checked against a real `gh`: `gh pr view` gives `baseRefName` with the other fields.
+    Not verified: a real pull request that stands on another, on a running board.

@@ -235,6 +235,39 @@ it does nothing. The hooks only report; remora never answers a prompt for you.
 `remora ctl` never types into a terminal. `remora serve` runs terminals without a window,
 for the browser view and `ctl` alone.
 
+### For scripts
+
+`remora ctl list --json` is meant for scripts: a status bar, a desk display, a check before
+you shut down. Keys are only ever added, so a script should ignore the ones it does not
+know. Each entry of `sessions` is a terminal, or a worktree on the board without one
+(`"state": "dormant"`):
+
+- `state`: `needs-you`, `working`, `unseen`, `idle`, `ended` or `dormant`.
+- `group`: the worktree it belongs to. `key` is its folder, `name` and `branch` as the
+  heading shows them, `depth` how deep it stands under other worktrees and `parent` the
+  `key` of the one directly above it (`null` at the top). `repo` is the repository's name,
+  the same for all its worktrees: the folder of its main worktree, or of the repository
+  itself when it is bare (`null` outside a repository).
+- `pr`: the pull request of its branch. `null` means remora knows of none, which is not
+  the same as none: it asks only for worktrees that have a terminal, needs a signed-in
+  `gh`, and the first answer takes a moment. `number`; `state` (`open`, `draft`,
+  `merged`, `closed`); `checks` (`passing`, `failing`, `pending`, `none`) with `counts` of
+  the checks behind that word (`passed`, skipped ones too, `failed`, cancelled ones too,
+  and `pending`); `review` (`approved`, `changes`, `none`); `auto_merge` as true or false.
+  When remora knows them: `conflict` (not while GitHub still works it out), `ready` (only
+  when `.remora/pr.json` names a `ready_label`), `repo`, `url`, `base` (the branch it is to be merged into; when that is
+  another pull request's branch, it stands on that one), `thread`, `merged_at`, `tested`,
+  `turn` (whose turn a team program says it is in the review: `waiting`, `points`, `asks`,
+  `done`, `unknown`) and `comments`. A key that is missing means remora does not know,
+  never zero or false. `comments` is only there when the repository's `.remora/pr.json`
+  names a `done_comment`, because only then does remora read the comments at all.
+- `badge` is the same in words for people, with a word more here and there; do not take
+  it apart.
+- `link` opens the browser view and holds its key: whoever has it can type into your
+  terminals. It must never leave the machine. `title` and `note` can carry text from a
+  conversation, and `cwd` and `group.key` are paths on your disk. Take the fields you need
+  for anything a script sends off the machine, never the whole list.
+
 ## The browser view
 
 The same board and terminals in a browser, served on 127.0.0.1 only. `Ctrl+Shift+O` in

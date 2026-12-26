@@ -75,6 +75,67 @@ fn list_tells_state_title_and_place_of_every_session() {
     assert!(sessions[1]["link"].as_str().unwrap().ends_with("&s=2"));
 }
 
+/// Two pull requests, one on top of the other, each in its own worktree, and a terminal
+/// with neither. All names are made up.
+const STACK: &str = r#"
+session cart
+^0 {"hook_event_name":"SessionEnd","cwd":"/work/shop"}
+branch feat/cart
+%0 {"number":41,"state":"open","checks":"pending","counts":{"passed":2,"pending":1},"repo":"owner/shop"}
+session coupons
+^0 {"hook_event_name":"SessionEnd","cwd":"/work/shop-coupons"}
+branch feat/coupons
+%0 {"number":42,"state":"draft","base":"feat/cart"}
+session plain
+@0 hello
+"#;
+
+#[test]
+fn list_gives_scripts_the_pull_request_as_fields_and_what_a_worktree_stands_under() {
+    let hub = Hub::new(Clock::fixed(), || {});
+    Scenario::parse(STACK)
+        .unwrap()
+        .start(&hub)
+        .advance(&hub, 5000);
+    let web = server::start(hub.clone(), 0).unwrap();
+    let answer = ask(&web, json!({"cmd": "list"})).unwrap();
+    let sessions = answer["sessions"].as_array().unwrap();
+    let of = |branch: &str| {
+        sessions
+            .iter()
+            .find(|s| s["group"]["branch"] == branch)
+            .unwrap_or_else(|| panic!("no {branch} in {answer}"))
+    };
+
+    let cart = of("feat/cart");
+    assert_eq!(cart["pr"]["number"], 41);
+    assert_eq!(cart["pr"]["state"], "open");
+    assert_eq!(cart["pr"]["checks"], "pending");
+    assert_eq!(
+        cart["pr"]["counts"],
+        json!({"passed": 2, "failed": 0, "pending": 1})
+    );
+    assert_eq!(cart["pr"]["repo"], "owner/shop");
+    // What remora does not know is left out, not guessed.
+    assert!(cart["pr"].get("base").is_none(), "{cart}");
+    assert!(cart["pr"].get("comments").is_none(), "{cart}");
+    assert!(cart["group"]["parent"].is_null(), "{cart}");
+
+    // The second stands on the first: by its base as GitHub has it, and as a worktree.
+    let coupons = of("feat/coupons");
+    assert_eq!(coupons["pr"]["base"], "feat/cart");
+    assert_eq!(coupons["group"]["depth"], 1);
+    assert_eq!(coupons["group"]["parent"], cart["group"]["key"]);
+    // The words for people stay as they were.
+    assert!(coupons["badge"]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("#42"));
+
+    let plain = sessions.iter().find(|s| s["title"] == "plain").unwrap();
+    assert!(plain["pr"].is_null(), "{plain}");
+}
+
 #[test]
 fn close_ends_a_session_and_unknown_numbers_are_an_error() {
     let (hub, web) = board();
