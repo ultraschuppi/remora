@@ -1,9 +1,9 @@
 //! From remora's list to rahmen's tiles. Nothing here touches the network or the clock:
 //! the same list gives the same tiles, so a tile is only sent again when it changed.
 //!
-//! What leaves the machine: names of worktrees and branches, states, pull request
-//! numbers and counts. Never a terminal's title or note, which can carry text from a
-//! conversation.
+//! What leaves the machine: names of repositories, worktrees and branches, for a terminal
+//! outside a repository its folder's name, states, pull request numbers and counts. Never
+//! a terminal's title or note, which can carry text from a conversation.
 
 use serde_json::{json, Value};
 
@@ -33,6 +33,9 @@ impl Default for Look {
         }
     }
 }
+
+/// A rahmen that knows only plain lines keeps this many and cuts the rest without a word.
+const PLAIN_LINES: usize = 8;
 
 /// One tile as rahmen takes it: `PUT /api/tiles/<key>` with `body`.
 #[derive(Clone, Debug, PartialEq)]
@@ -273,7 +276,11 @@ impl Line {
                 .map(|c| c.value.as_str())
                 .filter(|v| !v.is_empty() && *v != "-")
                 .collect();
-            let lead = "  ".repeat(self.indent as usize);
+            // rahmen takes spaces off the start of a line, so an indent has to be a sign.
+            let lead = match self.indent {
+                0 => String::new(),
+                n => format!("{} ", "-".repeat(n as usize)),
+            };
             return json!(cut(&match (self.head, said.is_empty()) {
                 (true, _) => format!("{}:", self.text),
                 (false, true) => format!("{lead}{}", self.text),
@@ -333,8 +340,9 @@ fn waits(all: &[Worktree], look: &Look) -> Tile {
         "kind": "number", "label": "Waiting for you", "value": n,
         "valid_minutes": look.valid_minutes,
     });
+    // Every rahmen takes a state here, and one that knows it keeps the last: always said.
+    body["state"] = json!(if n > 0 { "problem" } else { "ok" });
     if !look.plain {
-        body["state"] = json!(if n > 0 { "problem" } else { "ok" });
         body["summary"] = json!(match n {
             0 => "nobody waits".to_string(),
             n => format!("{n} waiting"),
@@ -427,17 +435,22 @@ fn sessions(all: &[Worktree], look: &Look) -> Tile {
     )
 }
 
-/// The cells of a pull request, most important first: checks, review, comments.
-fn pr_cells(pr: &Pr) -> Vec<Cell> {
+/// The cells of a pull request, most important first: checks, review, comments. Plain
+/// lines have no marks, so there a word says what the mark would.
+fn pr_cells(pr: &Pr, plain: bool) -> Vec<Cell> {
     let counted = match pr.total {
         0 => "-".to_string(),
         total => format!("{}/{total}", pr.passed),
     };
+    let counted = |word: &str| match plain {
+        true => format!("{counted} {word}"),
+        false => counted.clone(),
+    };
     let checks = match (pr.conflict, pr.checks.as_str()) {
         (true, _) => Cell::new(Some("problem"), "conflict"),
-        (_, "failing") => Cell::new(Some("problem"), counted),
-        (_, "pending") => Cell::new(Some("busy"), counted),
-        (_, "passing") => Cell::new(Some("ok"), counted),
+        (_, "failing") => Cell::new(Some("problem"), counted("failing")),
+        (_, "pending") => Cell::new(Some("busy"), counted("running")),
+        (_, "passing") => Cell::new(Some("ok"), counted("passed")),
         _ => Cell::new(None, "-"),
     };
     let review = match (pr.turn.as_deref(), pr.review.as_str()) {
@@ -464,8 +477,12 @@ fn pr_cells(pr: &Pr) -> Vec<Cell> {
     cells
 }
 
+/// What the tiles say when remora is too old to tell of pull requests: not that there are none.
+const UNTOLD: &str = "this remora does not tell";
+
 /// One line per open pull request; one that stands on another is indented under it.
-fn prs(all: &[Worktree], look: &Look) -> Tile {
+/// `told`: remora says of every terminal whether it knows a pull request.
+fn prs(all: &[Worktree], told: bool, look: &Look) -> Tile {
     // The same pull request can show in several worktrees' terminals: once is enough.
     let mut open: Vec<&Pr> = Vec::new();
     for pr in all.iter().filter_map(|w| w.pr.as_ref()) {
@@ -482,7 +499,13 @@ fn prs(all: &[Worktree], look: &Look) -> Tile {
             p.number != pr.number && p.repo == pr.repo && p.branch.is_some() && p.branch == pr.base
         })
     };
-    let rank = |pr: &Pr| pr_cells(pr).iter().map(Cell::rank).min().unwrap_or(4);
+    let rank = |pr: &Pr| {
+        pr_cells(pr, look.plain)
+            .iter()
+            .map(Cell::rank)
+            .min()
+            .unwrap_or(4)
+    };
     // A stack is as urgent as its most urgent part.
     fn worst(
         at: usize,
@@ -521,7 +544,7 @@ fn prs(all: &[Worktree], look: &Look) -> Tile {
         };
         lines.push(Line {
             text: format!("#{}{branch}", pr.number),
-            cells: pr_cells(pr),
+            cells: pr_cells(pr, look.plain),
             indent: depth.min(2),
             head: false,
         });
@@ -533,19 +556,23 @@ fn prs(all: &[Worktree], look: &Look) -> Tile {
         if !done.contains(&at) {
             lines.push(Line {
                 text: format!("#{}", pr.number),
-                cells: pr_cells(pr),
+                cells: pr_cells(pr, look.plain),
                 ..Line::default()
             });
         }
     }
     let failing = open.iter().filter(|p| rank(p) == 0).count();
     let summary = match (open.len(), failing) {
-        (0, _) => "none open".to_string(),
+        (0, _) if !told => UNTOLD.to_string(),
+        (0, _) => "none known".to_string(),
         (n, 0) => format!("{n} open"),
         (n, f) => format!("{n} open \u{b7} {f} with a problem"),
     };
     if lines.is_empty() {
-        lines.push(Line::text("no open pull requests"));
+        lines.push(Line::text(match told {
+            true => "no open pull requests known",
+            false => UNTOLD,
+        }));
     }
     list_tile(
         format!("{}.prs", look.prefix),
@@ -573,7 +600,7 @@ pub fn same_folder(a: &str, b: &str) -> bool {
 /// The pinned worktree in more detail: its terminals, its pull request line by line.
 /// The tile is always filled, also with nothing pinned, so that a sender that stopped
 /// shows as an old tile here too.
-fn watch(all: &[Worktree], pinned: Option<&str>, look: &Look) -> Tile {
+fn watch(all: &[Worktree], told: bool, pinned: Option<&str>, look: &Look) -> Tile {
     let key = format!("{}.watch.1", look.prefix);
     let Some(pinned) = pinned else {
         let lines = [Line::text("nothing pinned")];
@@ -609,7 +636,8 @@ fn watch(all: &[Worktree], pinned: Option<&str>, look: &Look) -> Tile {
         lines.push(Line::text("no terminal"));
     }
     match &w.pr {
-        None => lines.push(Line::text("no open pull request")),
+        None if !told => lines.push(Line::text(format!("pull request: {UNTOLD}"))),
+        None => lines.push(Line::text("no open pull request known")),
         Some(pr) => {
             let on = all.iter().filter_map(|o| o.pr.as_ref()).find(|p| {
                 p.number != pr.number
@@ -622,7 +650,7 @@ fn watch(all: &[Worktree], pinned: Option<&str>, look: &Look) -> Tile {
                 (None, true) => format!("#{} draft", pr.number),
                 (None, false) => format!("#{}", pr.number),
             }));
-            let cells = pr_cells(pr);
+            let cells = pr_cells(pr, look.plain);
             for (what, cell) in ["checks", "review", "comments"].iter().zip(cells) {
                 let mut line = Line::text(*what);
                 line.indent = 1;
@@ -646,11 +674,19 @@ fn watch(all: &[Worktree], pinned: Option<&str>, look: &Look) -> Tile {
 /// worktree to show in detail.
 pub fn tiles(list: &Value, pinned: Option<&str>, look: &Look) -> Vec<Tile> {
     let all = worktrees(list);
+    // A remora from before `pr` leaves the key out; one that knows of none says null.
+    let told = list["sessions"]
+        .as_array()
+        .is_some_and(|all| all.iter().all(|s| s.get("pr").is_some()));
+    let mut look = look.clone();
+    if look.plain {
+        look.lines = look.lines.min(PLAIN_LINES);
+    }
     vec![
-        waits(&all, look),
-        sessions(&all, look),
-        prs(&all, look),
-        watch(&all, pinned, look),
+        waits(&all, &look),
+        sessions(&all, &look),
+        prs(&all, told, &look),
+        watch(&all, told, pinned, &look),
     ]
 }
 
@@ -897,9 +933,9 @@ mod tests {
         assert_eq!(
             texts(of(&tiles, "remora.prs")),
             [
-                "#41 cart: 3/5",
-                "  #42 coupons: 4/5, draft",
-                "#7 typo: 2/2, approved, 3 cmt"
+                "#41 cart: 3/5 running",
+                "- #42 coupons: 4/5 failing, draft",
+                "#7 typo: 2/2 passed, approved, 3 cmt"
             ]
         );
         // Nothing a rahmen before lines with cells would refuse.
@@ -912,9 +948,20 @@ mod tests {
                     .iter()
                     .all(Value::is_string));
             } else {
-                assert!(tile.body.get("state").is_none());
+                // Taken by every rahmen, and kept by a new one until it is said again.
+                assert_eq!(tile.body["state"], "problem");
             }
         }
+        // Such a rahmen keeps 8 lines: the count of the rest must be among them.
+        let many: Vec<Value> = (1..=12)
+            .map(|n| {
+                json!({"id": n, "state": "idle", "pr": null,
+                       "group": {"key": format!("/src/w{n}"), "name": format!("w{n}")}})
+            })
+            .collect();
+        let long = super::tiles(&json!({ "sessions": many }), None, &look);
+        let lines = texts(of(&long, "remora.sessions"));
+        assert_eq!((lines.len(), lines[7].as_str()), (8, "+ 5 more"));
     }
 
     #[test]
@@ -945,6 +992,56 @@ mod tests {
     }
 
     #[test]
+    fn a_remora_that_does_not_tell_of_pull_requests_is_not_shown_as_having_none() {
+        let old = json!({"sessions": [{"id": 1, "state": "working",
+                                       "group": {"key": "/src/shop", "name": "shop"}}]});
+        let tiles = tiles(&old, Some("/src/shop"), &Look::default());
+        let prs = of(&tiles, "remora.prs");
+        assert_eq!(texts(prs), [UNTOLD]);
+        assert_eq!(prs["summary"], UNTOLD);
+        let watch = texts(of(&tiles, "remora.watch.1"));
+        assert_eq!(watch[2], format!("pull request: {UNTOLD}"));
+    }
+
+    /// The other tests write the list by hand; this one asks remora itself, so a key that
+    /// is renamed there fails here.
+    #[test]
+    fn remoras_own_list_fills_the_tiles() {
+        use remora_ui::{hub::Hub, scenario::Scenario, server, session::Clock};
+        let hub = Hub::new(Clock::fixed(), || {});
+        let script = r#"
+session cart
+^0 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","cwd":"/work/shop"}
+branch feat/cart
+%0 {"number":41,"state":"open","checks":"pending","counts":{"passed":2,"pending":1},"repo":"owner/shop"}
+session coupons
+^0 {"hook_event_name":"SessionEnd","cwd":"/work/shop-coupons"}
+branch feat/coupons
+%0 {"number":42,"state":"draft","base":"feat/cart","repo":"owner/shop","conflict":true}
+"#;
+        Scenario::parse(script)
+            .unwrap()
+            .start(&hub)
+            .advance(&hub, 5000);
+        let web = server::start(hub.clone(), 0).unwrap();
+        let list = server::ctl_request(web.port, web.key(), &json!({"cmd": "list"})).unwrap();
+        let tiles = tiles(&list, Some("/work/shop-coupons"), &Look::default());
+        assert_eq!(of(&tiles, "remora.waits")["value"], 1);
+        let sessions = of(&tiles, "remora.sessions");
+        assert_eq!(texts(sessions), ["shop", "shop-coupons"], "{list}");
+        let prs = of(&tiles, "remora.prs");
+        assert_eq!(texts(prs), ["#41 cart", "#42 coupons"], "{list}");
+        assert_eq!(
+            prs["lines"][0]["cells"],
+            json!([{"state": "busy", "value": "2/3"}])
+        );
+        assert_eq!(prs["lines"][1]["indent"], 1);
+        assert_eq!(prs["lines"][1]["cells"][0]["value"], "conflict");
+        let watch = texts(of(&tiles, "remora.watch.1"));
+        assert!(watch.contains(&"#42 on #41".to_string()), "{watch:?}");
+    }
+
+    #[test]
     fn an_empty_board_and_a_long_one_still_give_four_whole_tiles() {
         let empty = tiles(&json!({"sessions": []}), None, &Look::default());
         assert_eq!(empty.len(), 4);
@@ -952,7 +1049,10 @@ mod tests {
             texts(of(&empty, "remora.sessions")),
             ["no worktrees on the board"]
         );
-        assert_eq!(texts(of(&empty, "remora.prs")), ["no open pull requests"]);
+        assert_eq!(
+            texts(of(&empty, "remora.prs")),
+            ["no open pull requests known"]
+        );
 
         let many: Vec<Value> = (1..=30)
             .map(|n| {

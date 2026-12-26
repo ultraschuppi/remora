@@ -51,8 +51,9 @@ remora-rahmen pin [FOLDER]
 remora-rahmen unpin
     Nothing is pinned any more.
 
-What is sent: names of worktrees and branches, states, pull request numbers and counts.
-Never a terminal's title or note. Its folder (pins, token): REMORA_RAHMEN_DIR, else
+What is sent: names of repositories, worktrees and branches, the folder's name for a
+terminal outside a repository, states, pull request numbers and counts. Never a
+terminal's title or note. Its folder (pins, token): REMORA_RAHMEN_DIR, else
 %APPDATA%\\remora-rahmen on Windows and ~/.config/remora-rahmen elsewhere.
 ";
 
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("run") => Options::parse(&args[1..]).and_then(run),
         Some("show") => Options::parse(&args[1..]).and_then(show),
-        Some("pin") => pin(args.get(1).map(String::as_str)),
+        Some("pin") => pin(&args[1..]),
         Some("unpin") => unpin(),
         Some("--help" | "-h" | "help") | None => {
             print!("{USAGE}");
@@ -183,16 +184,30 @@ fn worktree_of(dir: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn pin(folder: Option<&str>) -> Result<(), String> {
-    let start = match folder {
-        Some(folder) => PathBuf::from(folder),
-        None => std::env::current_dir().map_err(|e| format!("this folder: {e}"))?,
+/// The worktree of a folder as remora names it: through links and without `..`, `/`
+/// between the parts on every system, and without the `\\?\` of Windows' resolved paths.
+fn worktree_key(folder: &Path) -> Result<String, String> {
+    let said = folder.display();
+    let real = folder.canonicalize().map_err(|e| format!("{said}: {e}"))?;
+    let worktree = worktree_of(&real).ok_or(format!("{said} is not inside a git worktree"))?;
+    let text = worktree.to_string_lossy();
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
     };
-    let start = std::path::absolute(&start).map_err(|e| format!("{}: {e}", start.display()))?;
-    let worktree =
-        worktree_of(&start).ok_or(format!("{} is not inside a git worktree", start.display()))?;
-    // As remora writes a worktree's folder: `/` between its parts on every system.
-    let key = worktree.to_string_lossy().replace('\\', "/");
+    Ok(match cfg!(windows) {
+        true => text.replace('\\', "/"),
+        false => text,
+    })
+}
+
+fn pin(args: &[String]) -> Result<(), String> {
+    let folder = match args {
+        [] => std::env::current_dir().map_err(|e| format!("this folder: {e}"))?,
+        [folder] if !folder.starts_with('-') => PathBuf::from(folder),
+        _ => return Err("pin takes one folder or nothing (see: remora-rahmen --help)".into()),
+    };
+    let key = worktree_key(&folder)?;
     let file = pin_file()?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -258,7 +273,18 @@ fn board() -> Result<Value, String> {
             .unwrap_or("remora ctl list failed")
             .to_string());
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("remora's list is not JSON: {e}"))
+    read_list(&out.stdout)
+}
+
+/// Remora's answer as a list. Anything else is an error: an empty board would say that
+/// nobody waits, which nobody knows then.
+fn read_list(said: &[u8]) -> Result<Value, String> {
+    let list: Value =
+        serde_json::from_slice(said).map_err(|e| format!("remora's list is not JSON: {e}"))?;
+    match list["sessions"].is_array() {
+        true => Ok(list),
+        false => Err("remora's answer is not a list of sessions".into()),
+    }
 }
 
 fn show(o: Options) -> Result<(), String> {
@@ -290,8 +316,14 @@ impl Server {
         let plain = url
             .chars()
             .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\');
-        if !(url.starts_with("http://") || url.starts_with("https://")) || !plain {
-            return Err(format!("{url} is not an http:// or https:// address"));
+        let host = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .filter(|_| plain)
+            .ok_or("the server's address is not a plain http:// or https:// address")?;
+        // It is printed when the tiles arrived, and rahmen knows no such sign-in.
+        if host.split('/').next().is_some_and(|h| h.contains('@')) {
+            return Err("leave name and password out of the server's address".into());
         }
         let from_file = |file: &Path| {
             std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))
@@ -306,7 +338,8 @@ impl Server {
                 })?
             }
         };
-        let token = token.trim().to_string();
+        // Some editors on Windows put a byte order mark in front.
+        let token = token.trim_start_matches('\u{feff}').trim().to_string();
         // It goes into a header: nothing that could end the line or the quotes around it.
         let plain = token
             .chars()
@@ -334,7 +367,8 @@ impl Server {
             quoted(&tile.body.to_string()),
         );
         let mut curl = program("curl")
-            .args(["--config", "-"])
+            // `-q` first: not the user's own curl settings, which could log the token.
+            .args(["-q", "--config", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -393,10 +427,50 @@ impl Voice {
     }
 }
 
+/// Sends the tiles rahmen does not have yet, or all of them when `due`. `there` is what
+/// rahmen has of each tile, as far as this run knows. Turns `look` to plain lines when
+/// this rahmen takes no others, and starts over.
+fn deliver(
+    server: &Server,
+    list: &Value,
+    pinned: Option<&str>,
+    due: bool,
+    look: &mut Look,
+    there: &mut HashMap<String, String>,
+    voice: &mut Voice,
+) -> Result<(), String> {
+    let mut refused = None;
+    let mut todo = tiles::tiles(list, pinned, look).into_iter();
+    while let Some(tile) = todo.next() {
+        let body = tile.body.to_string();
+        if !due && there.get(&tile.key) == Some(&body) {
+            continue;
+        }
+        // Until it says yes nobody knows which one it has.
+        there.remove(&tile.key);
+        match send(server, &tile) {
+            Sent::Ok => {
+                there.insert(tile.key, body);
+            }
+            Sent::NotThisForm(_) if !look.plain => {
+                voice.say("this rahmen does not take lines with cells; sending plain lines");
+                look.plain = true;
+                there.clear();
+                todo = tiles::tiles(list, pinned, look).into_iter();
+            }
+            Sent::NotThisForm(said) => {
+                refused = Some(format!("rahmen refuses {}: {said}", tile.key));
+            }
+            // The same trouble meets every tile; ask again next time.
+            Sent::Failed(why) => return Err(why),
+        }
+    }
+    refused.map_or(Ok(()), Err)
+}
+
 fn run(mut o: Options) -> Result<(), String> {
     let server = Server::from(&o)?;
     let mut voice = Voice::default();
-    // What rahmen has of each tile, as far as this run knows.
     let mut there: HashMap<String, String> = HashMap::new();
     let mut all_sent: Option<Instant> = None;
     loop {
@@ -410,48 +484,23 @@ fn run(mut o: Options) -> Result<(), String> {
             }
             Ok(list) => {
                 let due = all_sent.is_none_or(|at| at.elapsed() >= HEARTBEAT);
-                let mut failed = None;
-                let mut retry = true;
-                while retry {
-                    retry = false;
-                    failed = None;
-                    for tile in tiles::tiles(&list, pinned().as_deref(), &o.look) {
-                        let body = tile.body.to_string();
-                        if !due && there.get(&tile.key) == Some(&body) {
-                            continue;
-                        }
-                        match send(&server, &tile) {
-                            Sent::Ok => {
-                                there.insert(tile.key, body);
-                            }
-                            Sent::NotThisForm(_) if !o.look.plain => {
-                                voice.say(
-                                    "this rahmen does not take lines with cells; sending plain lines",
-                                );
-                                o.look.plain = true;
-                                there.clear();
-                                retry = true;
-                                break;
-                            }
-                            Sent::NotThisForm(said) => {
-                                failed = Some(format!("rahmen refuses {}: {said}", tile.key));
-                            }
-                            Sent::Failed(why) => {
-                                failed = Some(why);
-                                // The same trouble meets every tile; ask again next time.
-                                break;
-                            }
-                        }
-                    }
-                }
-                match failed {
-                    Some(why) => {
+                let sent = deliver(
+                    &server,
+                    &list,
+                    pinned().as_deref(),
+                    due,
+                    &mut o.look,
+                    &mut there,
+                    &mut voice,
+                );
+                match sent {
+                    Err(why) => {
                         voice.say(&why);
                         if o.once {
                             return Err(why);
                         }
                     }
-                    None => {
+                    Ok(()) => {
                         if due {
                             all_sent = Some(Instant::now());
                         }
@@ -473,14 +522,20 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::net::TcpListener;
 
-    /// A server that answers one request with `status` and gives back what it got:
-    /// the request line, the headers and the body.
-    fn answer_once(
-        status: &'static str,
-    ) -> (String, std::thread::JoinHandle<(String, String, String)>) {
+    /// What a request brought: its first line, the headers and the body.
+    type Got = (String, String, String);
+
+    fn answer_once(status: &'static str) -> (String, std::thread::JoinHandle<Got>) {
+        let (url, served) = answer(vec![status]);
+        let one = std::thread::spawn(move || served.join().unwrap().remove(0));
+        (url, one)
+    }
+
+    /// A server that answers one request after the other with these and gives back what it got.
+    fn answer(statuses: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<Got>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let served = std::thread::spawn(move || {
+        let one = move |status: &str| {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
             let mut first = String::new();
@@ -506,7 +561,8 @@ mod tests {
             );
             reader.get_mut().write_all(reply.as_bytes()).unwrap();
             (first, headers, String::from_utf8(body).unwrap())
-        });
+        };
+        let served = std::thread::spawn(move || statuses.into_iter().map(one).collect());
         (url, served)
     }
 
@@ -597,6 +653,42 @@ mod tests {
         // Only an address curl can be given whole; a token is never read for a bad one.
         assert!(Server::from(&with("ftp://frame.example")).is_err());
         assert!(Server::from(&with("http://frame.example/\" -o x")).is_err());
+        let why = Server::from(&with("http://me:secret@frame.example"))
+            .err()
+            .unwrap();
+        assert!(!why.contains("secret"), "{why}");
+    }
+
+    #[test]
+    fn an_older_rahmen_gets_plain_lines_and_an_unchanged_board_sends_nothing() {
+        let list = serde_json::json!({"sessions": [{"id": 1, "state": "working", "pr": null,
+            "group": {"key": "/src/shop", "name": "shop", "branch": "main", "repo": "shop"}}]});
+        // The number is taken, the first list refused, then all four go again as plain.
+        let ok = "200 OK";
+        let (url, served) = answer(vec![ok, "400 Bad Request", ok, ok, ok, ok]);
+        let token = String::from("rt_made-up");
+        let server = Server { url, token };
+        let (mut look, mut there, mut voice) = (Look::default(), HashMap::new(), Voice::default());
+        let mut go = |due| deliver(&server, &list, None, due, &mut look, &mut there, &mut voice);
+        assert_eq!(go(true), Ok(()));
+        let got = served.join().unwrap();
+        let body = |at: usize| serde_json::from_str::<Value>(&got[at].2).unwrap();
+        assert!(body(1)["lines"][0].is_object());
+        assert_eq!(body(3)["lines"], serde_json::json!(["shop: working"]));
+        // Nobody listens any more: an unchanged board does not even ask.
+        assert_eq!(go(false), Ok(()));
+        assert!(go(true).is_err());
+        assert!(look.plain);
+        // The first one failed, so nobody knows whether rahmen has it.
+        assert!(!there.contains_key("remora.waits") && there.contains_key("remora.sessions"));
+    }
+
+    #[test]
+    fn an_answer_that_is_no_list_is_an_error_and_not_an_empty_board() {
+        assert!(read_list(br#"{"sessions": []}"#).is_ok());
+        for said in ["null", r#"{"error": "x"}"#, "half"] {
+            assert!(read_list(said.as_bytes()).is_err(), "{said}");
+        }
     }
 
     #[test]
@@ -609,6 +701,18 @@ mod tests {
         std::fs::write(root.join("shop").join(".git"), "gitdir: elsewhere").unwrap();
         assert_eq!(worktree_of(&deep), Some(root.join("shop")));
         assert_eq!(worktree_of(&root.join("shop")), Some(root.join("shop")));
+        // One name whichever way the folder is written, as remora has it.
+        let key = worktree_key(&root.join("shop")).unwrap();
+        assert!(key.ends_with("/shop") && !key.contains('?'), "{key}");
+        assert_eq!(worktree_key(&deep.join("..")).unwrap(), key);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("shop"), root.join("link")).unwrap();
+            assert_eq!(worktree_key(&root.join("link").join("src")).unwrap(), key);
+        }
+        // A slip never moves the pin.
+        assert!(worktree_key(&root.join("shop").join("no-such")).is_err());
+        assert!(pin(&["--help".to_string()]).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

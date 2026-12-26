@@ -27,12 +27,16 @@ missing. So say how many lines your panel shows of the sessions: `--lines 8` for
 
 1. **Build it.** In remora's checkout: `cargo build --release -p remora-rahmen`. The program
    is `target/release/remora-rahmen` and asks the `remora` next to it, or the one on your
-   `PATH`. It needs `curl`, which Windows, macOS and most Linux systems bring along.
+   `PATH`. It needs `curl`, which Windows, macOS and most Linux systems bring along. The
+   commands below want its whole path, or copy it to a folder on your `PATH`. The remora
+   that runs must tell of pull requests (`pr` in `remora ctl list --json`); with an older
+   one the tile says so, until you build remora too and restart it.
 2. **A token.** In rahmen's web app under Settings › Access › Scripts and assistants, make
    a token with reach `tiles` and the prefix `remora.`. Write it into a file only you can
    read: `token` in this program's folder (`%APPDATA%\remora-rahmen` on Windows,
    `~/.config/remora-rahmen` elsewhere), or anywhere and name it with `--token-file`.
-   Not into remora's own folder, and not onto the command line.
+   Not into remora's own folder, and not onto the command line. The file is plain UTF-8
+   text; `>` in Windows PowerShell 5.1 writes another form, `Set-Content` does not.
 3. **Try it.** `remora-rahmen show` prints the tiles and sends nothing.
    `remora-rahmen run --url http://rahmen.local:8765 --once` sends them once.
 4. **Pages for the panel.** In rahmen under Settings › Frame › Pages and schedule, give the
@@ -65,8 +69,10 @@ works; this program does that.
 
 ## What leaves your computer
 
-Names of worktrees and branches, states, pull request numbers and the counts of checks
-and comments. Never a terminal's title or note, which can carry text from a conversation.
+Names of repositories, worktrees and branches, states, pull request numbers and the
+counts of checks and comments. For a terminal outside any repository, the name of its
+folder: for one in your home folder that is usually your login name. Never a terminal's
+title or note, which can carry text from a conversation.
 Names can say a lot too: `--short-names` sends initials in their place (`list-pr-fields`
 becomes `lpf`, a pull request only its number).
 
@@ -74,7 +80,9 @@ becomes `lpf`, a pull request only its number).
 
 Lines with marks and cells, a state on the number and the lead tile need a rahmen that has
 them. An older one refuses the first tile; this program then says so once and sends the
-same as plain lines of text for the rest of its run. `--plain` does that from the start.
+same as plain lines of text for the rest of its run, 8 at most, as many as such a rahmen
+keeps. `--plain` does that from the start; it is not meant for a newer rahmen, which keeps
+the short summary of the last tile that had one.
 
 ## Options
 

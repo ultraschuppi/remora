@@ -1776,6 +1776,7 @@ dependencies = [
 name = "remora-rahmen"
 version = "0.1.0"
 dependencies = [
+ "remora",
  "serde_json",
 ]
 
