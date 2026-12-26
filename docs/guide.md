@@ -268,6 +268,10 @@ know. Each entry of `sessions` is a terminal, or a worktree on the board without
   conversation, and `cwd` and `group.key` are paths on your disk. Take the fields you need
   for anything a script sends off the machine, never the whole list.
 
+One such script comes with remora: [`contrib/rahmen`](../contrib/rahmen/README.md) shows
+the board on an e-paper panel on your desk. It is a program of its own that you start
+yourself; remora sends nothing anywhere.
+
 ## The browser view
 
 The same board and terminals in a browser, served on 127.0.0.1 only. `Ctrl+Shift+O` in

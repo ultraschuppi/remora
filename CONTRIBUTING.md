@@ -49,8 +49,8 @@ making that faster to see or to act on. When in doubt, it stays out.
 - **It passes the checks** (CI runs them too):
 
       cargo fmt --all
-      cargo clippy -p remora --all-targets
-      cargo test -p remora
+      cargo clippy -p remora -p remora-rahmen --all-targets
+      cargo test -p remora -p remora-rahmen
       cargo xtask web      # when render.rs, gpu.rs, ui.rs, board.rs, keys.rs or web.rs changed
 
 - **It shows what it does.** A change you can see comes with a scenario in `scenarios/`

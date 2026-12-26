@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/remora", "xtask"]
+members = ["crates/remora", "contrib/rahmen", "xtask"]
 
 [profile.release]
 opt-level = 3

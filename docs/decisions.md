@@ -693,21 +693,48 @@ Calls made by agents while building remora, newest last. One short entry each: w
     out: it is untracked, so the new worktree will not have it. Its tracked
     `settings.json` stands in for the one on the branch the new worktree comes off.
     Not verified: a real Claude Code session started on `default` reporting that model.
-95. **`remora ctl list --json` is an interface for scripts, and it carries the pull request
-    as fields.** A script used to get the badge's words and had to take them apart; words
-    for people change. Now `pr` holds the pull request's state, with the counts of checks
-    behind the one word, and `base`, the branch the pull request is to be merged into
-    (`baseRefName`, in the same `gh pr view` call): only that says honestly that one pull
-    request stands on another. `group.parent` is a different fact, the worktree a
-    worktree stands under on the board, and is given as well, with `group.repo`, the
-    repository's name, so a script can sort by repository.
-    Rules, so that later changes do not break scripts by accident: keys are only added; a
-    value remora does not know is left out, never 0 or false; the number of comments is
-    given only where the repository's rules already read the comments (`done_comment`),
-    because fetching every comment of every pull request on every lookup for one number
-    was ruled out when `done_comment` came. The fields are added in `ctl list` only, not in the list the
-    browser view gets on every change: it draws from the badge and the depth, and counts
-    of running checks would send it again for nothing. remora still sends nothing
-    anywhere by itself: a script that shows the board elsewhere asks for the list.
-    Checked against a real `gh`: `gh pr view` gives `baseRefName` with the other fields.
-    Not verified: a real pull request that stands on another, on a running board.
+95. **`remora ctl list --json` is an interface for scripts, and it carries the pull
+    request as fields.** A script used to get the badge's words and had to take them
+    apart; words for people change. Now `pr` holds the pull request's state, with the
+    counts of checks behind the one word, and `base`, the branch the pull request is to be
+    merged into (`baseRefName`, in the same `gh pr view` call): only that says honestly
+    that one pull request stands on another. `group.parent` is a different fact, the
+    worktree a worktree stands under on the board, and is given as well, with
+    `group.repo`, the repository's name, so a script can sort by repository. Rules, so
+    that later changes do not break scripts by accident: keys are only added; a value
+    remora does not know is left out, never 0 or false; the number of comments is given
+    only where the repository's rules already read the comments (`done_comment`), because
+    fetching every comment of every pull request on every lookup for one number was ruled
+    out when `done_comment` came. The fields are added in `ctl list` only, not in the list
+    the browser view gets on every change: it draws from the badge and the depth, and
+    counts of running checks would send it again for nothing. remora still sends nothing
+    anywhere by itself: a script that shows the board elsewhere asks for the list. Checked
+    against a real `gh`: `gh pr view` gives `baseRefName` with the other fields. Checked
+    later on a running board: a real pull request that stands on another gave the other's
+    branch as `base`, with its counts.
+96. **The board on an e-paper panel is a program beside remora, `contrib/rahmen`** (the
+    owner's wish and decision). remora gets no network code, holds no token of another
+    service and does not know the panel exists: `remora-rahmen` asks for the list like any
+    script (decision 95), makes four tiles of it and gives them to a rahmen server with
+    `curl`, as remora uses `gh`. It lives in this repository because it hangs on the
+    list's shape: a change there is checked against it by CI (`checks.yml` runs its tests
+    too, and one of them makes the tiles from the list remora itself gives). It is the one
+    place that names another product; the core stays free of it, and deleting the folder
+    and its workspace entry removes it whole. What it may send is fixed and tested: names
+    of repositories, worktrees and branches, the folder's name for a terminal outside a
+    repository, states, pull request numbers and counts, never `title` or `note`;
+    `--short-names` sends initials. What it does not know it says, or sends nothing: never
+    "nobody waits" from an answer that is no list. It sends every tile again every 5
+    minutes with 15 minutes of validity, so a stopped sender shows on the panel as old
+    tiles, not as the last good state (honest lights, on someone else's screen). Pinning a
+    worktree is the sender's command, as with a team program: an agent can start it, only
+    a running program can keep a tile fresh. Polling every 20 s instead of remora calling
+    the sender on change: the sender has to loop for the 5 minutes anyway, and the panel
+    redraws in minutes. Checked on rahmen's side: the tiles `show` prints for a made-up
+    board went through its storing and its drawing unchanged, in the version that takes
+    lines with cells. Checked against a real rahmen server and a 7.3-inch panel on mains
+    power: `run` filled the four tiles from a running board with a pull request standing
+    on another, the server took the lines with cells without the fallback, and the owner
+    saw the page with the sessions on the panel. Not verified: the fallback to plain lines
+    against a real older server (it is tested against a listener in the tests), and the
+    panel through days of use.
