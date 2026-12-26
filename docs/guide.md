@@ -223,6 +223,9 @@ it does nothing. The hooks only report; remora never answers a prompt for you.
 
     remora ctl list                    # number, state, title, folder
     remora ctl new --agent             # Claude Code in the folder you are in
+    remora ctl new --agent --prompt "plan the search" --model opus
+                                       # ... with a first message and a model;
+                                       # no --model: the folder's default
     remora ctl new --resume ID         # Claude Code picking up conversation ID
     remora ctl new --cwd ../other -- npm test
     remora ctl worktree feat/search --prompt "add a search box" --model sonnet
