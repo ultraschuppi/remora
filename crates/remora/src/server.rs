@@ -345,13 +345,6 @@ fn parent_keys(sessions: &[Arc<Session>]) -> Vec<Option<String>> {
     out
 }
 
-/// The name of the repository a worktree is of: the folder of its main worktree. None
-/// outside a repository, and for folders that are not there (a scenario's).
-fn repo_name(worktree: &std::path::Path) -> Option<String> {
-    let main = crate::git::worktrees(worktree).into_iter().next()?;
-    Some(main.file_name()?.to_string_lossy().into_owned())
-}
-
 /// A message for the browser view about one session: kind, id, payload.
 fn frame(kind: u8, id: u32, payload: &[u8]) -> Message {
     let mut bytes = Vec::with_capacity(5 + payload.len());
@@ -631,9 +624,10 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                     // the badge and the depth alone.
                     v["pr"] = json!(s.pr().map(|p| p.to_json(s.review())));
                     v["group"]["parent"] = json!(parent);
-                    let repo = repos
-                        .entry(s.group().key)
-                        .or_insert_with(|| s.group_dir().and_then(|dir| repo_name(&dir)));
+                    let repo = repos.entry(s.group().key).or_insert_with(|| {
+                        s.group_dir()
+                            .and_then(|dir| crate::git::repository_name(&dir))
+                    });
                     v["group"]["repo"] = json!(repo);
                     v
                 })

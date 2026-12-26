@@ -34,18 +34,35 @@ pub fn branch_of(dir: &Path) -> Option<String> {
     Some(head.trim().strip_prefix("ref: refs/heads/")?.to_string())
 }
 
+/// Git's folder for the whole repository, from the one for a worktree: a linked worktree's
+/// is <repository>/.git/worktrees/<name>.
+fn common_dir(own: PathBuf) -> PathBuf {
+    match own.parent() {
+        Some(p) if p.file_name().is_some_and(|n| n == "worktrees") => {
+            p.parent().map(Path::to_path_buf).unwrap_or(own)
+        }
+        _ => own,
+    }
+}
+
+/// The repository's name, the same from each of its worktrees: the folder of its main
+/// worktree, or of the repository itself when it is bare (`shop.git`, `shop/.bare`).
+pub fn repository_name(worktree: &Path) -> Option<String> {
+    let common = common_dir(git_dir(worktree)?);
+    let name = |dir: &Path| Some(dir.file_name()?.to_string_lossy().into_owned());
+    let own = name(&common)?;
+    if own.starts_with('.') {
+        return name(common.parent()?);
+    }
+    Some(own.strip_suffix(".git").unwrap_or(&own).to_string())
+}
+
 /// All worktrees of the repository that `worktree` belongs to, the main one first.
 pub fn worktrees(worktree: &Path) -> Vec<PathBuf> {
     let Some(own) = git_dir(worktree) else {
         return Vec::new();
     };
-    // A linked worktree's folder is <repository>/.git/worktrees/<name>.
-    let common = match own.parent() {
-        Some(p) if p.file_name().is_some_and(|n| n == "worktrees") => {
-            p.parent().map(Path::to_path_buf).unwrap_or(own.clone())
-        }
-        _ => own.clone(),
-    };
+    let common = common_dir(own);
     let mut all = Vec::new();
     if let Some(main) = common.parent().filter(|_| common.ends_with(".git")) {
         all.push(main.to_path_buf());
@@ -82,11 +99,13 @@ pub struct Pr {
     /// approved, changes or none
     pub review: String,
     /// GitHub says it cannot be merged as it is: the base moved and the same lines changed.
-    pub conflict: bool,
+    /// None while GitHub has not said yet, and once it is merged.
+    pub conflict: Option<bool>,
     /// The link of the line in its body that starts with `PrRules::thread_line`.
     pub thread: Option<String>,
     /// It has `PrRules::ready_label`: the team's review is done for its head.
-    pub ready: bool,
+    /// None when the rules name no such label.
+    pub ready: Option<bool>,
     /// GitHub merges it by itself once it may.
     pub auto_merge: bool,
     /// Merged, and a comment starts with `PrRules::done_comment`. None: not asked for, or
@@ -273,9 +292,9 @@ impl Pr {
             state: text("state", "open"),
             checks: text("checks", "none"),
             review: text("review", "none"),
-            conflict: v["conflict"].as_bool().unwrap_or(false),
+            conflict: v["conflict"].as_bool(),
             thread: v["thread"].as_str().and_then(plain_link),
-            ready: v["ready"].as_bool().unwrap_or(false),
+            ready: v["ready"].as_bool(),
             auto_merge: v["auto_merge"].as_bool().unwrap_or(false),
             tested: v["tested"].as_bool(),
             deployed: crate::deploy::Deployed::from_short(&v["deployed"]),
@@ -296,8 +315,7 @@ impl Pr {
         let mut v = serde_json::json!({
             "number": self.number, "state": self.state,
             "checks": self.checks, "counts": self.counts.to_json(),
-            "review": self.review, "conflict": self.conflict,
-            "ready": self.ready, "auto_merge": self.auto_merge,
+            "review": self.review, "auto_merge": self.auto_merge,
         });
         for (key, value) in [
             ("repo", &self.repo),
@@ -313,8 +331,14 @@ impl Pr {
         if let Some(comments) = self.comments {
             v["comments"] = serde_json::json!(comments);
         }
-        if let Some(tested) = self.tested {
-            v["tested"] = serde_json::json!(tested);
+        for (key, value) in [
+            ("conflict", self.conflict),
+            ("ready", self.ready),
+            ("tested", self.tested),
+        ] {
+            if let Some(value) = value {
+                v[key] = serde_json::json!(value);
+            }
         }
         // Whose turn it is, as a team program said it; only while the review is open.
         if let Some(review) = review.filter(|_| matches!(self.state.as_str(), "open" | "draft")) {
@@ -372,14 +396,18 @@ impl Pr {
             checks: checks.into(),
             review: review.into(),
             // UNKNOWN while GitHub still works it out: no word rather than a guess.
-            conflict: v["mergeable"].as_str() == Some("CONFLICTING"),
+            conflict: match v["mergeable"].as_str() {
+                Some("CONFLICTING") => Some(true),
+                Some("MERGEABLE") => Some(false),
+                _ => None,
+            },
             thread: rules.thread_line.as_deref().and_then(|start| {
                 let body = v["body"].as_str()?;
                 body.lines()
                     .find_map(|l| l.trim_end().strip_prefix(start))
                     .and_then(|link| plain_link(link.trim()))
             }),
-            ready: rules.ready_label.as_deref().is_some_and(|want| {
+            ready: rules.ready_label.as_deref().map(|want| {
                 v["labels"]
                     .as_array()
                     .into_iter()
@@ -435,7 +463,7 @@ impl Pr {
         }
         match review.map(|r| r.state) {
             Some(ReviewState::Asks) => ReviewState::Asks.word(),
-            _ if self.ready => None,
+            _ if self.ready == Some(true) => None,
             Some(state) => state.word(),
             None => self.in_review().then_some("in review"),
         }
@@ -466,7 +494,7 @@ impl Pr {
                 }
                 _ => {}
             }
-            if self.ready {
+            if self.ready == Some(true) {
                 text.push_str(" \u{b7} reviewed");
             }
             if let Some(word) = self.review_word(review) {
@@ -478,7 +506,7 @@ impl Pr {
                 text.push_str(" \u{b7} merge: click");
                 tone = Tone::Wait;
             }
-            if self.conflict {
+            if self.conflict == Some(true) {
                 text.push_str(" \u{b7} conflict");
                 tone = Tone::Bad;
             }
@@ -518,15 +546,17 @@ impl Pr {
     /// A review thread is linked and the team's review is not done: a review was opened.
     /// It says nothing of how the review goes (#146).
     pub fn in_review(&self) -> bool {
-        matches!(self.state.as_str(), "open" | "draft") && self.thread.is_some() && !self.ready
+        matches!(self.state.as_str(), "open" | "draft")
+            && self.thread.is_some()
+            && self.ready != Some(true)
     }
 
     /// Reviewed, green and mergeable, but nobody turned auto-merge on: one click is left.
     pub fn needs_merge_click(&self) -> bool {
         self.state == "open"
-            && self.ready
+            && self.ready == Some(true)
             && self.checks == "passing"
-            && !self.conflict
+            && self.conflict != Some(true)
             && !self.auto_merge
     }
 }
@@ -555,7 +585,7 @@ impl Pr {
             _ if deployed.is_some() => deployed.as_deref(),
             _ if self.tested == Some(true) => Some("tested"),
             _ if !open => Some(self.state.as_str()),
-            _ if self.conflict => Some("conflict"),
+            _ if self.conflict == Some(true) => Some("conflict"),
             _ if self.review == "changes" => Some("changes asked"),
             _ if asks => word,
             _ if self.checks == "failing" => Some("checks fail"),
@@ -564,7 +594,7 @@ impl Pr {
             _ if self.needs_merge_click() => Some("merge: click"),
             _ if self.auto_merge => Some("auto-merge"),
             _ if self.review == "approved" => Some("approved"),
-            _ if self.ready => Some("reviewed"),
+            _ if self.ready == Some(true) => Some("reviewed"),
             _ if word.is_some() => word,
             _ if self.checks == "passing" => Some("checks pass"),
             _ => None,
@@ -1029,7 +1059,7 @@ pub(crate) mod tests {
 
         let labelled = json!({"labels": [{"name": "bug"}, {"name": "ready-for-merge"}]});
         let p = pr(labelled.clone());
-        assert!(p.ready && p.needs_merge_click());
+        assert!(p.ready == Some(true) && p.needs_merge_click());
         assert_eq!(
             p.badge(),
             Badge {
@@ -1052,7 +1082,7 @@ pub(crate) mod tests {
         let mut draft = labelled.clone();
         draft["isDraft"] = json!(true);
         assert!(!pr(draft).needs_merge_click());
-        assert!(!pr(json!({"labels": [{"name": "bug"}]})).ready);
+        assert_eq!(pr(json!({"labels": [{"name": "bug"}]})).ready, Some(false));
 
         // The done comment counts once merged.
         let comments =
@@ -1088,6 +1118,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_repository_has_one_name_from_all_its_worktrees() {
+        let root = std::env::temp_dir().join(format!("remora-names-{}", std::process::id()));
+        // The repository's folder, and the name it should give.
+        for (common, name) in [
+            ("a/shop/.git", "shop"),
+            ("b/shop.git", "shop"),
+            ("c/shop/.bare", "shop"),
+        ] {
+            let common = root.join(common);
+            for tree in ["zeta", "alpha"] {
+                let own = common.join("worktrees").join(tree);
+                let dir = common.parent().unwrap().join(format!("wt-{tree}"));
+                std::fs::create_dir_all(&own).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(own.join("gitdir"), dir.join(".git").display().to_string()).unwrap();
+                std::fs::write(dir.join(".git"), format!("gitdir: {}", own.display())).unwrap();
+                assert_eq!(
+                    repository_name(&dir).as_deref(),
+                    Some(name),
+                    "{common:?} {tree}"
+                );
+            }
+        }
+        assert_eq!(
+            repository_name(&root.join("a/shop")).as_deref(),
+            Some("shop")
+        );
+        assert_eq!(repository_name(&root), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_script_gets_the_pull_request_as_fields() {
         let run =
             |status: &str, conclusion: &str| json!({"status": status, "conclusion": conclusion});
@@ -1119,11 +1181,33 @@ pub(crate) mod tests {
             json!({
                 "number": 12, "state": "open", "checks": "failing",
                 "counts": {"passed": 3, "failed": 1, "pending": 1},
-                "review": "changes", "conflict": true, "ready": false, "auto_merge": false,
+                "review": "changes", "conflict": true, "auto_merge": false,
                 "repo": "owner/shop", "url": "https://code.example.com/owner/shop/pull/12",
                 "base": "feat/cart",
             })
         );
+
+        // Not known is left out, not false: GitHub still works out whether it conflicts, and
+        // without a label in the rules nobody asked whether it is ready.
+        let conflict = |mergeable: &str| {
+            let mut v = gh.clone();
+            v["mergeable"] = json!(mergeable);
+            Pr::from_gh(&v)
+                .unwrap()
+                .to_json(None)
+                .get("conflict")
+                .cloned()
+        };
+        assert_eq!(conflict("UNKNOWN"), None);
+        assert_eq!(conflict("MERGEABLE"), Some(json!(false)));
+        let labelled = PrRules {
+            ready_label: Some("ready-for-merge".into()),
+            ..PrRules::default()
+        };
+        let mut with_labels = gh.clone();
+        with_labels["labels"] = json!([]);
+        let pr = Pr::from_gh_by(&with_labels, &labelled).unwrap();
+        assert_eq!(pr.to_json(None)["ready"], false);
 
         // The comments are counted where the repository's rules read them anyway.
         let rules = PrRules {
