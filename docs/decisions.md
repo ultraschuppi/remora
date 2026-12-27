@@ -749,8 +749,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
       turn, so an idle agent reads it with its next prompt.
     - "Idle" now also needs every agent's last Stop to name no `background_tasks` and no
       `session_crons`; only their number leaves the hook. An update can stay pending for as
-      long as a watch loop runs; `ctl restart --yes` forces it. Closing the window and a
-      plain `ctl restart` still ask about open turns only.
+      long as a watch loop runs; `ctl restart --yes` forces it.
+    - A plain `ctl restart` refuses on background work too, not only on open turns (the
+      owner's call, on the architect's advice): any agent can run it, and it cut other
+      sessions' subagents and commands off without a word. The refusal names the
+      terminals and says which is which: mid-turn, work in the background, or both.
+      Closing the window still asks about open turns only; that is the stated limit, and
+      its question keeps its text.
     - So that a calm board holding an update is not a riddle, the header says what holds
       it when no agent is in a turn: `remora X is built: waits for background work (2
       terminals)`. One hub function builds the note for the window, the browser view and
@@ -761,7 +766,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
       the wake-up turn, the restart keeps waiting though nothing may be left; after a Stop
       without and Esc in a turn that started background work, it does not wait and cuts
       that work off, as before. The flag is not cleared on Esc: that would turn the safe
-      case into the unsafe one.
+      case into the unsafe one. A stale flag can also make a plain `ctl restart` refuse;
+      `--yes` is the way out.
     - A stable address stays Claude Code's: names survive a restart, sockets do not.
     - The remora a restart starts gets no output when the terminal the first one was
       started from is gone: `println!` panicked there, and remora stayed down.

@@ -275,6 +275,57 @@ fn restart_names_the_agents_it_would_cut_off_and_waits_when_asked() {
 }
 
 #[test]
+fn a_plain_restart_also_refuses_while_work_runs_in_the_background() {
+    let (hub, web) = board();
+    let restart = json!({"cmd": "restart"});
+    // A turn only: said as before, the way the quit question says it.
+    let refused = ask(&web, restart.clone()).unwrap_err();
+    assert_eq!(
+        refused,
+        "1 agent is mid-turn: first. Restarting cuts its turn off. \
+         Run again with --when-idle to wait, or --yes to restart anyway."
+    );
+
+    // A turn, and another agent with a subagent still running: both named, each as what
+    // it is.
+    let list = hub.list();
+    let [first, second] = &list[..] else {
+        panic!("two sessions")
+    };
+    second.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    second.hook(r#"{"hook_event_name":"Stop","background":1}"#);
+    let refused = ask(&web, restart.clone()).unwrap_err();
+    assert_eq!(
+        refused,
+        "1 agent is mid-turn: first; 1 agent has work in the background: second. \
+         Restarting cuts both off. Run again with --when-idle to wait, or --yes to restart \
+         anyway."
+    );
+
+    // Background work only: refused too, and never called mid-turn.
+    first.hook(r#"{"hook_event_name":"Stop","background":2}"#);
+    let refused = ask(&web, restart.clone()).unwrap_err();
+    assert_eq!(
+        refused,
+        "2 agents have work in the background: first, second. Restarting cuts that work \
+         off. Run again with --when-idle to wait, or --yes to restart anyway."
+    );
+    assert!(!hub.restart_due());
+
+    // --when-idle still waits, --yes still restarts.
+    let said = ask(&web, json!({"cmd": "restart", "when_idle": true})).unwrap();
+    assert_eq!(
+        said["said"],
+        "restarting once no agent is mid-turn or has work in the background \
+         (now: first, second)"
+    );
+    assert!(!hub.restart_due());
+    let said = ask(&web, json!({"cmd": "restart", "yes": true})).unwrap();
+    assert_eq!(said["said"], "restarting");
+    assert!(hub.restart_due());
+}
+
+#[test]
 fn list_tells_about_a_newer_remora_and_update_needs_a_checkout() {
     let (hub, web) = board();
     assert_eq!(

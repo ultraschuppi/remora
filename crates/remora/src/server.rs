@@ -573,18 +573,17 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
     }
 }
 
-/// `remora ctl restart`: never cuts a turn off unless told to. With agents in a turn it
-/// refuses and names them; `when_idle` waits for them and for work agents left running in
-/// the background, `yes` cuts them off.
+/// `remora ctl restart`: never cuts off a turn or work agents left running in the
+/// background unless told to (the owner's call, decision 97). With either it refuses and
+/// names the terminals; `when_idle` waits for them, `yes` cuts them off.
 fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
-    let busy = hub.in_turn();
-    if !busy.is_empty() && !when_idle && !yes {
-        let busy = crate::control::busy_text(&busy, "Restarting");
+    let holding = hub.holding();
+    if !holding.is_empty() && !when_idle && !yes {
+        let busy = holding_text(&holding);
         return Err(format!(
             "{busy} Run again with --when-idle to wait, or --yes to restart anyway."
         ));
     }
-    let holding = hub.holding();
     let wait = when_idle && !holding.is_empty();
     hub.request_restart(wait);
     Ok(json!({ "said": match wait {
@@ -594,6 +593,34 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
         ),
         false => "restarting".to_string(),
     }}))
+}
+
+/// What a restart would cut off, for its refusal: turns as the quit question says them,
+/// work in the background apart, never called mid-turn.
+fn holding_text(holding: &[Arc<Session>]) -> String {
+    let (turns, background): (Vec<_>, Vec<_>) = holding.iter().cloned().partition(|s| s.in_turn());
+    if background.is_empty() {
+        return crate::control::busy_text(&turns, "Restarting");
+    }
+    let who = match background.len() {
+        1 => "1 agent has".to_string(),
+        n => format!("{n} agents have"),
+    };
+    let left = format!(
+        "{who} work in the background: {}",
+        crate::control::names(&background)
+    );
+    if turns.is_empty() {
+        return format!("{left}. Restarting cuts that work off.");
+    }
+    let mid = match turns.len() {
+        1 => "1 agent is".to_string(),
+        n => format!("{n} agents are"),
+    };
+    format!(
+        "{mid} mid-turn: {}; {left}. Restarting cuts both off.",
+        crate::control::names(&turns)
+    )
 }
 
 /// Carries out one request of `remora ctl`. Nothing here types into a terminal.
