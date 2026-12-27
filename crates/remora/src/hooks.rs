@@ -13,6 +13,16 @@ use serde_json::{json, Map, Value};
 
 pub const HOOK_FILE_VAR: &str = "REMORA_HOOK_FILE";
 
+/// Set for a Claude Code that remora started again after a restart: the conversation it
+/// resumed. The hook then tells that conversation what happened (`restart_notice`).
+pub const RESTARTED_VAR: &str = "REMORA_RESTARTED";
+
+const RESTART_NOTICE: &str = "remora, the terminal app this session runs in, was restarted \
+and resumed this conversation in a new process. Background work from before (subagents, \
+background commands, watch loops) may have stopped without a word: check it before relying \
+on it. Process ids and message socket paths noted before are out of date, for this session \
+and for others in remora: address other sessions by name.";
+
 /// The events remora listens to. All of them only report; none answers for the user.
 const EVENTS: [&str; 7] = [
     "SessionStart",
@@ -34,8 +44,8 @@ const KEPT: [&str; 6] = [
     "reason",
 ];
 
-/// `remora hook`: called by Claude Code. Never prints, never fails, so it cannot disturb
-/// the agent.
+/// `remora hook`: called by Claude Code. Never fails, so it cannot disturb the agent, and
+/// prints only the notice to a conversation resumed after a restart.
 pub fn run_hook() {
     let Some(file) = std::env::var_os(HOOK_FILE_VAR) else {
         return;
@@ -58,6 +68,28 @@ pub fn run_hook() {
     {
         let _ = f.write_all(line.as_bytes());
     }
+    let resumed = std::env::var(RESTARTED_VAR).ok();
+    if let Some(notice) = resumed.and_then(|id| restart_notice(&input, &id)) {
+        let _ = writeln!(std::io::stdout(), "{notice}");
+    }
+}
+
+/// What the hook answers when the conversation `resumed` starts again after a restart:
+/// a note for the agent's context. It starts no turn. Nothing for any other event, nor
+/// for another conversation (a `/clear`, or a Claude Code started by this one).
+fn restart_notice(input: &str, resumed: &str) -> Option<String> {
+    let event: Value = serde_json::from_str(input).ok()?;
+    let is = |key: &str, want: &str| event.get(key).and_then(Value::as_str) == Some(want);
+    let ours = is("hook_event_name", "SessionStart")
+        && is("source", "resume")
+        && is("session_id", resumed);
+    ours.then(|| {
+        json!({"hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": RESTART_NOTICE,
+        }})
+        .to_string()
+    })
 }
 
 /// One line for the hook file: the event reduced to the fields remora uses. Of a Bash
@@ -81,6 +113,11 @@ fn keep(input: &str) -> Option<String> {
         (Some(command), Some(cwd)) if ran_bash => worktrees_added(command, Path::new(cwd)),
         _ => Vec::new(),
     };
+    // How much still runs or is scheduled behind a turn that ended; never what.
+    let background: usize = ["background_tasks", "session_crons"]
+        .iter()
+        .filter_map(|key| event.get(*key)?.as_array().map(Vec::len))
+        .sum();
     let mut kept: Map<String, Value> = event
         .into_iter()
         .filter(|(k, v)| KEPT.contains(&k.as_str()) && v.is_string())
@@ -92,6 +129,9 @@ fn keep(input: &str) -> Option<String> {
     // A push or a `gh pr` command changes what the pull request shows: say only that.
     if touched {
         kept.insert("pr_touched".into(), json!(true));
+    }
+    if background > 0 {
+        kept.insert("background".into(), json!(background));
     }
     let mut line = serde_json::to_string(&kept).ok()?;
     line.push('\n');
@@ -626,6 +666,51 @@ mod tests {
         let before = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                             "tool_input": {"command": "git push"}});
         assert!(!keep(&before.to_string()).unwrap().contains("pr_touched"));
+    }
+
+    #[test]
+    fn only_the_conversation_resumed_after_a_restart_is_told() {
+        let event = |name: &str, source: &str, id: &str| {
+            json!({"hook_event_name": name, "source": source, "session_id": id}).to_string()
+        };
+        let said = restart_notice(&event("SessionStart", "resume", "a"), "a").unwrap();
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let output = &said["hookSpecificOutput"];
+        assert_eq!(output["hookEventName"], "SessionStart");
+        let text = output["additionalContext"].as_str().unwrap();
+        assert!(
+            text.contains("restarted") && text.contains("by name"),
+            "{text}"
+        );
+        for other in [
+            event("SessionStart", "resume", "b"),
+            event("SessionStart", "clear", "a"),
+            event("SessionStart", "compact", "a"),
+            event("Stop", "resume", "a"),
+            "not json".to_string(),
+        ] {
+            assert_eq!(restart_notice(&other, "a"), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn background_work_is_counted_and_never_described() {
+        let stop = |tasks: Value, crons: Value| {
+            json!({"hook_event_name": "Stop", "background_tasks": tasks,
+                   "session_crons": crons})
+            .to_string()
+        };
+        let line = keep(&stop(
+            json!([{"type": "shell", "command": "secret"}, {"type": "subagent"}]),
+            json!([{"prompt": "secret"}]),
+        ))
+        .unwrap();
+        let kept: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(kept["background"], 3);
+        assert!(!line.contains("secret"), "{line}");
+        assert!(!keep(&stop(json!([]), json!([])))
+            .unwrap()
+            .contains("background"));
     }
 
     #[test]

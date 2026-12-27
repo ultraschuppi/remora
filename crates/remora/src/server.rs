@@ -574,7 +574,8 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
 }
 
 /// `remora ctl restart`: never cuts a turn off unless told to. With agents in a turn it
-/// refuses and names them; `when_idle` waits for them, `yes` cuts them off.
+/// refuses and names them; `when_idle` waits for them and for work agents left running in
+/// the background, `yes` cuts them off.
 fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
     let busy = hub.in_turn();
     if !busy.is_empty() && !when_idle && !yes {
@@ -583,10 +584,13 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
             "{busy} Run again with --when-idle to wait, or --yes to restart anyway."
         ));
     }
-    let wait = when_idle && !busy.is_empty();
+    let waits_for = hub.busy();
+    let wait = when_idle && waits_for > 0;
     hub.request_restart(wait);
     Ok(json!({ "said": match wait {
-        true => format!("restarting once no agent is mid-turn ({} now)", busy.len()),
+        true => format!(
+            "restarting once no agent is mid-turn or has work in the background ({waits_for} now)"
+        ),
         false => "restarting".to_string(),
     }}))
 }

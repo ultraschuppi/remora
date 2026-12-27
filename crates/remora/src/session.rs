@@ -114,6 +114,8 @@ struct Agent {
     need: Option<String>,
     /// The tool of the last tool call.
     tool: Option<String>,
+    /// Whether subagents, commands or schedules went on when the last turn ended.
+    background: bool,
 }
 
 pub enum Msg {
@@ -933,6 +935,14 @@ impl Session {
         !s.exited && s.agent.as_ref().is_some_and(|a| a.working)
     }
 
+    /// True while a restart would cut off something of an agent's: its turn, or what it
+    /// left running in the background.
+    pub fn holds_restart(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        let busy = |a: &Agent| a.working || a.background;
+        !s.exited && s.agent.as_ref().is_some_and(busy)
+    }
+
     /// Marks an agent whose last turn was cut off when remora stopped. It counts as
     /// needing the user until the agent reports a new turn: looking at it does not
     /// finish the turn, and a resumed conversation does not continue on its own.
@@ -942,6 +952,7 @@ impl Session {
             working: false,
             need: Some(INTERRUPTED.into()),
             tool: None,
+            background: false,
         });
     }
 
@@ -990,7 +1001,12 @@ impl Session {
             working: false,
             need: None,
             tool: None,
+            background: false,
         });
+        // Work that ends in the background wakes the agent: a new turn, and a new Stop.
+        if name == "Stop" {
+            agent.background = event.get("background").is_some();
+        }
         match name.as_str() {
             "UserPromptSubmit" => {
                 agent.working = true;

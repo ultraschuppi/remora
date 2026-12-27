@@ -982,6 +982,16 @@ impl Hub {
     /// Starts a program (the user's shell when `command` is empty) in a new session.
     /// `cwd` is the folder it starts in; without one, the folder remora runs in.
     pub fn spawn(&self, command: &[String], cwd: Option<&Path>) -> Result<Arc<Session>, String> {
+        self.spawn_with_env(command, cwd, None)
+    }
+
+    /// The same, with one more variable set for the program.
+    fn spawn_with_env(
+        &self,
+        command: &[String],
+        cwd: Option<&Path>,
+        extra: Option<(String, String)>,
+    ) -> Result<Arc<Session>, String> {
         let kind = if command.is_empty() {
             Kind::Shell
         } else {
@@ -1007,6 +1017,7 @@ impl Hub {
                 )
             })
             .into_iter()
+            .chain(extra)
             .collect();
         let s = Session::spawn(
             id,
@@ -1057,6 +1068,19 @@ impl Hub {
         prompt: Option<&str>,
         model: Option<&str>,
     ) -> Result<Arc<Session>, String> {
+        self.start_agent(cwd, resume, prompt, model, false)
+    }
+
+    /// The same; `restarted` when remora brings the conversation back after a restart,
+    /// so that the hook can tell it.
+    fn start_agent(
+        &self,
+        cwd: Option<&Path>,
+        resume: Option<&str>,
+        prompt: Option<&str>,
+        model: Option<&str>,
+        restarted: bool,
+    ) -> Result<Arc<Session>, String> {
         let named = self.agent_program.lock().unwrap().clone();
         let mut command = named
             .unwrap_or_else(hooks::find_claude)
@@ -1079,7 +1103,10 @@ impl Hub {
         if let Some(prompt) = prompt {
             command.push(prompt.to_string());
         }
-        let session = self.spawn(&command, cwd)?;
+        let told = resume
+            .filter(|_| restarted)
+            .map(|id| (hooks::RESTARTED_VAR.to_string(), id.to_string()));
+        let session = self.spawn_with_env(&command, cwd, told)?;
         session.set_kind(Kind::Agent);
         Ok(session)
     }
@@ -1328,7 +1355,7 @@ impl Hub {
             let resumed = (agent && outside.is_none())
                 .then(|| {
                     let model = item["model"].as_str();
-                    self.spawn_agent_resuming(Some(&dir), item["resume"].as_str(), model)
+                    self.start_agent(Some(&dir), item["resume"].as_str(), None, model, true)
                         .ok()
                 })
                 .flatten();
@@ -1397,6 +1424,12 @@ impl Hub {
     /// The agents in the middle of a turn: what quitting now would cut off.
     pub fn in_turn(&self) -> Vec<Arc<Session>> {
         self.list().into_iter().filter(|s| s.in_turn()).collect()
+    }
+
+    /// How many agents a restart when idle waits for: in a turn, or with work in the
+    /// background.
+    pub fn busy(&self) -> usize {
+        self.list().iter().filter(|s| s.holds_restart()).count()
     }
 
     pub fn update(&self) -> Update {
@@ -1528,7 +1561,7 @@ impl Hub {
     }
 
     /// True once a restart was asked for and may happen now. One that waits for idle
-    /// needs every turn ended, no line of remora's open, `RESTART_CALM_MS` without a key
+    /// needs every turn and all background work of agents ended, no line of remora's open, `RESTART_CALM_MS` without a key
     /// in remora, and then `RESTART_WARN_MS` of warning in the header with none either.
     pub fn restart_due(&self) -> bool {
         let wanted = *self.restart.lock().unwrap();
@@ -1544,7 +1577,7 @@ impl Hub {
         };
         let calm = last.is_none_or(|at| now.saturating_sub(at) >= RESTART_CALM_MS);
         let mut countdown = self.countdown.lock().unwrap();
-        if open || !calm || !self.in_turn().is_empty() {
+        if open || !calm || self.busy() > 0 {
             *countdown = None;
             return false;
         }
@@ -3506,6 +3539,24 @@ pub(crate) mod tests {
         // At once, whoever works.
         busy.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
         hub.request_restart(false);
+        assert!(hub.restart_due());
+    }
+
+    #[test]
+    fn a_restart_when_idle_waits_for_background_work() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        let agent = hub.add_scripted("agent", 40, 10);
+        agent.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        agent.hook(r#"{"hook_event_name":"Stop","background":1}"#);
+        assert!(hub.in_turn().is_empty() && hub.busy() == 1);
+        hub.request_restart(true);
+        hub.clock.set(10 * RESTART_WARN_MS);
+        assert!(!hub.restart_due());
+        assert_eq!(hub.restart_note(), None, "no warning either");
+        // The work ended and woke the agent, which has nothing left to wait for.
+        agent.hook(r#"{"hook_event_name":"Stop"}"#);
+        assert!(!hub.restart_due(), "the warning");
+        hub.clock.set(11 * RESTART_WARN_MS);
         assert!(hub.restart_due());
     }
 
