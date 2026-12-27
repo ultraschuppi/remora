@@ -49,7 +49,18 @@ fn common_dir(own: PathBuf) -> PathBuf {
 /// worktree, or of the repository itself when it is bare (`shop.git`, `shop/.bare`).
 pub fn repository_name(worktree: &Path) -> Option<String> {
     let common = common_dir(git_dir(worktree)?);
-    let name = |dir: &Path| Some(dir.file_name()?.to_string_lossy().into_owned());
+    // Git can write a worktree's path to its repository as a relative one
+    // (`worktree.useRelativePaths`). A path that ends in `..` has no name of its own.
+    let name = |dir: &Path| match dir.file_name() {
+        Some(name) => Some(name.to_string_lossy().into_owned()),
+        None => Some(
+            dir.canonicalize()
+                .ok()?
+                .file_name()?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    };
     let own = name(&common)?;
     if own.starts_with('.') {
         return name(common.parent()?);
@@ -1138,6 +1149,15 @@ pub(crate) mod tests {
                     repository_name(&dir).as_deref(),
                     Some(name),
                     "{common:?} {tree}"
+                );
+                // The same with the relative path git writes when told to.
+                let folder = common.file_name().unwrap().to_str().unwrap();
+                let relative = format!("gitdir: ../{folder}/worktrees/{tree}");
+                std::fs::write(dir.join(".git"), relative).unwrap();
+                assert_eq!(
+                    repository_name(&dir).as_deref(),
+                    Some(name),
+                    "{common:?} {tree}, relative"
                 );
             }
         }
