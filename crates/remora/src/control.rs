@@ -611,18 +611,15 @@ impl Control {
             .store(self.ui.meter_on, std::sync::atomic::Ordering::Relaxed);
         let update = self.hub.update();
         // While a restart when idle counts down, the header says so, and how to stop it.
-        let warning = self.hub.restart_note();
-        let counting = warning.is_some();
-        let note = warning.or(update.note());
+        let counting = self.hub.restart_note().is_some();
+        let note = self.hub.header_note();
         if note != self.ui.update {
-            // News once in the footer too; a countdown only in the header, where it ticks.
+            // News once in the footer too; a countdown only in the header, where it ticks,
+            // and a waiting update only when it first waits, not each time it says for what.
+            let was = self.ui.update.as_deref();
             let quiet = counting
                 || matches!(update, Update::Running(_))
-                || self
-                    .ui
-                    .update
-                    .as_deref()
-                    .is_some_and(|n| n.starts_with("restarting "));
+                || was.is_some_and(|n| n.starts_with("restarting ") || update.waits_with(n));
             if let (Some(news), false) = (&note, quiet) {
                 self.ui.message = Some(news.clone());
             }
@@ -890,22 +887,24 @@ pub fn quit_question(busy: &[Arc<Session>]) -> String {
 /// question and `remora ctl restart`. An agent waiting for an answer is mid-turn too.
 /// Three names at most, so the keys to answer stay in sight.
 pub fn busy_text(busy: &[Arc<Session>], doing: &str) -> String {
-    let mut names: Vec<String> = busy
-        .iter()
-        .take(3)
-        .map(|s| crate::ui::clip(&s.title(), 24))
-        .collect();
-    if busy.len() > 3 {
-        names.push(format!("{} more", busy.len() - 3));
-    }
     let (who, them) = match busy.len() {
         1 => ("1 agent is".to_string(), "its turn"),
         n => (format!("{n} agents are"), "their turns"),
     };
-    format!(
-        "{who} mid-turn: {}. {doing} cuts {them} off.",
-        names.join(", ")
-    )
+    format!("{who} mid-turn: {}. {doing} cuts {them} off.", names(busy))
+}
+
+/// The first three sessions by title, and how many more there are.
+pub fn names(sessions: &[Arc<Session>]) -> String {
+    let mut names: Vec<String> = sessions
+        .iter()
+        .take(3)
+        .map(|s| crate::ui::clip(&s.title(), 24))
+        .collect();
+    if sessions.len() > 3 {
+        names.push(format!("{} more", sessions.len() - 3));
+    }
+    names.join(", ")
 }
 
 /// Hands a link to the system's browser. Only links `allowed_url` lets through, and
@@ -1079,6 +1078,34 @@ mod tests {
         assert_eq!(ctl.ui.message.as_deref(), Some(ready));
         // No key updates or restarts remora: nothing changes on its own.
         assert!(!hub.restart_due());
+    }
+
+    #[test]
+    fn a_waiting_update_is_news_once_and_then_quietly_says_what_holds_it() {
+        use crate::hub::Update;
+        let hub = Hub::new(Clock::fixed(), || {});
+        let agent = hub.add_scripted("agent", 20, 5);
+        agent.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        let mut ctl = Control::new(hub.clone(), Mode::Overview);
+        hub.set_update(Update::Waiting("4f2c9e1".into()));
+        ctl.refresh();
+        let idle = "remora 4f2c9e1 is built: restart when idle";
+        assert_eq!(ctl.ui.message.as_deref(), Some(idle));
+        run(&mut ctl, "other");
+        ctl.refresh();
+        assert_eq!(ctl.ui.message, None);
+
+        // The turn ends with a subagent still running: the header says so, the footer not.
+        agent.hook(r#"{"hook_event_name":"Stop","background":1}"#);
+        ctl.refresh();
+        let held = "remora 4f2c9e1 is built: waits for background work (1 terminal)";
+        assert_eq!(ctl.ui.update.as_deref(), Some(held));
+        assert_eq!(ctl.ui.message, None);
+        // The work ends and wakes the agent: back to the turn, quietly too.
+        agent.hook(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+        ctl.refresh();
+        assert_eq!(ctl.ui.update.as_deref(), Some(idle));
+        assert_eq!(ctl.ui.message, None);
     }
 
     #[test]

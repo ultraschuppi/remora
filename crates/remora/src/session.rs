@@ -1003,7 +1003,11 @@ impl Session {
             tool: None,
             background: false,
         });
-        // Work that ends in the background wakes the agent: a new turn, and a new Stop.
+        // Only a Stop says what runs in the background; it stays so until the next Stop.
+        // Work that ends there usually wakes the agent: a new turn, and a new Stop. Known
+        // limit: a turn cut off with Esc brings no Stop, so the flag can be stale either
+        // way (see decision 97). It is not cleared on Esc: a restart that waits too long
+        // is safe, one that cuts work off is not.
         if name == "Stop" {
             agent.background = event.get("background").is_some();
         }

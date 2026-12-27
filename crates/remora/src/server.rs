@@ -387,7 +387,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
         // With the header's news about remora itself, which the window shows too.
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
-            "update": hub.restart_note().or(hub.update().note()),
+            "update": hub.header_note(),
             "team": hub.team_view().to_json(),
             "meter": hub.meter().map(|m| m.to_json()),
             "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
@@ -584,12 +584,13 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
             "{busy} Run again with --when-idle to wait, or --yes to restart anyway."
         ));
     }
-    let waits_for = hub.busy();
-    let wait = when_idle && waits_for > 0;
+    let holding = hub.holding();
+    let wait = when_idle && !holding.is_empty();
     hub.request_restart(wait);
     Ok(json!({ "said": match wait {
         true => format!(
-            "restarting once no agent is mid-turn or has work in the background ({waits_for} now)"
+            "restarting once no agent is mid-turn or has work in the background (now: {})",
+            crate::control::names(&holding)
         ),
         false => "restarting".to_string(),
     }}))
@@ -636,10 +637,8 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                     v
                 })
                 .collect();
-            Ok(
-                json!({ "sessions": sessions, "update": hub.restart_note().or(hub.update().note()),
-                        "team": hub.team_view().to_json() }),
-            )
+            Ok(json!({ "sessions": sessions, "update": hub.header_note(),
+                        "team": hub.team_view().to_json() }))
         }
         "new" => {
             let cwd = body.get("cwd").and_then(Value::as_str).map(PathBuf::from);

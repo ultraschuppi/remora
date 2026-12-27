@@ -751,6 +751,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
       `session_crons`; only their number leaves the hook. An update can stay pending for as
       long as a watch loop runs; `ctl restart --yes` forces it. Closing the window and a
       plain `ctl restart` still ask about open turns only.
+    - So that a calm board holding an update is not a riddle, the header says what holds
+      it when no agent is in a turn: `remora X is built: waits for background work (2
+      terminals)`. One hub function builds the note for the window, the browser view and
+      `ctl list`; a switch between it and `restart when idle` is no news in the footer.
+    - Known limit: only a Stop says what runs in the background, and it holds until the
+      next Stop. Work that ends usually wakes the agent into a turn that ends with one,
+      but a turn cut off with Esc brings none. After a Stop with background work and Esc in
+      the wake-up turn, the restart keeps waiting though nothing may be left; after a Stop
+      without and Esc in a turn that started background work, it does not wait and cuts
+      that work off, as before. The flag is not cleared on Esc: that would turn the safe
+      case into the unsafe one.
     - A stable address stays Claude Code's: names survive a restart, sockets do not.
     - The remora a restart starts gets no output when the terminal the first one was
       started from is gone: `println!` panicked there, and remora stayed down.
