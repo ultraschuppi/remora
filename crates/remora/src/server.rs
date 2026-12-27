@@ -790,13 +790,24 @@ pub fn start_successor() -> Result<(), String> {
         .skip(1)
         .filter(|a| a != "--fresh")
         .collect();
-    std::process::Command::new(exe)
-        .args(args)
+    let mut next = std::process::Command::new(exe);
+    next.args(args)
         .env(RESTART_WAIT, "15000")
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot restart: {e}"))?;
+        .stdin(std::process::Stdio::null());
+    if !takes_text(&mut std::io::stdout()) {
+        next.stdout(std::process::Stdio::null());
+    }
+    if !takes_text(&mut std::io::stderr()) {
+        next.stderr(std::process::Stdio::null());
+    }
+    next.spawn().map_err(|e| format!("cannot restart: {e}"))?;
     Ok(())
+}
+
+/// Whether what remora prints still arrives. remora can outlive the terminal it was
+/// started from; `println!` there panics, which ended the next remora as it started.
+fn takes_text(out: &mut impl std::io::Write) -> bool {
+    writeln!(out, "remora: restarting").is_ok() && out.flush().is_ok()
 }
 
 pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
@@ -961,6 +972,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_closed_terminal_is_noticed_before_a_restart_prints_to_it() {
+        struct Gone;
+        impl std::io::Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("Input/output error"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(!takes_text(&mut Gone));
+        assert!(takes_text(&mut Vec::new()));
+    }
 
     #[test]
     fn a_second_remora_on_the_same_state_folder_stops_and_changes_nothing() {
