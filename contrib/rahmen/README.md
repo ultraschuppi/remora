@@ -25,12 +25,12 @@ missing. So say how many lines your panel shows of the sessions: `--lines 8` for
 
 ## Set it up
 
-1. **Build it.** In remora's checkout: `cargo build --release -p remora-rahmen`. The program
-   is `target/release/remora-rahmen` and asks the `remora` next to it, or the one on your
-   `PATH`. It needs `curl`, which Windows, macOS and most Linux systems bring along. The
-   commands below want its whole path, or copy it to a folder on your `PATH`. The remora
-   that runs must tell of pull requests (`pr` in `remora ctl list --json`); with an older
-   one the tile says so, until you build remora too and restart it.
+1. **Build it.** In remora's checkout: `cargo build --release -p remora -p remora-rahmen`,
+   then restart remora. Both are built because the remora that runs must tell of pull
+   requests (`pr` in `remora ctl list --json`); with an older one the tile says so. The
+   program is `target/release/remora-rahmen` and asks the `remora` next to it, or the one on
+   your `PATH`. It needs `curl`, which Windows, macOS and most Linux systems bring along. The
+   commands below want its whole path, or copy it to a folder on your `PATH`.
 2. **A token.** In rahmen's web app under Settings › Access › Scripts and assistants, make
    a token with reach `tiles` and the prefix `remora.`. Write it into a file only you can
    read: `token` in this program's folder (`%APPDATA%\remora-rahmen` on Windows,
