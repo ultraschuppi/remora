@@ -38,8 +38,15 @@ have been written down yet, and then comes back as plain idle.
 
 To make that rare, closing the window while agents are mid-turn asks first and names them
 (`y` quits, any other key keeps it open). `remora ctl restart` refuses while agents are
-mid-turn; `--when-idle` waits until none is, `--yes` restarts anyway. A line that is open
-at a restart (`a`, `w`, `l`, find, parent) opens again with what you had typed.
+mid-turn; `--when-idle` waits until none is and no agent has work in the background
+(subagents, commands, schedules such as a watch loop), and names the ones it waits for;
+`--yes` restarts anyway. A line that is open at a restart (`a`, `w`, `l`, find, parent)
+opens again with what you had typed.
+
+A resumed conversation is told: a note in its context says that remora was restarted, that
+background work may have stopped, and that other sessions are to be addressed by name,
+since process ids and message sockets are new. The note starts no turn; the agent reads it
+with your next prompt.
 
 Not brought back: what was running inside a shell, and scrollback. A terminal you closed
 is forgotten, a folder that no longer exists is skipped, a program named on the command
@@ -71,9 +78,15 @@ only moves the branch forward. Then the header says `remora 4f2c9e1 is built: re
 restart`.
 
 `remora auto-update on` (`off` again) does all of that by itself and restarts once remora
-is idle: no agent in a turn, no open line, and no key or click for 30 seconds. The header
-counts down, and any key puts it off. A checkout on another branch or with uncommitted
-changes pauses it, and the header says why. It never switches a branch.
+is idle: no agent in a turn or with work in the background, no open line, and no key or
+click for 30 seconds. The header counts down, and any key puts it off. While every turn
+has ended but work still runs in the background, the header says so, for example
+`remora 4f2c9e1 is built: waits for background work (2 terminals)`; a dev server or a
+watch loop left running holds the update until it ends, or until `remora ctl restart
+--yes`. remora learns about background work when a turn ends; a turn stopped with Esc
+tells it nothing, so until that agent's next turn ends it may wait for work already done,
+or miss work just started. A checkout on another branch or with uncommitted changes
+pauses it, and the header says why. It never switches a branch.
 
 ## Worktrees on the board
 
@@ -211,7 +224,8 @@ way the system does (a flashing taskbar entry, a bouncing dock icon), once per n
 
 Claude Code runs `remora hook` on its hook events. It passes the event name, tool name and
 folder (never prompts, tool input or transcripts) to the remora it runs in. Anywhere else
-it does nothing. The hooks only report; remora never answers a prompt for you.
+it does nothing. The hooks only report, except for the note after a restart (see
+[After a restart](#after-a-restart)); remora never answers a prompt for you.
 
 - Agents started with `a`, `w` or `l` need no setup: the hooks are passed with
   `claude --settings` for that run.

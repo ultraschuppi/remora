@@ -387,7 +387,7 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
         // With the header's news about remora itself, which the window shows too.
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
-            "update": hub.restart_note().or(hub.update().note()),
+            "update": hub.header_note(),
             "team": hub.team_view().to_json(),
             "meter": hub.meter().map(|m| m.to_json()),
             "launchers": hub.launchers().iter().map(|l| l.to_json()).collect::<Vec<_>>(),
@@ -574,7 +574,8 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
 }
 
 /// `remora ctl restart`: never cuts a turn off unless told to. With agents in a turn it
-/// refuses and names them; `when_idle` waits for them, `yes` cuts them off.
+/// refuses and names them; `when_idle` waits for them and for work agents left running in
+/// the background, `yes` cuts them off.
 fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
     let busy = hub.in_turn();
     if !busy.is_empty() && !when_idle && !yes {
@@ -583,10 +584,14 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
             "{busy} Run again with --when-idle to wait, or --yes to restart anyway."
         ));
     }
-    let wait = when_idle && !busy.is_empty();
+    let holding = hub.holding();
+    let wait = when_idle && !holding.is_empty();
     hub.request_restart(wait);
     Ok(json!({ "said": match wait {
-        true => format!("restarting once no agent is mid-turn ({} now)", busy.len()),
+        true => format!(
+            "restarting once no agent is mid-turn or has work in the background (now: {})",
+            crate::control::names(&holding)
+        ),
         false => "restarting".to_string(),
     }}))
 }
@@ -632,10 +637,8 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                     v
                 })
                 .collect();
-            Ok(
-                json!({ "sessions": sessions, "update": hub.restart_note().or(hub.update().note()),
-                        "team": hub.team_view().to_json() }),
-            )
+            Ok(json!({ "sessions": sessions, "update": hub.header_note(),
+                        "team": hub.team_view().to_json() }))
         }
         "new" => {
             let cwd = body.get("cwd").and_then(Value::as_str).map(PathBuf::from);
@@ -790,13 +793,24 @@ pub fn start_successor() -> Result<(), String> {
         .skip(1)
         .filter(|a| a != "--fresh")
         .collect();
-    std::process::Command::new(exe)
-        .args(args)
+    let mut next = std::process::Command::new(exe);
+    next.args(args)
         .env(RESTART_WAIT, "15000")
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot restart: {e}"))?;
+        .stdin(std::process::Stdio::null());
+    if !takes_text(&mut std::io::stdout()) {
+        next.stdout(std::process::Stdio::null());
+    }
+    if !takes_text(&mut std::io::stderr()) {
+        next.stderr(std::process::Stdio::null());
+    }
+    next.spawn().map_err(|e| format!("cannot restart: {e}"))?;
     Ok(())
+}
+
+/// Whether what remora prints still arrives. remora can outlive the terminal it was
+/// started from; `println!` there panics, which ended the next remora as it started.
+fn takes_text(out: &mut impl std::io::Write) -> bool {
+    writeln!(out, "remora: restarting").is_ok() && out.flush().is_ok()
 }
 
 pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
@@ -961,6 +975,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_closed_terminal_is_noticed_before_a_restart_prints_to_it() {
+        struct Gone;
+        impl std::io::Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("Input/output error"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(!takes_text(&mut Gone));
+        assert!(takes_text(&mut Vec::new()));
+    }
 
     #[test]
     fn a_second_remora_on_the_same_state_folder_stops_and_changes_nothing() {

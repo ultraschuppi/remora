@@ -257,7 +257,13 @@ fn restart_names_the_agents_it_would_cut_off_and_waits_when_asked() {
     assert!(!hub.restart_due());
 
     let said = ask(&web, json!({"cmd": "restart", "when_idle": true})).unwrap();
-    assert_eq!(said["said"], "restarting once no agent is mid-turn (1 now)");
+    let waits = "restarting once no agent is mid-turn or has work in the background (now: first)";
+    assert_eq!(said["said"], waits);
+    assert!(!hub.restart_due());
+    // The turn ended, but a subagent still runs: asked again, it still waits.
+    hub.list()[0].hook(r#"{"hook_event_name":"Stop","background":1}"#);
+    let said = ask(&web, json!({"cmd": "restart", "when_idle": true})).unwrap();
+    assert_eq!(said["said"], waits);
     assert!(!hub.restart_due());
     hub.list()[0].hook(r#"{"hook_event_name":"Stop"}"#);
     // Every turn ended: first the warning in the header, then the restart.

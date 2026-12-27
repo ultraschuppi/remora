@@ -1,0 +1,28 @@
+# Auto update built a newer remora. Every turn has ended, but two agents left work
+# running in the background (a subagent, a watch loop), so the header says what the
+# restart waits for. A scenario never restarts anything. Names are made up.
+#
+# remora shot --scenario scenarios/background.scn --at 3000 --out background.png
+
+update waiting 16775f7
+
+session review 60x12
+@0 \e]0;agent: review\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}
+@0 \e[1m> review the orders branch with a subagent\e[0m\n\n
+@+800 \e[32m●\e[0m A subagent reviews the branch; I'll report when done.\n\n\e[1m> \e[0m
+^+100 {"hook_event_name":"Stop","background":1}
+
+session watch 60x12
+@0 \e]0;agent: watch\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}
+@0 \e[1m> watch the build and tell me when it breaks\e[0m\n\n
+@+900 \e[32m●\e[0m Watching the build every five minutes.\n\n\e[1m> \e[0m
+^+100 {"hook_event_name":"Stop","background":1}
+
+session done 60x12
+@0 \e]0;agent: finished\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}
+@0 \e[1m> rename the helper\e[0m\n\n
+@+800 \e[32m●\e[0m Renamed in three places.\n\n\e[1m> \e[0m
+^+100 {"hook_event_name":"Stop"}

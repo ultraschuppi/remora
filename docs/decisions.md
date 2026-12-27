@@ -738,3 +738,30 @@ Calls made by agents while building remora, newest last. One short entry each: w
     saw the page with the sessions on the panel. Not verified: the fallback to plain lines
     against a real older server (it is tested against a listener in the tests), and the
     panel through days of use.
+97. **After a restart the hook tells a resumed conversation, and a restart when idle waits
+    for background work** (the owner's calls; adds to 12 and 57). An auto update restarted
+    remora while subagents and watch loops ran behind ended turns; they were cut off, no
+    session knew, and messages to the old sockets (Claude Code names them by process id)
+    failed.
+    - `restore` sets `REMORA_RESTARTED` to the conversation's id, and `remora hook` answers
+      the SessionStart of exactly that conversation (source `resume`) with a note for its
+      context. It is the one thing the hook ever prints. It types nothing and starts no
+      turn, so an idle agent reads it with its next prompt.
+    - "Idle" now also needs every agent's last Stop to name no `background_tasks` and no
+      `session_crons`; only their number leaves the hook. An update can stay pending for as
+      long as a watch loop runs; `ctl restart --yes` forces it. Closing the window and a
+      plain `ctl restart` still ask about open turns only.
+    - So that a calm board holding an update is not a riddle, the header says what holds
+      it when no agent is in a turn: `remora X is built: waits for background work (2
+      terminals)`. One hub function builds the note for the window, the browser view and
+      `ctl list`; a switch between it and `restart when idle` is no news in the footer.
+    - Known limit: only a Stop says what runs in the background, and it holds until the
+      next Stop. Work that ends usually wakes the agent into a turn that ends with one,
+      but a turn cut off with Esc brings none. After a Stop with background work and Esc in
+      the wake-up turn, the restart keeps waiting though nothing may be left; after a Stop
+      without and Esc in a turn that started background work, it does not wait and cuts
+      that work off, as before. The flag is not cleared on Esc: that would turn the safe
+      case into the unsafe one.
+    - A stable address stays Claude Code's: names survive a restart, sockets do not.
+    - The remora a restart starts gets no output when the terminal the first one was
+      started from is gone: `println!` panicked there, and remora stayed down.

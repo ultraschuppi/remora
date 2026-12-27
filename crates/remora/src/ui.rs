@@ -1960,7 +1960,8 @@ impl Ui {
             // it, what team programs say (a login that ends), as far as there is room.
             let mut end = w - margin;
             if let Some(note) = &self.update {
-                let note = clip(note, 60);
+                // Room for an update that waits for background work in 10 terminals.
+                let note = clip(note, 68);
                 end -= note.chars().count() as f32 * m.cw;
                 r.text(end, y, px, DIM, &note);
                 end -= m.cw * 3.0;
