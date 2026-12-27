@@ -37,11 +37,13 @@ needing you until the agent starts a new turn. A turn shorter than a few seconds
 have been written down yet, and then comes back as plain idle.
 
 To make that rare, closing the window while agents are mid-turn asks first and names them
-(`y` quits, any other key keeps it open). `remora ctl restart` refuses while agents are
-mid-turn; `--when-idle` waits until none is and no agent has work in the background
-(subagents, commands, schedules such as a watch loop), and names the ones it waits for;
-`--yes` restarts anyway. A line that is open at a restart (`a`, `w`, `l`, find, parent)
-opens again with what you had typed.
+(`y` quits, any other key keeps it open); it does not ask about work in the background.
+`remora ctl restart` refuses while agents are mid-turn or have work in the background
+(subagents, commands, schedules such as a watch loop), and names them, each as what it
+is. `--when-idle` waits until no agent has either, and names the ones it waits for;
+`--yes` restarts anyway, which is also the way out when remora still counts work that
+already ended (see auto update below). A line that is open at a restart (`a`, `w`, `l`,
+find, parent) opens again with what you had typed.
 
 A resumed conversation is told: a note in its context says that remora was restarted, that
 background work may have stopped, and that other sessions are to be addressed by name,
