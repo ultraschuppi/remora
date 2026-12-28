@@ -310,6 +310,8 @@ impl Web {
     fn shut_door(&self, why: Option<String>) {
         if let Some(door) = self.door.lock().unwrap().take() {
             door.stop.store(true, Ordering::SeqCst);
+            // The views that came in by it go with it, whatever shut it.
+            self.outside_generation.fetch_add(1, Ordering::SeqCst);
         }
         if let Some(why) = &why {
             eprintln!("remora: the outside address is off: {why}");

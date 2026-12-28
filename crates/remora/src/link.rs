@@ -267,6 +267,10 @@ pub fn without_session(hash: &str) -> String {
 pub const STILL_OTHER: &str =
     "this page is of another build than remora, and a reload did not change that";
 
+/// What a page leaves in its tab when it reloads itself for another build: the page
+/// after it starts hushed at its first board (`Hush::reloaded`).
+pub const RELOAD_NOTE: &str = "remora-hush-after-reload";
+
 /// How long no key must come after remora started again before keys count again.
 pub const QUIET_MS: f64 = 1000.0;
 
@@ -298,6 +302,17 @@ impl Hush {
                 true
             }
         }
+    }
+
+    /// A page that reloaded itself for another build of remora: the board it meets
+    /// first is a new one, and keys typed straight through the reload are dropped as
+    /// after a restart. `note` is what the page before left in the tab (`RELOAD_NOTE`);
+    /// says whether it starts hushed.
+    pub fn reloaded(&mut self, note: Option<&str>, now: f64) -> bool {
+        if note.is_some() {
+            self.restarted(now);
+        }
+        note.is_some()
     }
 
     pub fn click(&mut self) {
@@ -504,6 +519,16 @@ mod tests {
         // A later remora gets one reload of its own.
         assert!(reload("1 a false", "1 c false", Some("1 b false")));
         assert!(!BUILD.is_empty());
+    }
+
+    #[test]
+    fn a_page_reloaded_for_another_build_starts_hushed_at_its_first_board() {
+        let mut h = Hush::default();
+        assert!(!h.reloaded(None, 0.0));
+        assert!(h.input(10.0));
+        assert!(h.reloaded(Some("1"), 1000.0));
+        assert!(!h.input(1200.0));
+        assert!(h.input(2300.0));
     }
 
     #[test]

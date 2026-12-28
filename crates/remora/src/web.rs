@@ -762,7 +762,17 @@ fn reload_for(host: &str) -> bool {
     if !crate::link::reload(BUILD, host, before.as_deref()) {
         return false;
     }
+    // The page after this one meets another run of remora: it starts hushed.
+    let _ = storage.set_item(crate::link::RELOAD_NOTE, "1");
     storage.set_item(NOTE, host).is_ok() && window.location().reload().is_ok()
+}
+
+/// The note the page before left when it reloaded this one, taken away as it is read.
+fn take_reload_note() -> Option<String> {
+    let storage = web_sys::window()?.session_storage().ok().flatten()?;
+    let note = storage.get_item(crate::link::RELOAD_NOTE).ok().flatten();
+    let _ = storage.remove_item(crate::link::RELOAD_NOTE);
+    note
 }
 
 struct App {
@@ -997,6 +1007,15 @@ impl App {
             }
             (c.linker.veil(), fresh)
         };
+        // This page was reloaded for another build: what was typed through that goes
+        // nowhere either (`Hush::reloaded`).
+        if fresh
+            && self
+                .hush
+                .reloaded(take_reload_note().as_deref(), js_sys::Date::now())
+        {
+            self.ui.message = Some("remora started again: this is its board now".into());
+        }
         self.ui.offline = veil;
         if fresh {
             self.watching = 0;

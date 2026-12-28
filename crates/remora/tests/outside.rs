@@ -993,3 +993,24 @@ fn a_view_cut_off_while_remora_waited_on_it_types_nothing_more() {
         let _ = ctl(&key, json!({"cmd": "close", "id": s["id"]}));
     }
 }
+
+#[test]
+fn a_door_shut_because_ctls_key_is_not_private_cuts_its_views() {
+    let dir = state("shut-private");
+    let door = set(&dir);
+    let web = listen(Some(&dir));
+    web.register().unwrap();
+    let key = web.key();
+    let mut there = outside_view(door, &key);
+    let mut here = local_view(&web, &key).unwrap();
+    assert!(board(&mut there).is_some() && board(&mut here).is_some());
+    // The note for `ctl` cannot be made again: a folder stands where it goes.
+    std::fs::remove_file(dir.join("instance.json")).unwrap();
+    std::fs::create_dir_all(dir.join("instance.json").join("in-the-way")).unwrap();
+    assert!(web.register().is_err());
+    assert_eq!(web.outside_port(), None);
+    assert!(web.shut().unwrap().contains("not yours alone"));
+    // The outside view goes with the door; the one on the box stays.
+    assert!(cut_off(&mut there));
+    assert!(!cut_off(&mut here));
+}
