@@ -57,6 +57,9 @@ fn new_key() -> Result<String, String> {
 pub struct Web {
     pub port: u16,
     key: String,
+    /// Tells this run apart from the one before a restart: session numbers start again,
+    /// so a browser view that comes back must not take them for the old ones (#163).
+    instance: String,
 }
 
 impl Web {
@@ -103,6 +106,7 @@ pub fn start(hub: Arc<Hub>, port: u16) -> Result<Arc<Web>, String> {
     let web = Arc::new(Web {
         port,
         key: key.clone(),
+        instance: new_key()?,
     });
     let shared = web.clone();
     std::thread::spawn(move || {
@@ -265,7 +269,7 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<(
         stream.set_read_timeout(Some(Duration::from_millis(10)))?;
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
         let viewer = hub.new_viewer();
-        stream_board(ws, hub, viewer);
+        stream_board(ws, hub, web, viewer);
         // However it ended: a line open there no longer holds a restart up.
         hub.set_line_open(viewer, false);
         hub.drop_viewer(viewer);
@@ -367,8 +371,9 @@ pub const FRAME_SCREEN: u8 = 2;
 /// either side ends.
 ///
 /// To the browser: a text message with the list of sessions (and the header's `update`
-/// note, and the worktrees off the board) whenever it changed, and binary
-/// frames per session (its screen once, then output and size changes). From the browser:
+/// note, the worktrees off the board, and which build and run of remora this is) whenever
+/// it changed, `{}` when nothing was sent for 15 s, and binary frames per session (its
+/// screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
 /// `agent`, `start ID shell|agent` (in a dormant tile), `bring KEY` (a worktree off the
 /// board), `close ID` and `watch ID` (0 for none).
@@ -377,9 +382,11 @@ fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
     hub.get(id?)?.group_dir()
 }
 
-fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
+fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, web: &Web, viewer: u32) {
     let mut subs: HashMap<u32, Receiver<Msg>> = HashMap::new();
     let mut last_list = String::new();
+    let heartbeat = Duration::from_millis(crate::link::HEARTBEAT_MS);
+    let mut last_sent = std::time::Instant::now();
     loop {
         let sessions = hub.list();
         let mut sent = false;
@@ -387,6 +394,10 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
         // With the header's news about remora itself, which the window shows too.
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
+            // Which remora this is: a page of another build reloads, and after a restart
+            // the view starts again on the board (#163).
+            "build": crate::link::BUILD,
+            "instance": web.instance,
             "update": hub.header_note(),
             "team": hub.team_view().to_json(),
             "meter": hub.meter().map(|m| m.to_json()),
@@ -433,8 +444,19 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
                 sent = true;
             }
         }
-        if sent && ws.flush().is_err() {
-            return;
+        // A quiet connection still says something now and then, so a view can tell it
+        // from a dead one after its machine slept (#163). An empty object means nothing.
+        if !sent && last_sent.elapsed() >= heartbeat {
+            if ws.write(Message::text("{}")).is_err() {
+                return;
+            }
+            sent = true;
+        }
+        if sent {
+            if ws.flush().is_err() {
+                return;
+            }
+            last_sent = std::time::Instant::now();
         }
         match ws.read() {
             Ok(Message::Binary(bytes)) if bytes.len() > 4 => {
