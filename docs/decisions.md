@@ -85,6 +85,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
     after how many terminals wait. The window asks the system for attention once when one
     more starts waiting and the user is elsewhere; no sounds, no notification popups, which
     would need permissions and settings.
+    The browser tab also names the selected session (#161): `(2) NAME · remora`. The
+    count stays first and short, so a narrow tab still says who needs you; the name
+    comes from terminal output, so control characters go and a long one is cut. The
+    window keeps its title as it was; that was asked for the browser tab only.
 31. **Terminals come back by being started again, not by being kept alive.** remora writes
     down the folder of each terminal and, for Claude Code, the conversation its hooks name;
     the next start opens them again, agents with `claude --resume`. This also survives a

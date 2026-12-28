@@ -1067,9 +1067,97 @@ pub fn window_title(states: &[State]) -> String {
     }
 }
 
+/// The most of a name the browser tab takes; a tab shows far less anyway.
+const TAB_NAME_MAX: usize = 60;
+
+/// What the browser tab is called with a session selected: how many need you, short and
+/// first so that a narrow tab still says it, then the selected session's name (`tab_name`).
+/// Without a name, `window_title`. The name comes from terminal output: control
+/// characters go, runs of whitespace become one space, and a long one is cut.
+pub fn tab_title(states: &[State], name: Option<&str>) -> String {
+    let words: String = name
+        .unwrap_or("")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut name = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() > TAB_NAME_MAX {
+        name = name.chars().take(TAB_NAME_MAX - 1).collect::<String>();
+        name = format!("{}\u{2026}", name.trim_end());
+    }
+    if name.is_empty() {
+        return window_title(states);
+    }
+    match states.iter().filter(|s| **s == State::NeedsYou).count() {
+        0 => format!("{name} \u{b7} remora"),
+        n => format!("({n}) {name} \u{b7} remora"),
+    }
+}
+
+/// The name of a tile as the board shows it: its terminal's title, or the worktree's name
+/// for a worktree with no terminal.
+pub fn tab_name(item: &Item) -> &str {
+    match item.state {
+        State::Dormant => &item.group.name,
+        _ => &item.title,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tab_says_who_needs_you_first_then_the_selected_name() {
+        let two = [State::NeedsYou, State::Idle, State::NeedsYou];
+        let calm = [State::Idle, State::Working];
+        let name = Some("PR #12627 annual usage window");
+        assert_eq!(
+            tab_title(&two, name),
+            "(2) PR #12627 annual usage window \u{b7} remora"
+        );
+        assert_eq!(
+            tab_title(&calm, name),
+            "PR #12627 annual usage window \u{b7} remora"
+        );
+        // No selection, or a blank name: as before.
+        assert_eq!(tab_title(&two, None), "2 need you \u{b7} remora");
+        assert_eq!(tab_title(&calm, None), "remora");
+        assert_eq!(
+            tab_title(&[State::NeedsYou], Some(" \t\x1b ")),
+            "1 needs you \u{b7} remora"
+        );
+        // What a terminal set as its title is cleaned and cut.
+        assert_eq!(
+            tab_title(&calm, Some("  agent:\x07 fix\n\tthe  build ")),
+            "agent: fix the build \u{b7} remora"
+        );
+        let long = "word ".repeat(30);
+        let title = tab_title(&calm, Some(&long));
+        let shown = title.strip_suffix(" \u{b7} remora").unwrap();
+        assert_eq!(shown.chars().count(), TAB_NAME_MAX);
+        assert!(shown.ends_with("word\u{2026}"), "{shown}");
+    }
+
+    #[test]
+    fn a_tile_without_a_terminal_is_named_by_its_worktree() {
+        let group = Group {
+            key: "/src/docs".into(),
+            name: "docs".into(),
+            branch: Some("docs/guide".into()),
+            depth: 0,
+        };
+        let mut item = Item {
+            state: State::Dormant,
+            title: String::new(),
+            group,
+            thread: false,
+        };
+        assert_eq!(tab_name(&item), "docs");
+        item.state = State::Idle;
+        item.title = "shell".into();
+        assert_eq!(tab_name(&item), "shell");
+    }
 
     #[test]
     fn a_band_moves_past_its_siblings_with_what_stands_under_it() {

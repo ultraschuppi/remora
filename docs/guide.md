@@ -227,9 +227,14 @@ sign-in.
 
 ## When remora is not in front
 
-The window and browser tab are named after who waits: `2 need you · remora`. When one
-more terminal starts waiting while the window is not in front, it asks for attention the
-way the system does (a flashing taskbar entry, a bouncing dock icon), once per new wait.
+The window and browser tab are named after who waits: `2 need you · remora`. The
+browser tab also names the selected terminal (or worktree, when it has none), after a
+short count: `(2) fix the build · remora`, or `fix the build · remora` when nobody
+waits. The count comes first so that a narrow tab still says it.
+
+When one more terminal starts waiting while the window is not in front, it asks for
+attention the way the system does (a flashing taskbar entry, a bouncing dock icon), once
+per new wait.
 
 ## Agent hooks
 
