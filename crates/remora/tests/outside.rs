@@ -12,9 +12,13 @@ use std::time::Duration;
 
 use remora_ui::hub::Hub;
 use remora_ui::outside::{self, Outside};
-use remora_ui::server::{self, Web};
+use remora_ui::server::{self, Patient, Web};
 use remora_ui::session::Clock;
 use serde_json::json;
+
+/// A browser view's socket. `Patient`: a signal does not end a read or write on it
+/// (on Linux one breaks a wait with a timeout), within the time limit set on it.
+type View = tungstenite::WebSocket<Patient<TcpStream>>;
 
 const HOST: &str = "box.example.ts.net";
 const ORIGIN: &str = "https://box.example.ts.net";
@@ -59,8 +63,9 @@ fn listen(dir: Option<&Path>) -> Arc<Web> {
 
 /// The whole answer to one raw request, or its status line once it upgraded.
 fn answer(port: u16, request: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut stream = Patient(TcpStream::connect(("127.0.0.1", port)).unwrap());
     stream
+        .0
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     stream.write_all(request.as_bytes()).unwrap();
@@ -456,12 +461,7 @@ fn a_taken_outside_port_leaves_the_address_off_and_all_here_working() {
 
 /// A browser view's socket, opened by `port` (a door or the proxy) with this Host,
 /// Origin and key.
-fn view(
-    port: u16,
-    host: &str,
-    origin: &str,
-    key: &str,
-) -> Result<tungstenite::WebSocket<TcpStream>, String> {
+fn view(port: u16, host: &str, origin: &str, key: &str) -> Result<View, String> {
     use tungstenite::client::IntoClientRequest;
     let mut request = format!("ws://{host}/ws").into_client_request().unwrap();
     let headers = request.headers_mut();
@@ -471,13 +471,13 @@ fn view(
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    tungstenite::client(request, stream)
+    tungstenite::client(request, Patient(stream))
         .map(|(ws, _)| ws)
         .map_err(|e| e.to_string())
 }
 
 /// Reads until the board's list comes, or the connection ends.
-fn board(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<serde_json::Value> {
+fn board(ws: &mut View) -> Option<serde_json::Value> {
     loop {
         let message = ws.read().ok()?;
         if let Ok(value) =
@@ -492,7 +492,7 @@ fn board(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<serde_json::Value
 
 /// Whether the connection ends (remora closed it) within a few seconds. A read that
 /// only times out is a connection that holds.
-fn cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
+fn cut_off(ws: &mut View) -> bool {
     match how_cut_off(ws) {
         Some(how) => {
             eprintln!("cut off: {how}");
@@ -505,10 +505,11 @@ fn cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
 /// How a view ended within 5 s, if it did: a close frame (remora cut it: `current()` said
 /// no), the stream ending without one (remora returned on an error), or the error this
 /// side saw.
-fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
+fn how_cut_off(ws: &mut View) -> Option<String> {
     use tungstenite::Error;
     let _ = ws
         .get_mut()
+        .0
         .set_read_timeout(Some(Duration::from_millis(300)));
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
@@ -517,10 +518,7 @@ fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
             Err(Error::Io(e))
                 if matches!(
                     e.kind(),
-                    // Interrupted: a signal broke the wait (seen once on Linux).
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
             Err(
                 e @ (Error::ConnectionClosed
@@ -536,13 +534,13 @@ fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
 }
 
 /// A view at remora's own door.
-fn local_view(web: &Web, key: &str) -> Result<tungstenite::WebSocket<TcpStream>, String> {
+fn local_view(web: &Web, key: &str) -> Result<View, String> {
     let here = format!("127.0.0.1:{}", web.port);
     view(web.port, &here, &format!("http://{here}"), key)
 }
 
 /// A view by the outside door, through a proxy that sets the login.
-fn outside_view(door: u16, key: &str) -> tungstenite::WebSocket<TcpStream> {
+fn outside_view(door: u16, key: &str) -> View {
     let serve = proxy(door, "Tailscale-User-Login: me@example.com\r\n");
     view(serve, HOST, ORIGIN, key).unwrap()
 }
@@ -1011,6 +1009,7 @@ fn a_view_cut_off_while_remora_waited_on_it_types_nothing_more() {
     let key = web.key();
     let _ = ws
         .get_mut()
+        .0
         .set_read_timeout(Some(Duration::from_millis(500)));
     let until = std::time::Instant::now() + Duration::from_secs(20);
     while std::time::Instant::now() < until && ws.read().is_ok() {}

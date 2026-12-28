@@ -496,8 +496,106 @@ impl Request {
     }
 }
 
+/// A socket that a signal does not interrupt. On Linux a read or write on a socket with
+/// a timeout fails with `Interrupted` when a signal comes, even with SA_RESTART
+/// (signal(7)); a test saw a view end so. This tries such a call again, for no longer
+/// than the socket's own time limit from when the call began; past that it says
+/// `TimedOut`, as the limit would have. `read_exact`, `write_all` and
+/// `read_to_string` try again by themselves; a plain `read` and tungstenite do not.
+pub struct Patient<S>(pub S);
+
+/// How long a call on a socket may wait: none is no limit.
+pub trait Limits {
+    fn read_limit(&self) -> Option<Duration>;
+    fn write_limit(&self) -> Option<Duration>;
+}
+
+impl Limits for TcpStream {
+    fn read_limit(&self) -> Option<Duration> {
+        self.read_timeout().ok().flatten()
+    }
+    fn write_limit(&self) -> Option<Duration> {
+        self.write_timeout().ok().flatten()
+    }
+}
+
+impl<T: Limits> Limits for &mut T {
+    fn read_limit(&self) -> Option<Duration> {
+        (**self).read_limit()
+    }
+    fn write_limit(&self) -> Option<Duration> {
+        (**self).write_limit()
+    }
+}
+
+/// What to do with a call that failed with `e`: try it again (none) when a signal
+/// interrupted it and `limit` (asked only then) has not passed since `start`. Past that,
+/// the time is up, as a timeout says it.
+fn after(
+    e: std::io::Error,
+    start: std::time::Instant,
+    limit: impl FnOnce() -> Option<Duration>,
+) -> Option<std::io::Error> {
+    if e.kind() != std::io::ErrorKind::Interrupted {
+        return Some(e);
+    }
+    match limit() {
+        Some(limit) if start.elapsed() >= limit => Some(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "interrupted, and its time was up",
+        )),
+        _ => None,
+    }
+}
+
+impl<S: Read + Limits> Read for Patient<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.0.read(buf) {
+                Err(e) => {
+                    if let Some(e) = after(e, start, || self.0.read_limit()) {
+                        return Err(e);
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
+impl<S: Write + Limits> Write for Patient<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.0.write(buf) {
+                Err(e) => {
+                    if let Some(e) = after(e, start, || self.0.write_limit()) {
+                        return Err(e);
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.0.flush() {
+                Err(e) => {
+                    if let Some(e) = after(e, start, || self.0.write_limit()) {
+                        return Err(e);
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
 fn read_request(stream: &mut TcpStream) -> Option<Request> {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let stream = &mut Patient(stream);
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -690,7 +788,7 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>, door: Door) -> std::
         // A view that stops reading ends after this long, instead of holding remora in its
         // write for ever.
         stream.set_write_timeout(Some(Duration::from_secs(WRITE_TIMEOUT_S)))?;
-        let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
+        let ws = WebSocket::from_raw_socket(Patient(stream), Role::Server, None);
         let viewer = hub.new_viewer();
         // Cut off by a new key, and from outside also by a change of the address.
         stream_board(ws, hub, web, viewer, || {
@@ -813,7 +911,7 @@ fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
 const WRITE_TIMEOUT_S: u64 = 30;
 
 fn stream_board(
-    mut ws: WebSocket<TcpStream>,
+    mut ws: WebSocket<Patient<TcpStream>>,
     hub: &Arc<Hub>,
     web: &Web,
     viewer: u32,
@@ -1047,14 +1145,12 @@ fn stream_board(
             }
             Ok(Message::Close(_)) => return,
             Ok(_) => {}
-            // Nothing came in time. Or a signal broke the wait: on Linux a read with a
-            // timeout is not restarted after one (signal(7)), and ended a view once.
+            // Nothing came in time. (A signal that broke the wait is tried again by
+            // `Patient`, and past the limit is a timeout too.)
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
             Err(_) => return,
         }
@@ -1581,6 +1677,119 @@ fn model_and_prompt(rest: &str) -> (Option<&'static str>, Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use super::{Message, Role};
+
+    /// A socket that is interrupted `times` times before each call goes through.
+    struct Fussy {
+        times: usize,
+        left: usize,
+        limit: Option<std::time::Duration>,
+        input: std::io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
+
+    impl Fussy {
+        fn new(times: usize, limit: Option<std::time::Duration>, input: &[u8]) -> Self {
+            let input = std::io::Cursor::new(input.to_vec());
+            let (left, output) = (times, Vec::new());
+            Fussy {
+                times,
+                left,
+                limit,
+                input,
+                output,
+            }
+        }
+        fn interrupted(&mut self) -> bool {
+            if self.left == 0 {
+                self.left = self.times;
+                return false;
+            }
+            self.left -= 1;
+            true
+        }
+    }
+
+    fn interrupted() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::Interrupted)
+    }
+
+    impl std::io::Read for Fussy {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.interrupted() {
+                true => Err(interrupted()),
+                false => self.input.read(buf),
+            }
+        }
+    }
+
+    impl std::io::Write for Fussy {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            match self.interrupted() {
+                true => Err(interrupted()),
+                false => self.output.write(buf),
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            match self.interrupted() {
+                true => Err(interrupted()),
+                false => Ok(()),
+            }
+        }
+    }
+
+    impl super::Limits for Fussy {
+        fn read_limit(&self) -> Option<std::time::Duration> {
+            self.limit
+        }
+        fn write_limit(&self) -> Option<std::time::Duration> {
+            self.limit
+        }
+    }
+
+    #[test]
+    fn a_signal_does_not_end_a_read_or_a_write() {
+        use std::io::{Read, Write};
+        let five = Some(std::time::Duration::from_secs(5));
+        let mut socket = super::Patient(Fussy::new(1, five, b"x"));
+        let mut byte = [0u8; 1];
+        assert_eq!(socket.read(&mut byte).unwrap(), 1);
+        assert_eq!(&byte, b"x");
+        assert_eq!(socket.write(b"y").unwrap(), 1);
+        socket.flush().unwrap();
+        assert_eq!(socket.0.output, b"y");
+        // Without a limit too: the call itself has none then.
+        let mut socket = super::Patient(Fussy::new(3, None, b"x"));
+        assert_eq!(socket.read(&mut byte).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_view_hears_its_message_though_a_signal_broke_the_read() {
+        // A text frame "hi" as a server sends it, read by the client side.
+        let frame = [0x81, 0x02, b'h', b'i'];
+        let five = Some(std::time::Duration::from_secs(5));
+        let socket = super::Patient(Fussy::new(1, five, &frame));
+        let mut ws = tungstenite::WebSocket::from_raw_socket(socket, Role::Client, None);
+        assert_eq!(ws.read().unwrap(), Message::text("hi"));
+        // Unwrapped, the same read ends the view, as it did.
+        let socket = Fussy::new(1, five, &frame);
+        let mut ws = tungstenite::WebSocket::from_raw_socket(socket, Role::Client, None);
+        assert!(
+            matches!(ws.read(), Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted)
+        );
+    }
+
+    #[test]
+    fn a_socket_interrupted_for_ever_still_ends_at_its_time_limit() {
+        use std::io::Read;
+        let limit = std::time::Duration::from_millis(50);
+        let mut socket = super::Patient(Fussy::new(usize::MAX, Some(limit), b"x"));
+        let start = std::time::Instant::now();
+        let e = socket.read(&mut [0u8; 1]).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= limit && start.elapsed() < limit * 40);
+    }
+
     #[test]
     fn the_browser_names_a_model_remora_offers_and_a_first_prompt() {
         use super::model_and_prompt;

@@ -6,9 +6,13 @@ use std::sync::Arc;
 
 use remora_ui::hub::{Hub, Request};
 use remora_ui::scenario::Scenario;
-use remora_ui::server::{self, Web};
+use remora_ui::server::{self, Patient, Web};
 use remora_ui::session::Clock;
 use serde_json::{json, Value};
+
+/// A browser view's socket. `Patient`: a signal does not end a read or write on it
+/// (on Linux one breaks a wait with a timeout), within the time limit set on it.
+type View = tungstenite::WebSocket<Patient<TcpStream>>;
 
 const SCRIPT: &str = r#"
 session one
@@ -34,10 +38,11 @@ fn ask(web: &Web, body: Value) -> Result<Value, String> {
 
 /// Sends raw HTTP and returns the status line.
 fn raw(web: &Web, request: String) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
+    let mut stream = Patient(TcpStream::connect(("127.0.0.1", web.port)).unwrap());
     stream.write_all(request.as_bytes()).unwrap();
     // Only the first line: an accepted WebSocket stays open.
     stream
+        .0
         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
         .unwrap();
     let mut answer = Vec::new();
@@ -360,7 +365,7 @@ fn the_browser_view_hears_about_a_newer_remora_with_the_list() {
     headers.insert("Origin", here.parse().unwrap());
     headers.insert("Sec-WebSocket-Protocol", web.key().parse().unwrap());
     let stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
-    let (mut ws, _) = tungstenite::client(request, stream).unwrap();
+    let (mut ws, _) = tungstenite::client(request, Patient(stream)).unwrap();
     // The list comes first, before any screen.
     let first = ws.read().unwrap();
     let list: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
@@ -385,7 +390,7 @@ fn the_browser_view_finds_worktrees_off_the_board_and_brings_one_in() {
     headers.insert("Origin", here.parse().unwrap());
     headers.insert("Sec-WebSocket-Protocol", web.key().parse().unwrap());
     let stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
-    let (mut ws, _) = tungstenite::client(request, stream).unwrap();
+    let (mut ws, _) = tungstenite::client(request, Patient(stream)).unwrap();
     let list = next_list(&mut ws, |_| true);
     let others = list["others"].as_array().unwrap();
     assert_eq!(others.len(), 1);
@@ -403,7 +408,7 @@ fn the_browser_view_finds_worktrees_off_the_board_and_brings_one_in() {
 }
 
 /// A browser view's socket to this listener, as the page opens it.
-fn view(web: &remora_ui::server::Web) -> tungstenite::WebSocket<TcpStream> {
+fn view(web: &remora_ui::server::Web) -> View {
     use tungstenite::client::IntoClientRequest;
     let mut request = format!("ws://127.0.0.1:{}/ws", web.port)
         .into_client_request()
@@ -413,7 +418,7 @@ fn view(web: &remora_ui::server::Web) -> tungstenite::WebSocket<TcpStream> {
     headers.insert("Origin", here.parse().unwrap());
     headers.insert("Sec-WebSocket-Protocol", web.key().parse().unwrap());
     let stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
-    tungstenite::client(request, stream).unwrap().0
+    tungstenite::client(request, Patient(stream)).unwrap().0
 }
 
 #[test]
@@ -439,6 +444,7 @@ fn a_quiet_view_still_hears_from_remora_so_it_can_tell_a_dead_connection() {
     // Nothing changes on this board: what comes now is the heartbeat, an empty object.
     let wait = remora_ui::link::HEARTBEAT_MS;
     ws.get_ref()
+        .0
         .set_read_timeout(Some(std::time::Duration::from_millis(wait + 5000)))
         .unwrap();
     let start = std::time::Instant::now();
@@ -453,7 +459,7 @@ fn a_quiet_view_still_hears_from_remora_so_it_can_tell_a_dead_connection() {
 }
 
 /// The next list of sessions the browser view gets that `wanted` accepts.
-fn next_list(ws: &mut tungstenite::WebSocket<TcpStream>, wanted: impl Fn(&Value) -> bool) -> Value {
+fn next_list(ws: &mut View, wanted: impl Fn(&Value) -> bool) -> Value {
     loop {
         let message = ws.read().unwrap();
         let Ok(list) = serde_json::from_str::<Value>(message.to_text().unwrap_or("")) else {

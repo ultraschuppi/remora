@@ -957,3 +957,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - Not tried with Tailscale itself yet; that is the owner's step.
     - Found on the way: an error the browser view caused ("nowhere to move it") was
       written but not sent until the next change of the board. It is sent at once now.
+
+101. **A signal never ends a wait on a socket: every socket with a time limit is a
+    `server::Patient`** (2026-12-28)
+    - On Linux a read or write on a socket with a timeout fails with `Interrupted` when
+      a signal comes, even with SA_RESTART (signal(7)). It ended views in tests on CI
+      twice, in two places; which signal it was is not known, as remora sets no handlers.
+    - `Patient` tries such a call again, for no longer than the socket's own limit from
+      when the call began; past that it says `TimedOut`, as the limit would have, so a
+      caller never sees `Interrupted` and needs no arm of its own for it.
+    - It wraps the request reader and the views' WebSocket in the app, and every view
+      and raw request in the tests (`type View`). A new socket with a time limit goes
+      through it too, unless it only uses `read_exact`, `write_all` or
+      `read_to_string`, which try again by themselves; a plain `read` and tungstenite
+      do not.
