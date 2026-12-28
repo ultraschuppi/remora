@@ -72,12 +72,16 @@ fn outside_a_remora_terminal_the_hook_command_does_nothing() {
         .spawn()
         .unwrap();
     use std::io::Write;
-    child
+    // The command may end before it reads anything: then writing fails with a broken
+    // pipe, which is fine. Any other error is not.
+    let wrote = child
         .stdin
         .take()
         .unwrap()
-        .write_all(br#"{"hook_event_name":"Stop"}"#)
-        .unwrap();
+        .write_all(br#"{"hook_event_name":"Stop"}"#);
+    if let Err(e) = wrote {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
