@@ -52,6 +52,7 @@ remora shot --out FILE.png [--software] ...
           sibling:N work:N move:N band:N back find new-work type:TEXT erase cancel
           beside split across alone
           select:ROW,COL,ROW,COL copy meter
+          offline refused  (the browser view without a connection)
           wait:MS
       --input FILE [--cols N --rows N --font-px N]
           recorded terminal output, as one bare terminal
@@ -242,6 +243,12 @@ fn shot(a: Args) -> Result<(), String> {
             } else if word == "dictating" {
                 // The browser view after Ctrl+;, its hidden field holding the keys.
                 ctl.ui.dictating = true;
+            } else if word == "offline" || word == "refused" {
+                // The browser view without a connection to remora (#163).
+                ctl.ui.offline = Some(match word {
+                    "offline" => remora_ui::link::OFFLINE,
+                    _ => remora_ui::link::REFUSED,
+                });
             } else {
                 for cmd in Cmd::parse_steps(word)? {
                     ctl.apply(cmd, w, h);

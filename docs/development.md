@@ -54,6 +54,8 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
   the browser.
 - `keys.rs`: which key means which command, and keys encoded for the terminal.
 - `app.rs`: the native window and its events. `web.rs`: the browser build.
+- `link.rs`: how the browser view stands with remora: trying again after a break, stopping
+  on a refusal, a reload for another build. Pure; `web.rs` holds the socket and timers.
 - `server.rs`: the local listener: the browser view's files and WebSocket, and the `ctl`
   endpoint. Every request needs the key, and the Host (and Origin) must name the listener.
   While an outside address is set, a second listener on 127.0.0.1 is the door for

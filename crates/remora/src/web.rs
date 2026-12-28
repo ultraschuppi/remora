@@ -24,6 +24,7 @@ use crate::board::{
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
+use crate::link::{Hung, Linker, Next, BUILD};
 use crate::ui::{Mode, Typed, Ui, BACKDROP};
 
 // The kinds of binary message, as in `server.rs`.
@@ -356,8 +357,14 @@ struct Board {
     launchers: Vec<crate::board::Launcher>,
     /// What `default` means, by group key, as the host found it (#145).
     default_models: crate::board::Defaults,
-    /// True once the connection to the host is gone.
-    closed: bool,
+    /// The build of the remora on the other end, and whether it is news to the view.
+    build: Option<String>,
+    build_news: bool,
+    /// Which run of remora this is; set when it differs from the run before (#163).
+    instance: Option<String>,
+    restarted: bool,
+    /// A list came since the socket opened: the connection may go live (`link::Linker`).
+    listed: bool,
 }
 
 impl Board {
@@ -371,6 +378,22 @@ impl Board {
         let Some(list) = value["sessions"].as_array() else {
             return;
         };
+        self.listed = true;
+        let build = value["build"].as_str().map(str::to_string);
+        if build != self.build {
+            self.build = build;
+            self.build_news = true;
+        }
+        // Another run of remora: its session numbers are not the old ones, so nothing of
+        // the old board carries over, not even a screen.
+        let instance = value["instance"].as_str().map(str::to_string);
+        if instance != self.instance {
+            if self.instance.is_some() {
+                self.mirrors.clear();
+                self.restarted = true;
+            }
+            self.instance = instance;
+        }
         self.update = value["update"].as_str().map(str::to_string);
         self.team = crate::board::TeamView::from_json(&value["team"]);
         self.meter = crate::board::Meter::from_json(&value["meter"]);
@@ -479,11 +502,271 @@ impl Board {
     }
 }
 
+/// The connection to remora, made again after a break (#163). What to do when is
+/// `link::Linker`'s; this holds the socket, its handlers and the timer.
+struct Conn {
+    url: String,
+    key: String,
+    ws: Option<WebSocket>,
+    linker: Linker,
+    /// Counts the sockets: the handlers of an earlier one do nothing.
+    generation: u32,
+    /// When remora last said anything (ms since the epoch).
+    heard: f64,
+    /// The next try, called off when one starts sooner.
+    timer: Option<i32>,
+    /// The handlers of the socket now, kept until the next socket replaces them: never
+    /// dropped while one of them runs.
+    handlers: Option<Handlers>,
+}
+
+struct Handlers {
+    _open: Closure<dyn FnMut()>,
+    _message: Closure<dyn FnMut(MessageEvent)>,
+    _close: Closure<dyn FnMut()>,
+}
+
+#[derive(Clone)]
+struct Net {
+    conn: Rc<RefCell<Conn>>,
+    board: Rc<RefCell<Board>>,
+    proxy: EventLoopProxy<()>,
+}
+
+impl Net {
+    /// A new socket in place of any before it. Called from a timer or an event of the
+    /// page, never from the old socket's own handlers, which go here.
+    fn open(&self) {
+        let (url, key, generation) = {
+            let mut c = self.conn.borrow_mut();
+            if let (Some(t), Some(w)) = (c.timer.take(), web_sys::window()) {
+                w.clear_timeout_with_handle(t);
+            }
+            if let Some(old) = c.ws.take() {
+                old.set_onopen(None);
+                old.set_onmessage(None);
+                old.set_onclose(None);
+                let _ = old.close();
+            }
+            c.handlers = None;
+            c.generation = c.generation.wrapping_add(1);
+            c.linker.connecting(js_sys::Date::now());
+            (c.url.clone(), c.key.clone(), c.generation)
+        };
+        let ws = match WebSocket::new_with_str(&url, &key) {
+            Ok(ws) => ws,
+            Err(_) => return self.closed(generation),
+        };
+        ws.set_binary_type(BinaryType::Arraybuffer);
+        let net = self.clone();
+        let open = Closure::<dyn FnMut()>::new(move || net.opened(generation));
+        let net = self.clone();
+        let message =
+            Closure::<dyn FnMut(MessageEvent)>::new(move |ev| net.message(generation, ev));
+        let net = self.clone();
+        let close = Closure::<dyn FnMut()>::new(move || net.closed(generation));
+        ws.set_onopen(Some(open.as_ref().unchecked_ref()));
+        ws.set_onmessage(Some(message.as_ref().unchecked_ref()));
+        ws.set_onclose(Some(close.as_ref().unchecked_ref()));
+        let mut c = self.conn.borrow_mut();
+        c.ws = Some(ws);
+        c.handlers = Some(Handlers {
+            _open: open,
+            _message: message,
+            _close: close,
+        });
+        drop(c);
+        // The linker changed: the board is veiled now, not at the next event.
+        let _ = self.proxy.send_event(());
+    }
+
+    fn current(&self, generation: u32) -> bool {
+        self.conn.borrow().generation == generation
+    }
+
+    fn opened(&self, generation: u32) {
+        if !self.current(generation) {
+            return;
+        }
+        let mut c = self.conn.borrow_mut();
+        c.linker.opened();
+        c.heard = js_sys::Date::now();
+        drop(c);
+        // Only a list that comes on this socket can make it live.
+        self.board.borrow_mut().listed = false;
+        let _ = self.proxy.send_event(());
+    }
+
+    fn message(&self, generation: u32, ev: MessageEvent) {
+        if !self.current(generation) {
+            return;
+        }
+        self.conn.borrow_mut().heard = js_sys::Date::now();
+        let data = ev.data();
+        if let Some(text) = data.as_string() {
+            self.board.borrow_mut().text(&text);
+        } else if let Ok(buf) = data.dyn_into::<js_sys::ArrayBuffer>() {
+            self.board
+                .borrow_mut()
+                .frame(&js_sys::Uint8Array::new(&buf).to_vec());
+        }
+        let _ = self.proxy.send_event(());
+    }
+
+    fn closed(&self, generation: u32) {
+        if !self.current(generation) {
+            return;
+        }
+        let next = {
+            let mut c = self.conn.borrow_mut();
+            c.ws = None;
+            c.linker.closed(js_sys::Date::now())
+        };
+        self.follow(generation, next);
+        let _ = self.proxy.send_event(());
+    }
+
+    /// Asks whether remora serves its page: if so, the socket that never opened was
+    /// refused. Through a proxy whose remora is gone the answer is the proxy's error.
+    fn probe(&self, generation: u32) {
+        let net = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let answered = match web_sys::window().map(|w| w.fetch_with_str("/")) {
+                Some(promise) => {
+                    wasm_bindgen_futures::JsFuture::from(promise)
+                        .await
+                        .ok()
+                        .and_then(|r| js_sys::Reflect::get(&r, &"status".into()).ok())
+                        .and_then(|s| s.as_f64())
+                        == Some(200.0)
+                }
+                None => false,
+            };
+            if !net.current(generation) {
+                return;
+            }
+            let next = net.conn.borrow_mut().linker.probed(answered);
+            net.follow(generation, next);
+            let _ = net.proxy.send_event(());
+        });
+    }
+
+    fn follow(&self, generation: u32, next: Next) {
+        match next {
+            Next::Probe => self.probe(generation),
+            Next::Wait(ms) => {
+                let net = self.clone();
+                let again = Closure::once_into_js(move || net.open());
+                let timer = web_sys::window().and_then(|w| {
+                    w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                        again.unchecked_ref(),
+                        ms as i32,
+                    )
+                    .ok()
+                });
+                self.conn.borrow_mut().timer = timer;
+            }
+            Next::Stop => {}
+        }
+    }
+
+    /// The machine woke or came online, or the tab came into sight: a view that waits
+    /// tries now, as does one whose try has been on its way for a while, and an open
+    /// connection that has been quiet too long is made anew.
+    fn wake(&self) {
+        let (again, stale) = {
+            let mut c = self.conn.borrow_mut();
+            let now = js_sys::Date::now();
+            let quiet = now - c.heard;
+            (c.linker.woke(now), c.linker.stale(quiet))
+        };
+        if again || stale {
+            self.open();
+        }
+    }
+
+    /// Now and then: an open connection that has been quiet too long is made anew, and a
+    /// try that hangs counts as a break. One that waits keeps its pause.
+    fn watch(&self) {
+        let now = js_sys::Date::now();
+        let (stale, hung) = {
+            let c = self.conn.borrow();
+            (c.linker.stale(now - c.heard), c.linker.hung(now))
+        };
+        if stale {
+            return self.open();
+        }
+        match hung {
+            None => {}
+            // The socket that neither opened nor failed: given up, as if it had closed.
+            Some(Hung::Socket) => {
+                let generation = {
+                    let mut c = self.conn.borrow_mut();
+                    if let Some(old) = c.ws.take() {
+                        old.set_onopen(None);
+                        old.set_onmessage(None);
+                        old.set_onclose(None);
+                        let _ = old.close();
+                    }
+                    c.generation
+                };
+                self.closed(generation);
+            }
+            // The probe that never answers: no answer. Its late answer, if one comes,
+            // belongs to a generation gone by.
+            Some(Hung::Probe) => {
+                let (generation, next) = {
+                    let mut c = self.conn.borrow_mut();
+                    c.generation = c.generation.wrapping_add(1);
+                    (c.generation, c.linker.probed(false))
+                };
+                self.follow(generation, next);
+                let _ = self.proxy.send_event(());
+            }
+        }
+    }
+
+    /// Keys and commands go out only over an open connection; otherwise they are
+    /// dropped, never kept for later (`link.rs`).
+    fn send_bytes(&self, bytes: &[u8]) -> bool {
+        let c = self.conn.borrow();
+        c.linker.may_send()
+            && c.ws
+                .as_ref()
+                .is_some_and(|ws| ws.send_with_u8_array(bytes).is_ok())
+    }
+
+    fn send_str(&self, text: &str) -> bool {
+        let c = self.conn.borrow();
+        c.linker.may_send()
+            && c.ws
+                .as_ref()
+                .is_some_and(|ws| ws.send_with_str(text).is_ok())
+    }
+}
+
+/// Reloads the page when remora is of another build, once for that build (`link::reload`).
+/// Without the tab's own storage it never does: it could not tell a second time.
+fn reload_for(host: &str) -> bool {
+    const NOTE: &str = "remora-reloaded-for";
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(storage) = window.session_storage().ok().flatten() else {
+        return false;
+    };
+    let before = storage.get_item(NOTE).ok().flatten();
+    if !crate::link::reload(BUILD, host, before.as_deref()) {
+        return false;
+    }
+    storage.set_item(NOTE, host).is_ok() && window.location().reload().is_ok()
+}
+
 struct App {
     board: Rc<RefCell<Board>>,
     ui: Ui,
     gpu: Rc<RefCell<Option<WindowGpu>>>,
-    ws: WebSocket,
+    net: Net,
     proxy: EventLoopProxy<()>,
     /// The modifier keys, read from the browser's own key events: those carry them, while
     /// the window layer reports a change only after the key it came with.
@@ -548,7 +831,8 @@ impl App {
         self.scroll(id, i32::MIN / 2, false);
         let mut message = id.to_be_bytes().to_vec();
         message.extend_from_slice(bytes);
-        let _ = self.ws.send_with_u8_array(&message);
+        // Without a connection the key is gone, as the veil says.
+        let _ = self.net.send_bytes(&message);
     }
 
     fn bracketed(&self, id: u32) -> bool {
@@ -564,7 +848,7 @@ impl App {
     }
 
     fn send(&self, text: &str) -> bool {
-        self.ws.send_with_str(text).is_ok()
+        self.net.send_str(text)
     }
 
     /// `Ctrl+;`: the hidden field takes the keys, for the system's dictation (#144). Its
@@ -627,6 +911,10 @@ impl App {
         if heard.is_empty() {
             return;
         }
+        // Without a connection words are dropped, as keys are: none waits in a hidden line.
+        if self.ui.offline.is_some() {
+            return;
+        }
         for h in heard {
             match h {
                 Heard::Preedit(text) if self.ui.dictating => self.ui.ime_preedit(&text),
@@ -658,12 +946,52 @@ impl App {
             self.stop_dictating();
         }
         let now = self.now();
-        let ids: Vec<u32> = self.board.borrow().mirrors.iter().map(|m| m.id).collect();
-        if self.board.borrow().closed {
-            let text = "no connection to remora: it has ended, or this link lacks its key";
-            self.ui.message = Some(text.into());
-            self.ui.go(Mode::Overview, ids.len(), now);
+        // remora of another build: this page may not speak its language. Reloaded once.
+        let build = {
+            let mut board = self.board.borrow_mut();
+            let news = std::mem::take(&mut board.build_news);
+            board.build.clone().filter(|_| news)
+        };
+        if build.as_deref().is_some_and(reload_for) {
+            return;
         }
+        // Still another build after its one reload: said, not hidden.
+        let still_other = build.is_some_and(|b| b != BUILD);
+        // Another run of remora: its numbers name other terminals. Back on the board,
+        // nothing selected, so no key goes where the user did not look.
+        if std::mem::take(&mut self.board.borrow_mut().restarted) {
+            self.selected = None;
+            self.before = None;
+            self.wanted = None;
+            self.wanted_key = None;
+            self.follow_new = false;
+            self.newest = 0;
+            self.ui.cursor = 0;
+            self.ui.input = None;
+            self.ui.go(Mode::Overview, 0, now);
+            self.ui.message = Some("remora started again: this is its board now".into());
+        }
+        if still_other {
+            self.ui.message = Some(crate::link::STILL_OTHER.into());
+        }
+        // The first list of a new connection is in, and a new run dealt with just now:
+        // live from here, and the host learns what this view looks at.
+        let listed = std::mem::take(&mut self.board.borrow_mut().listed);
+        let (veil, fresh) = {
+            let mut c = self.net.conn.borrow_mut();
+            let fresh = listed && c.linker.link == crate::link::Link::Open && !c.linker.live();
+            if fresh {
+                c.linker.boarded();
+            }
+            (c.linker.veil(), fresh)
+        };
+        self.ui.offline = veil;
+        if fresh {
+            self.watching = 0;
+            self.busy_sent = None;
+            self.line_sent = self.ui.input.is_some() && self.send("line open");
+        }
+        let ids: Vec<u32> = self.board.borrow().mirrors.iter().map(|m| m.id).collect();
         if let Some(message) = self.board.borrow_mut().message.take() {
             self.ui.message = Some(message);
         }
@@ -740,7 +1068,11 @@ impl App {
                 .selected
                 .and_then(|id| board.mirrors.iter().position(|m| m.id == id));
             let name = at.and_then(|i| tiles.get(i)).map(tab_name);
-            tab_title(&states, name)
+            // Without a connection the counts may no longer hold: the tab says so instead.
+            match self.net.conn.borrow().linker.title() {
+                Some(title) => title.to_string(),
+                None => tab_title(&states, name),
+            }
         };
         if title != self.title {
             if let Some(document) = web_sys::window().and_then(|w| w.document()) {
@@ -914,6 +1246,8 @@ impl ApplicationHandler<()> for App {
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
         self.heard();
         let pasted = self.pasted.borrow_mut().take();
+        // Without a connection a paste goes nowhere, as a key does.
+        let pasted = pasted.filter(|_| self.ui.offline.is_none());
         // An open line takes the paste: a link for `l`, say.
         let pasted = pasted.filter(|text| !self.ui.paste(text));
         if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
@@ -925,6 +1259,17 @@ impl ApplicationHandler<()> for App {
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        // Without a connection nothing of the board shows: a key or a click would act on
+        // what the user cannot see, so it is dropped, never kept for later (#163).
+        let input = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        if input && self.ui.offline.is_some() {
+            return;
+        }
         match event {
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = self.gpu.borrow_mut().as_mut() {
@@ -1072,9 +1417,20 @@ pub fn start() -> Result<(), JsValue> {
     let key = Some(field("k="))
         .filter(|k| !k.is_empty())
         .unwrap_or("none".into());
-    let url = format!("ws://{}/ws", location.host()?);
-    let ws = WebSocket::new_with_str(&url, &key)?;
-    ws.set_binary_type(BinaryType::Arraybuffer);
+    // Over https (a proxy in front, such as Tailscale's) the socket is a secure one too.
+    let scheme = match location.protocol()?.as_str() {
+        "https:" => "wss",
+        _ => "ws",
+    };
+    let url = format!("{scheme}://{}/ws", location.host()?);
+    // The terminal number has done its part once read: after a restart, a reload (by
+    // hand or for a new build) would open another terminal of that number.
+    if !field("s=").is_empty() {
+        let rest = crate::link::without_session(&hash);
+        if let Ok(history) = web_sys::window().ok_or("no window")?.history() {
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&rest));
+        }
+    }
 
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -1082,34 +1438,48 @@ pub fn start() -> Result<(), JsValue> {
     let proxy = event_loop.create_proxy();
     let board = Rc::new(RefCell::new(Board::default()));
 
-    let on_message = {
-        let board = board.clone();
-        let proxy = proxy.clone();
-        Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-            let data = ev.data();
-            if let Some(text) = data.as_string() {
-                board.borrow_mut().text(&text);
-            } else if let Ok(buf) = data.dyn_into::<js_sys::ArrayBuffer>() {
-                board
-                    .borrow_mut()
-                    .frame(&js_sys::Uint8Array::new(&buf).to_vec());
-            }
-            let _ = proxy.send_event(());
-        })
+    let net = Net {
+        conn: Rc::new(RefCell::new(Conn {
+            url,
+            key,
+            ws: None,
+            linker: Linker::default(),
+            generation: 0,
+            heard: js_sys::Date::now(),
+            timer: None,
+            handlers: None,
+        })),
+        board: board.clone(),
+        proxy: proxy.clone(),
     };
-    ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-    on_message.forget();
-
-    let on_close = {
-        let board = board.clone();
-        let proxy = proxy.clone();
-        Closure::<dyn FnMut()>::new(move || {
-            board.borrow_mut().closed = true;
-            let _ = proxy.send_event(());
-        })
+    net.open();
+    // After a sleep or a change of network the view tries at once, and a connection that
+    // went quiet without closing is made anew; a watch every two seconds finds one in
+    // between, and a try that hangs.
+    let on_wake = {
+        let net = net.clone();
+        Closure::<dyn FnMut()>::new(move || net.wake())
     };
-    ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-    on_close.forget();
+    let window = web_sys::window().ok_or("no window")?;
+    for kind in ["online", "focus", "pageshow"] {
+        window.add_event_listener_with_callback(kind, on_wake.as_ref().unchecked_ref())?;
+    }
+    if let Some(document) = window.document() {
+        document.add_event_listener_with_callback(
+            "visibilitychange",
+            on_wake.as_ref().unchecked_ref(),
+        )?;
+    }
+    on_wake.forget();
+    let on_watch = {
+        let net = net.clone();
+        Closure::<dyn FnMut()>::new(move || net.watch())
+    };
+    window.set_interval_with_callback_and_timeout_and_arguments_0(
+        on_watch.as_ref().unchecked_ref(),
+        2000,
+    )?;
+    on_watch.forget();
 
     let mut ui = Ui::new(Mode::Overview, 1.0);
     ui.toggle_key = "ctrl+shift+h";
@@ -1200,7 +1570,7 @@ pub fn start() -> Result<(), JsValue> {
         board,
         ui,
         gpu: Rc::new(RefCell::new(None)),
-        ws,
+        net,
         proxy,
         mods,
         mouse: (0.0, 0.0),

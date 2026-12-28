@@ -316,6 +316,15 @@ it needs one more step:
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
     cargo xtask web
 
+When the connection breaks (the machine slept, its network changed, remora restarted)
+the view says so and tries again by itself, and the board comes back. Until then nothing
+of the board shows, and keys are not sent: they are dropped, not kept for later. A
+connection that has said nothing for 20 s counts as broken. If remora answers but no
+longer takes the link, as after a restart, which makes a new key, the view stops and
+says so; open a new link. A view whose page is older than the remora it reaches reloads
+itself once. A link with `s=` opens that terminal once: the number leaves the address,
+as after a restart it may name another terminal.
+
 From another machine, through Tailscale or another HTTPS proxy on this one, see
 [remora on a machine of its own](box.md).
 

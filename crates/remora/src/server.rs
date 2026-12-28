@@ -96,6 +96,9 @@ pub struct Web {
     state: Option<PathBuf>,
     hub: Arc<Hub>,
     me: Weak<Web>,
+    /// Tells this run apart from the one before a restart: session numbers start again,
+    /// so a browser view that comes back must not take them for the old ones (#163).
+    instance: String,
 }
 
 impl Web {
@@ -383,6 +386,7 @@ pub fn start_in(
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let (outside, key) = outside_and_key(state)?;
+    let instance = new_key()?;
     let web = Arc::new_cyclic(|me| Web {
         port,
         key: Mutex::new(key),
@@ -394,6 +398,7 @@ pub fn start_in(
         state: state.map(PathBuf::from),
         hub: hub.clone(),
         me: me.clone(),
+        instance,
     });
     let shared = web.clone();
     std::thread::spawn(move || {
@@ -633,7 +638,7 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>, door: Door) -> std::
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
         let viewer = hub.new_viewer();
         // Cut off by a new key, and from outside also by a change of the address.
-        stream_board(ws, hub, viewer, || {
+        stream_board(ws, hub, web, viewer, || {
             web.generation() == generation
                 && (!from_outside || web.outside_generation() == outside_generation)
         });
@@ -738,8 +743,9 @@ pub const FRAME_SCREEN: u8 = 2;
 /// either side ends.
 ///
 /// To the browser: a text message with the list of sessions (and the header's `update`
-/// note, and the worktrees off the board) whenever it changed, and binary
-/// frames per session (its screen once, then output and size changes). From the browser:
+/// note, the worktrees off the board, and which build and run of remora this is) whenever
+/// it changed, `{}` when nothing was sent for 5 s, and binary frames per session (its
+/// screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
 /// `agent`, `start ID shell|agent` (in a dormant tile), `bring KEY` (a worktree off the
 /// board), `close ID` and `watch ID` (0 for none).
@@ -751,11 +757,14 @@ fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
 fn stream_board(
     mut ws: WebSocket<TcpStream>,
     hub: &Arc<Hub>,
+    web: &Web,
     viewer: u32,
     current: impl Fn() -> bool,
 ) {
     let mut subs: HashMap<u32, Receiver<Msg>> = HashMap::new();
     let mut last_list = String::new();
+    let heartbeat = Duration::from_millis(crate::link::HEARTBEAT_MS);
+    let mut last_sent = std::time::Instant::now();
     loop {
         // A new key, or another outside address: this view was opened with what no
         // longer holds, and is cut off.
@@ -770,6 +779,10 @@ fn stream_board(
         // With the header's news about remora itself, which the window shows too.
         let list = json!({
             "sessions": sessions.iter().map(|s| describe(s)).collect::<Vec<_>>(),
+            // Which remora this is: a page of another build reloads, and after a restart
+            // the view starts again on the board (#163).
+            "build": crate::link::BUILD,
+            "instance": web.instance,
             "update": hub.header_note(),
             "team": hub.team_view().to_json(),
             "meter": hub.meter().map(|m| m.to_json()),
@@ -816,8 +829,19 @@ fn stream_board(
                 sent = true;
             }
         }
-        if sent && ws.flush().is_err() {
-            return;
+        // A quiet connection still says something now and then, so a view can tell it
+        // from a dead one after its machine slept (#163). An empty object means nothing.
+        if !sent && last_sent.elapsed() >= heartbeat {
+            if ws.write(Message::text("{}")).is_err() {
+                return;
+            }
+            sent = true;
+        }
+        if sent {
+            if ws.flush().is_err() {
+                return;
+            }
+            last_sent = std::time::Instant::now();
         }
         match ws.read() {
             Ok(Message::Binary(bytes)) if bytes.len() > 4 => {

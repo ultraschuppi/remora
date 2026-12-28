@@ -5,6 +5,7 @@ pub mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod icon;
 pub mod keys;
+pub mod link;
 pub mod render;
 
 #[cfg(not(target_arch = "wasm32"))]
