@@ -834,6 +834,15 @@ impl Control {
             Effect::Move(i, step) => {
                 self.hub.move_session(list[i].id, step);
             }
+            Effect::MoveBand(i, step) => {
+                let id = list[i].id;
+                if self.hub.move_band(&list[i].group().key, step) {
+                    // The selection stays on the same tile, wherever its band went.
+                    if let Some(at) = self.hub.list().iter().position(|s| s.id == id) {
+                        self.ui.cursor = at;
+                    }
+                }
+            }
             Effect::Parent(i) => {
                 let key = list.get(i).map(|s| s.group().key);
                 if let (Some(key), Some(choice)) = (key, self.ui.chosen_parent.take()) {
@@ -1139,6 +1148,46 @@ mod tests {
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 0));
         run(&mut ctl, "toggle jump:9");
         assert_eq!(ctl.ui.mode, Mode::Overview, "there is no ninth session");
+    }
+
+    #[test]
+    fn shift_up_and_down_move_the_band_and_the_selection_stays_on_its_tile() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        for name in ["shop", "shop-auth", "shop-ui", "billing"] {
+            hub.add_dormant(Path::new(&format!("/work/{name}")), None);
+        }
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        let names = |ctl: &Control| -> String {
+            let list = ctl.hub.list();
+            let names: Vec<String> = list.iter().map(|s| s.group().name).collect();
+            names.join(" ")
+        };
+        let selected = |ctl: &Control| ctl.hub.list()[ctl.ui.cursor].group().name;
+        assert_eq!(names(&ctl), "shop shop-auth shop-ui billing");
+        // At the top level the family moves as a whole.
+        ctl.ui.cursor = 3;
+        ctl.sync();
+        run(&mut ctl, "band:-1");
+        assert_eq!(names(&ctl), "billing shop shop-auth shop-ui");
+        assert_eq!((ctl.ui.cursor, selected(&ctl).as_str()), (0, "billing"));
+        run(&mut ctl, "band:-1");
+        assert_eq!(names(&ctl), "billing shop shop-auth shop-ui", "the first");
+        run(&mut ctl, "band:1");
+        assert_eq!(names(&ctl), "shop shop-auth shop-ui billing");
+        assert_eq!(selected(&ctl), "billing");
+        // Nested: only among the worktrees of the same parent.
+        ctl.ui.cursor = 2;
+        ctl.sync();
+        run(&mut ctl, "band:-1");
+        assert_eq!(names(&ctl), "shop shop-ui shop-auth billing");
+        assert_eq!((ctl.ui.cursor, selected(&ctl).as_str()), (1, "shop-ui"));
+        run(&mut ctl, "band:-1");
+        assert_eq!(
+            names(&ctl),
+            "shop shop-ui shop-auth billing",
+            "not past shop"
+        );
     }
 
     #[test]

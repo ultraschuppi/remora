@@ -720,6 +720,13 @@ fn moved(items: &[Item], c: usize, step: i32) -> Option<usize> {
     (to != c).then_some(to)
 }
 
+/// Whether the band of the worktree of the tile at `c` can move a place toward `step`.
+fn band_moves(items: &[Item], c: usize, step: i32) -> bool {
+    items.get(c).is_some_and(|here| {
+        crate::board::band_moved(&crate::board::bands(items), &here.group.key, step).is_some()
+    })
+}
+
 /// The keys of an open line: every other key is text.
 fn line_keys(input: &Input, model: &str) -> Vec<Hint> {
     let paste = hint("ctrl+v", "paste", 2);
@@ -2305,6 +2312,7 @@ impl Ui {
         let terminals = terminals_beside(items, c);
         let bare = !all && items.get(c).is_some_and(|i| i.state == State::Dormant);
         let in_worktree = all || items.get(c).is_some_and(|i| !i.group.key.is_empty());
+        let band = all || band_moves(items, c, -1) || band_moves(items, c, 1);
         let (open_key, next_key, find_key) = match all {
             true => ("enter, h", "j, tab", "f, /"),
             false => ("enter", "j", "f"),
@@ -2325,6 +2333,9 @@ impl Ui {
             keys.push(hint("x", "off the board", 2));
             keys.push(hint(find_key, "find", 1));
             keys.push(hint("p", "parent", 3));
+            if band {
+                keys.push(hint("shift+up/down", "move worktree", 3));
+            }
         } else {
             keys.push(hint(open_key, "open", 0));
             keys.push(hint(next_key, next, 0));
@@ -2336,6 +2347,9 @@ impl Ui {
                 keys.push(hint("s", "side by side", 2));
                 let does = if all { "move in its worktree" } else { "move" };
                 keys.push(hint("shift+left/right", does, 3));
+            }
+            if band {
+                keys.push(hint("shift+up/down", "move worktree", 3));
             }
             keys.push(hint("b", "back", 4));
             keys.push(hint("n", "shell", 1));
@@ -2911,6 +2925,11 @@ impl Ui {
                     return Effect::Move(cursor, step);
                 }
             }
+            // The band goes; the selection stays on the tile, wherever it ends up (the
+            // host's list says where).
+            Cmd::MoveBand(step) if band_moves(items, cursor, step) => {
+                return Effect::MoveBand(cursor, step);
+            }
             Cmd::Down => self.cursor = row(true).unwrap_or(cursor),
             // A worktree without a terminal has nothing to zoom into: opening it starts a
             // shell there.
@@ -3432,6 +3451,41 @@ mod tests {
             overview_cmd(&Key::Named(NamedKey::ArrowRight), true),
             Cmd::Move(1)
         );
+    }
+
+    #[test]
+    fn shift_up_and_down_move_a_band_only_where_there_is_a_place_to_go() {
+        let items = board(&[("shop", 0, 2), ("shop-auth", 1, 1), ("billing", 0, 0)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        // The band goes; where the tile ends up is the host's to say.
+        ui.cursor = 3;
+        let effect = ui.apply(Cmd::MoveBand(-1), &items, 1200.0, 800.0, 0);
+        assert_eq!((effect, ui.cursor), (Effect::MoveBand(3, -1), 3));
+        assert_eq!(
+            ui.apply(Cmd::MoveBand(1), &items, 1200.0, 800.0, 0),
+            Effect::None,
+            "the last band"
+        );
+        // A worktree alone under its parent has nowhere to go, and is not offered it.
+        ui.cursor = 2;
+        assert_eq!(
+            ui.apply(Cmd::MoveBand(-1), &items, 1200.0, 800.0, 0),
+            Effect::None
+        );
+        assert!(!keys_of(&ui.bottom(&items).hints).contains(&"shift+up/down"));
+        // A worktree without a terminal moves too.
+        ui.cursor = 3;
+        assert!(keys_of(&ui.bottom(&items).hints).contains(&"shift+up/down"));
+        ui.cursor = 0;
+        assert!(keys_of(&ui.bottom(&items).hints).contains(&"shift+up/down"));
+        // Shift makes up and down move the band; without it the selection.
+        use crate::keys::overview_cmd;
+        use winit::keyboard::{Key, NamedKey};
+        let up = Key::Named(NamedKey::ArrowUp);
+        assert_eq!(overview_cmd(&up, true), Cmd::MoveBand(-1));
+        assert_eq!(overview_cmd(&up, false), Cmd::Up);
+        let down = Key::Named(NamedKey::ArrowDown);
+        assert_eq!(overview_cmd(&down, true), Cmd::MoveBand(1));
     }
 
     #[test]
