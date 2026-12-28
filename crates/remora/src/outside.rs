@@ -247,25 +247,33 @@ fn system32(program: &str) -> std::process::Command {
     command
 }
 
-/// The security id of the user remora runs as, from `whoami`.
+/// The user remora runs as: its name and security id, from `whoami`.
 #[cfg(windows)]
-fn user_sid() -> Result<String, String> {
+fn this_user() -> Result<(String, String), String> {
     let out = system32("whoami.exe")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|e| format!("whoami: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    text.split(',')
-        .map(|field| field.trim().trim_matches('"'))
-        .find(|field| field.starts_with("S-1-"))
-        .filter(|sid| sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        .map(str::to_string)
-        .ok_or_else(|| "whoami did not name this user".to_string())
+    let fields: Vec<&str> = text
+        .trim()
+        .split("\",\"")
+        .map(|field| field.trim_matches('"'))
+        .collect();
+    match fields.as_slice() {
+        [name, sid]
+            if sid.starts_with("S-1-")
+                && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
+        {
+            Ok((name.to_string(), sid.to_string()))
+        }
+        _ => Err("whoami did not name this user".into()),
+    }
 }
 
-/// The access rules on a file as `icacls` lists them, one a line.
+/// The access rules on a file as `icacls` lists them: who, and what (`(F)`, `(I)(RX)`).
 #[cfg(windows)]
-pub fn rules(path: &Path) -> Result<Vec<String>, String> {
+pub fn rules(path: &Path) -> Result<Vec<(String, String)>, String> {
     let out = system32("icacls.exe")
         .arg(path)
         .output()
@@ -274,29 +282,57 @@ pub fn rules(path: &Path) -> Result<Vec<String>, String> {
         return Err("icacls could not read its rights".into());
     }
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    Ok(text
-        .lines()
-        .filter(|l| l.contains(":("))
-        .map(|l| l.trim().to_string())
-        .collect())
+    let shown = path.display().to_string();
+    let mut rules = Vec::new();
+    for (i, line) in text.lines().filter(|l| l.contains(":(")).enumerate() {
+        // The first rule follows the file's name on the same line.
+        let line = match i {
+            0 => line
+                .strip_prefix(shown.as_str())
+                .ok_or("icacls listed another file")?,
+            _ => line,
+        };
+        let at = line.rfind(":(").unwrap_or(0);
+        rules.push((
+            line[..at].trim().to_string(),
+            line[at + 1..].trim().to_string(),
+        ));
+    }
+    Ok(rules)
 }
 
+/// Makes a file this user's alone: inherited rules gone, this user's own rule full
+/// control, and every other rule taken away. A file made by an elevated program, for
+/// example, starts with rules of its own for the system and administrators, which no
+/// inheritance brought. Then checked: exactly that one rule must be left.
 #[cfg(windows)]
 fn only_this_user(path: &Path) -> Result<(), String> {
-    let sid = user_sid()?;
-    let out = system32("icacls.exe")
-        .arg(path)
-        .args(["/inheritance:r", "/grant:r", &format!("*{sid}:F")])
-        .output()
-        .map_err(|e| format!("icacls: {e}"))?;
-    if !out.status.success() {
-        return Err("icacls could not make it this user's alone".into());
+    let (me, sid) = this_user()?;
+    let icacls = |args: &[&str]| -> Result<(), String> {
+        let out = system32("icacls.exe")
+            .arg(path)
+            .args(args)
+            .output()
+            .map_err(|e| format!("icacls: {e}"))?;
+        match out.status.success() {
+            true => Ok(()),
+            false => Err("icacls could not make it this user's alone".into()),
+        }
+    };
+    icacls(&["/inheritance:r", "/grant:r", &format!("*{sid}:F")])?;
+    for (who, _) in rules(path)? {
+        if !who.eq_ignore_ascii_case(&me) {
+            icacls(&["/remove", &who])?;
+        }
     }
-    // Checked, not trusted: one rule, none inherited.
+    // Checked, not trusted.
     let rules = rules(path)?;
     match rules.as_slice() {
-        [one] if one.ends_with(":(F)") && !one.contains("(I)") => Ok(()),
-        _ => Err(format!("others may still read it: {}", rules.join("; "))),
+        [(who, what)] if who.eq_ignore_ascii_case(&me) && what == "(F)" => Ok(()),
+        _ => {
+            let listed: Vec<String> = rules.iter().map(|(w, r)| format!("{w}:{r}")).collect();
+            Err(format!("others may still read it: {}", listed.join("; ")))
+        }
     }
 }
 
@@ -402,7 +438,21 @@ mod tests {
             // One rule, for this user; none inherited from the folder.
             let rules = rules(&file).unwrap();
             assert_eq!(rules.len(), 1, "{rules:?}");
-            assert!(rules[0].ends_with(":(F)") && !rules[0].contains("(I)"));
+            assert_eq!(rules[0].1, "(F)", "{rules:?}");
+            // A file with rules of its own for others, as an elevated program's files
+            // have: those go too. Here, the local group of all users may read it.
+            let shared = dir.join("shared");
+            std::fs::write(&shared, b"x").unwrap();
+            let granted = system32("icacls.exe")
+                .arg(&shared)
+                .args(["/grant", "*S-1-5-32-545:R"])
+                .output()
+                .unwrap();
+            assert!(granted.status.success());
+            let before = super::rules(&shared).unwrap();
+            assert!(before.iter().any(|(_, what)| what == "(R)"), "{before:?}");
+            restrict(&shared).unwrap();
+            assert_eq!(super::rules(&shared).unwrap().len(), 1);
         }
         // A file written before, as `instance.json` is, made this user's alone after.
         let plain = dir.join("plain");

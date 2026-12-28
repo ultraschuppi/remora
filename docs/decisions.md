@@ -850,11 +850,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
       changed address or login cuts off the views that came in by the outside door.
     - **Readable only by the user.** `web-key` is made empty, restricted, checked, and
       only then given the key, so it is never readable by others, not even for a moment.
-      On unix: mode 0600. On Windows, `icacls` replaces the folder's inherited rights
-      with one rule, the user's own SID (from `whoami /user`), full control; then
-      `icacls` lists the rules again, and anything but that one rule is a failure.
-      Both are run from System32 by full path, never through PATH. If any step fails,
-      the file is removed and the key is not kept. `instance.json`, which holds the key
+      On unix: mode 0600. On Windows, `icacls` drops the folder's inherited rights,
+      grants the user's own SID (from `whoami /user`) full control, and removes every
+      other rule by name: a file an elevated program makes starts with rules of its own
+      for the system and administrators, which no inheritance brought (CI's runner
+      showed it). Then `icacls` lists the rules again, and anything but that one rule is
+      a failure. Both are run from System32 by full path, never through PATH. If any
+      step fails, the file is removed and the key is not kept. `instance.json`, which holds the key
       for `ctl`, is made the user's alone the same way while an address is set; if that
       fails the outside address stays off, and `ctl` works as today. Administrators can
       still take any file; that is outside what a program can stop.

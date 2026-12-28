@@ -100,6 +100,10 @@ fn ctl_post(host: &str, key: &str, extra: &str) -> String {
     )
 }
 
+/// A path every remora serves, its page built or not (CI tests do not build it). A
+/// refusal comes before any path is looked at.
+const PAGE: &str = "/favicon.png";
+
 const OK: &str = "HTTP/1.1 200 OK";
 const UP: &str = "HTTP/1.1 101 Switching Protocols";
 const NO: &str = "HTTP/1.1 403 Forbidden";
@@ -111,11 +115,11 @@ fn local_table(web: &Web) -> Vec<(String, &'static str)> {
     let here = format!("127.0.0.1:{port}");
     let origin = format!("Origin: http://{here}\r\n");
     vec![
-        (get("/", &format!("Host: {here}\r\n")), OK),
-        (get("/", &format!("Host: localhost:{port}\r\n")), OK),
-        (get("/", "Host: evil.example\r\n"), NO),
-        (get("/", &format!("Host: {HOST}\r\n")), NO),
-        (get("/", ""), NO),
+        (get(PAGE, &format!("Host: {here}\r\n")), OK),
+        (get(PAGE, &format!("Host: localhost:{port}\r\n")), OK),
+        (get(PAGE, "Host: evil.example\r\n"), NO),
+        (get(PAGE, &format!("Host: {HOST}\r\n")), NO),
+        (get(PAGE, ""), NO),
         (
             get(
                 "/ws",
@@ -178,12 +182,12 @@ fn without_an_address_the_checks_are_what_they_always_were() {
         ws_headers(&web.key())
     );
     assert_eq!(raw(web.port, &get("/ws", &through)), NO);
-    assert_eq!(raw(web.port, &get("/", &through)), NO);
+    assert_eq!(raw(web.port, &get(PAGE, &through)), NO);
     // A proxy's headers on a request to the listener's own name: no matter, as today.
     let here = format!("Host: 127.0.0.1:{}\r\n", web.port);
     let forwarded = format!("{here}X-Forwarded-Host: {HOST}\r\nX-Forwarded-For: 10.0.0.9\r\n");
-    assert_eq!(raw(web.port, &get("/", &forwarded)), OK);
-    let wrong = answer(web.port, &get("/", "Host: evil.example\r\n"));
+    assert_eq!(raw(web.port, &get(PAGE, &forwarded)), OK);
+    let wrong = answer(web.port, &get(PAGE, "Host: evil.example\r\n"));
     assert!(wrong.ends_with("wrong host") && !wrong.contains("X-Remora"));
 }
 
@@ -215,7 +219,7 @@ fn with_an_address_a_proxys_header_at_remoras_own_door_is_refused() {
     let origin = format!("Origin: http://{here}\r\n");
     for header in PROXY {
         let h = format!("{header}\r\n");
-        let page = get("/", &format!("Host: {here}\r\n{h}"));
+        let page = get(PAGE, &format!("Host: {here}\r\n{h}"));
         assert_eq!(raw(web.port, &page), NO, "{header}");
         let ws = get(
             "/ws",
@@ -243,7 +247,7 @@ fn by_the_outside_door_only_its_host_origin_login_and_the_key_get_in() {
     assert_eq!(web.outside_port(), Some(door));
     let key = web.key();
     let ws = |headers: String| raw(door, &get("/ws", &headers));
-    let page = |headers: String| raw(door, &get("/", &headers));
+    let page = |headers: String| raw(door, &get(PAGE, &headers));
     let origin = format!("Origin: {ORIGIN}\r\n");
     // The way in: the page, and the view with its key.
     assert_eq!(page(through(LOGIN)), OK);
@@ -311,7 +315,7 @@ fn by_the_outside_door_only_its_host_origin_login_and_the_key_get_in() {
     assert_eq!(page(format!("{}Host: {HOST}\r\n", through(LOGIN))), NO);
     assert_eq!(page(format!("Tailscale-User-Login: {LOGIN}\r\n")), NO);
     // Every refusal is marked and says nothing of why.
-    let refused = answer(door, &get("/", &through("you@example.com")));
+    let refused = answer(door, &get(PAGE, &through("you@example.com")));
     assert!(refused.contains("X-Remora: refused"), "{refused}");
     assert!(refused.ends_with("\r\n\r\nrefused"), "{refused}");
 }
@@ -328,7 +332,7 @@ fn by_the_outside_door_a_local_host_gets_nothing_even_with_the_key() {
         format!("localhost:{}", web.port),
     ] {
         let with = format!("Host: {here}\r\nTailscale-User-Login: {LOGIN}\r\n");
-        assert_eq!(raw(door, &get("/", &with)), NO, "{here}");
+        assert_eq!(raw(door, &get(PAGE, &with)), NO, "{here}");
         let ws = format!("{with}Origin: http://{here}\r\n{}", ws_headers(&key));
         assert_eq!(raw(door, &get("/ws", &ws)), NO, "{here}");
         let login = format!("Tailscale-User-Login: {LOGIN}\r\n");
@@ -345,7 +349,7 @@ fn a_request_marked_as_public_is_refused_whatever_the_mark_says() {
     let key = web.key();
     for mark in ["?1", "?0", "0", "false", ""] {
         let marked = format!("{}Tailscale-Funnel-Request: {mark}\r\n", through(LOGIN));
-        assert_eq!(raw(door, &get("/", &marked)), NO, "{mark}");
+        assert_eq!(raw(door, &get(PAGE, &marked)), NO, "{mark}");
         let ws = format!("{marked}Origin: {ORIGIN}\r\n{}", ws_headers(&key));
         assert_eq!(raw(door, &get("/ws", &ws)), NO, "{mark}");
     }
@@ -376,7 +380,7 @@ fn forwarded_headers_decide_nothing_by_the_outside_door() {
     );
     // They do not make a foreign Host the address.
     let foreign = format!("Host: evil.example\r\nTailscale-User-Login: {LOGIN}\r\n{forwarded}");
-    assert_eq!(raw(door, &get("/", &foreign)), NO);
+    assert_eq!(raw(door, &get(PAGE, &foreign)), NO);
     // Nor stand in for the Origin.
     let ws = format!(
         "{}X-Forwarded-Host: {HOST}\r\n{}",
@@ -386,7 +390,7 @@ fn forwarded_headers_decide_nothing_by_the_outside_door() {
     assert_eq!(raw(door, &get("/ws", &ws)), NO);
     // Serve's own X-Forwarded-For takes nothing away either.
     let served = format!("{}X-Forwarded-For: 10.0.0.9\r\n", through(LOGIN));
-    assert_eq!(raw(door, &get("/", &served)), OK);
+    assert_eq!(raw(door, &get(PAGE, &served)), OK);
 }
 
 #[test]
@@ -447,7 +451,7 @@ fn a_taken_outside_port_leaves_the_address_off_and_all_here_working() {
     assert!(said["said"].as_str().unwrap().contains(LOGIN), "{said}");
     assert!(!said["said"].as_str().unwrap().contains("#k="), "{said}");
     assert_eq!(web.outside_port(), Some(port));
-    assert_eq!(raw(port, &get("/", &through(LOGIN))), OK);
+    assert_eq!(raw(port, &get(PAGE, &through(LOGIN))), OK);
 }
 
 /// A browser view's socket, opened by `port` (a door or the proxy) with this Host,
