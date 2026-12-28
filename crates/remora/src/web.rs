@@ -19,8 +19,8 @@ use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
 use winit::window::{Window, WindowId};
 
 use crate::board::{
-    copy_text, items, paste_bytes, window_title, Badge, Cmd, Effect, Group, Item, Other, State,
-    Tile, Tone,
+    copy_text, items, paste_bytes, tab_name, tab_title, Badge, Cmd, Effect, Group, Item, Other,
+    State, Tile, Tone,
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
@@ -726,6 +726,28 @@ impl App {
         if watching != self.watching && self.send(&format!("watch {watching}")) {
             self.watching = watching;
         }
+        self.retitle();
+    }
+
+    /// Names the tab: who needs you, then the selected session (`board::tab_title`). Set
+    /// where the board or the selection changes, and only when the name did.
+    fn retitle(&mut self) {
+        let title = {
+            let board = self.board.borrow();
+            let states: Vec<State> = board.mirrors.iter().map(|m| m.state).collect();
+            let tiles = items(&board.mirrors);
+            let at = self
+                .selected
+                .and_then(|id| board.mirrors.iter().position(|m| m.id == id));
+            let name = at.and_then(|i| tiles.get(i)).map(tab_name);
+            tab_title(&states, name)
+        };
+        if title != self.title {
+            if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+                document.set_title(&title);
+            }
+            self.title = title;
+        }
     }
 
     fn apply(&mut self, cmd: Cmd) {
@@ -891,18 +913,6 @@ impl ApplicationHandler<()> for App {
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
         self.heard();
-        // The tab's name counts who waits, so it shows while another tab is in front.
-        let title = {
-            let board = self.board.borrow();
-            let states: Vec<State> = board.mirrors.iter().map(|m| m.state).collect();
-            window_title(&states)
-        };
-        if title != self.title {
-            if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-                document.set_title(&title);
-            }
-            self.title = title;
-        }
         let pasted = self.pasted.borrow_mut().take();
         // An open line takes the paste: a link for `l`, say.
         let pasted = pasted.filter(|text| !self.ui.paste(text));
