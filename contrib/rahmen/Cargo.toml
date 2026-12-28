@@ -7,6 +7,7 @@ publish = false
 description = "Shows remora's board on an e-paper panel, through a rahmen server"
 
 [dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 # For one test: the tiles from the list remora really gives.

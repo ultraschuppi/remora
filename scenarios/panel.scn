@@ -1,0 +1,56 @@
+# What `contrib/rahmen` puts on an e-paper panel: every word of "Your turn", agents at work,
+# and pull requests nobody has to touch. All names are made up.
+#
+# Image of the board:  remora shot --scenario scenarios/panel.scn --at 30000 --out panel.png
+# The tiles for it: the test `the_panel_scenario_shows_every_kind_of_line` in contrib/rahmen.
+#
+# `coupons` asks after 12 s and `typo` is done after 16 s, so that a sender that looked
+# before sees them begin and says since when.
+
+session coupons 60x10
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/coupons"}
+branch feat/coupons
+@0 \e[1m> plan the coupon codes\e[0m\n\n
+^+12000 {"hook_event_name":"PreToolUse","tool_name":"ExitPlanMode","cwd":"/home/me/src/shop-wt/coupons"}
+@+0 Ready to code? Here is the plan.\n
+
+session typo 60x10
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/docs-wt/typo"}
+branch fix/typo
+@0 \e[1m> fix the typos in the guide\e[0m\n\n
+^+16000 {"hook_event_name":"Stop","cwd":"/home/me/src/docs-wt/typo"}
+@+0 Fixed four typos.\n
+
+session watch 60x10
+^0 {"hook_event_name":"Stop","background":1,"cwd":"/home/me/src/shop-wt/watch"}
+branch feat/watch
+@0 \e[1m> watch the build\e[0m\n\nWatching it every five minutes.\n
+
+session search 60x10
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/search"}
+branch feat/search-ranking
+%0 {"number":43,"state":"open","checks":"failing","counts":{"passed":24,"failed":2},"repo":"owner/shop"}
+@0 $ \n
+
+session invoices 60x10
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/invoices"}
+branch feat/invoices
+%0 {"number":42,"state":"open","checks":"passing","counts":{"passed":26},"review":"approved","repo":"owner/shop"}
+@0 $ \n
+
+session cart 60x10
+^0 {"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/home/me/src/shop-wt/cart"}
+branch feat/cart
+%0 {"number":41,"state":"open","checks":"pending","counts":{"passed":19,"pending":7},"repo":"owner/shop"}
+@0 \e[1m> keep the cart between visits\e[0m\n\nRunning the tests.\n
+
+session header 60x10
+^0 {"hook_event_name":"PreToolUse","tool_name":"Edit","cwd":"/home/me/src/shop-wt/header"}
+branch feat/header
+@0 \e[1m> make the header sticky\e[0m\n\nEditing the styles.\n
+
+session badges 60x10
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/badges"}
+branch feat/cart-badges
+%0 {"number":44,"state":"draft","base":"feat/cart","checks":"failing","counts":{"passed":20,"failed":6},"repo":"owner/shop"}
+@0 $ \n

@@ -1,16 +1,19 @@
 //! From remora's list to rahmen's tiles. Nothing here touches the network or the clock:
 //! the same list gives the same tiles, so a tile is only sent again when it changed.
 //!
-//! What leaves the machine: names of repositories, worktrees and branches, for a terminal
-//! outside a repository its folder's name, states, pull request numbers and counts. Never
-//! a terminal's title or note, which can carry text from a conversation.
+//! What leaves the machine: names of worktrees and branches, for a terminal outside a
+//! repository its folder's name, states, pull request numbers and counts, times. Never
+//! a terminal's title, and of its note only which of the words in `why` it stands for: a
+//! note can carry text from a conversation.
+
+use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
 /// How the tiles are to look and what they may say.
 #[derive(Clone, Debug)]
 pub struct Look {
-    /// Keys are `<prefix>.waits`, `.sessions`, `.prs` and `.watch.1`.
+    /// Keys are `<prefix>.turn`, `.working` and `.prs`.
     pub prefix: String,
     /// Lines as plain text, for a rahmen that does not know lines with cells yet.
     pub plain: bool,
@@ -37,6 +40,14 @@ impl Default for Look {
 /// A rahmen that knows only plain lines keeps this many and cuts the rest without a word.
 const PLAIN_LINES: usize = 8;
 
+/// An agent that works without a report or output for this long may hang. remora itself
+/// says "quiet" from 5 minutes on, which a long build reaches too.
+const QUIET_MINUTES: u64 = 20;
+
+/// Since when each line of "Your turn" stands there, as text, by its id (`turn_ids`).
+/// A line that is missing here is shown without a time.
+pub type Times = HashMap<String, String>;
+
 /// One tile as rahmen takes it: `PUT /api/tiles/<key>` with `body`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
@@ -50,9 +61,8 @@ enum State {
     NeedsYou,
     Unseen,
     Working,
+    /// Idle, ended, a worktree without a terminal, and any word a later remora adds.
     Idle,
-    Ended,
-    Dormant,
 }
 
 impl State {
@@ -61,33 +71,40 @@ impl State {
             "needs-you" => State::NeedsYou,
             "unseen" => State::Unseen,
             "working" => State::Working,
-            "idle" => State::Idle,
-            "ended" => State::Ended,
-            // A worktree without a terminal, and any word a later remora adds.
-            _ => State::Dormant,
+            _ => State::Idle,
         }
     }
+}
 
-    /// rahmen's mark for it: only what wants the user's eye gets one.
-    fn mark(self) -> Option<&'static str> {
-        match self {
-            State::NeedsYou => Some("problem"),
-            State::Unseen => Some("warning"),
-            State::Working => Some("busy"),
-            _ => None,
-        }
+/// Why an agent waits, from remora's note: one of these words and never the note itself,
+/// so that nothing a later remora writes there leaves the machine.
+fn why(note: &str) -> &'static str {
+    match note {
+        "question" => "question",
+        "plan" => "plan",
+        "input" => "input",
+        "interrupted" => "cut off",
+        "stopped with an error" => "error",
+        _ if note.starts_with("permission") => "allow?",
+        _ => "waits",
     }
+}
 
-    fn word(self) -> &'static str {
-        match self {
-            State::NeedsYou => "waits",
-            State::Unseen => "unseen",
-            State::Working => "working",
-            State::Idle => "idle",
-            State::Ended => "ended",
-            State::Dormant => "",
-        }
-    }
+/// Whether the note of a working agent says that nothing came from it for a long time
+/// (`quiet 25m`, also after the name of a tool).
+fn long_quiet(note: &str) -> bool {
+    note.rsplit_once("quiet ")
+        .and_then(|(_, time)| time.strip_suffix('m')?.parse::<u64>().ok())
+        .is_some_and(|minutes| minutes >= QUIET_MINUTES)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Terminal {
+    state: State,
+    why: &'static str,
+    quiet: bool,
+    /// Its last turn ended, but something it started still runs.
+    background: bool,
 }
 
 /// A pull request as `remora ctl list --json` gives it under `pr`.
@@ -97,14 +114,14 @@ struct Pr {
     repo: Option<String>,
     draft: bool,
     checks: String,
-    passed: u64,
-    total: u64,
+    failed: u64,
+    pending: u64,
     review: String,
     conflict: bool,
     ready: bool,
+    auto_merge: bool,
     base: Option<String>,
     turn: Option<String>,
-    comments: Option<u64>,
     /// The branch it is of: the worktree's.
     branch: Option<String>,
 }
@@ -114,21 +131,27 @@ struct Pr {
 struct Worktree {
     key: String,
     name: String,
-    branch: Option<String>,
-    repo: Option<String>,
-    /// Number and state of each terminal; a worktree without one has none.
-    terminals: Vec<(u64, State)>,
+    /// A worktree without a terminal has none.
+    terminals: Vec<Terminal>,
     /// Open or draft only.
     pr: Option<Pr>,
 }
 
 impl Worktree {
     fn state(&self) -> State {
-        self.terminals
-            .iter()
-            .map(|(_, s)| *s)
-            .min()
-            .unwrap_or(State::Dormant)
+        let states = self.terminals.iter().map(|t| t.state);
+        states.min().unwrap_or(State::Idle)
+    }
+
+    fn in_state(&self, state: State) -> impl Iterator<Item = &Terminal> {
+        self.terminals.iter().filter(move |t| t.state == state)
+    }
+
+    fn name(&self, look: &Look) -> String {
+        match look.short {
+            true => initials(&self.name),
+            false => self.name.clone(),
+        }
     }
 }
 
@@ -138,45 +161,43 @@ fn worktrees(list: &Value) -> Vec<Worktree> {
         let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_string);
         let group = &s["group"];
         let key = group["key"].as_str().unwrap_or("").to_string();
-        let state = State::parse(s["state"].as_str().unwrap_or(""));
-        let branch = text(&group["branch"]);
         let at = match all.iter().position(|w| w.key == key) {
             Some(at) => at,
             None => {
                 all.push(Worktree {
-                    key: key.clone(),
+                    key,
                     name: text(&group["name"]).unwrap_or_else(|| "elsewhere".into()),
-                    branch: branch.clone(),
-                    repo: text(&group["repo"]),
                     terminals: Vec::new(),
                     pr: None,
                 });
                 all.len() - 1
             }
         };
-        if state != State::Dormant {
-            all[at]
-                .terminals
-                .push((s["id"].as_u64().unwrap_or(0), state));
-        }
+        let note = s["note"].as_str().unwrap_or("");
+        all[at].terminals.push(Terminal {
+            state: State::parse(s["state"].as_str().unwrap_or("")),
+            why: why(note),
+            quiet: long_quiet(note),
+            background: s["background"].as_bool().unwrap_or(false),
+        });
         let pr = &s["pr"];
         let open = matches!(pr["state"].as_str(), Some("open" | "draft"));
         if let Some(number) = pr["number"].as_u64().filter(|_| open) {
-            let count = |key: &str| pr["counts"][key].as_u64().unwrap_or(0);
+            let flag = |key: &str| pr[key].as_bool().unwrap_or(false);
             all[at].pr = Some(Pr {
                 number,
                 repo: text(&pr["repo"]),
                 draft: pr["state"] == "draft",
                 checks: pr["checks"].as_str().unwrap_or("none").to_string(),
-                passed: count("passed"),
-                total: count("passed") + count("failed") + count("pending"),
+                failed: pr["counts"]["failed"].as_u64().unwrap_or(0),
+                pending: pr["counts"]["pending"].as_u64().unwrap_or(0),
                 review: pr["review"].as_str().unwrap_or("none").to_string(),
-                conflict: pr["conflict"].as_bool().unwrap_or(false),
-                ready: pr["ready"].as_bool().unwrap_or(false),
+                conflict: flag("conflict"),
+                ready: flag("ready"),
+                auto_merge: flag("auto_merge"),
                 base: text(&pr["base"]),
                 turn: text(&pr["turn"]),
-                comments: pr["comments"].as_u64(),
-                branch,
+                branch: text(&group["branch"]),
             });
         }
     }
@@ -216,7 +237,7 @@ impl Cell {
         }
     }
 
-    /// Most urgent first, like `State`.
+    /// Most urgent first.
     fn rank(&self) -> u8 {
         match self.state {
             Some("problem") => 0,
@@ -247,7 +268,6 @@ struct Line {
     text: String,
     cells: Vec<Cell>,
     indent: u8,
-    head: bool,
 }
 
 impl Line {
@@ -258,40 +278,32 @@ impl Line {
         }
     }
 
-    fn head(text: impl Into<String>) -> Line {
-        Line {
-            text: text.into(),
-            head: true,
-            ..Line::default()
-        }
-    }
-
     fn to_json(&self, plain: bool) -> Value {
         // rahmen takes 160 characters a line; a name is far from that.
         let cut = |t: &str| t.chars().take(160).collect::<String>();
         if plain {
-            let said: Vec<&str> = self
-                .cells
+            // Plain lines have no marks: every cell but one says in words what it means.
+            let word = |c: &Cell| match (c.state, c.value.as_str()) {
+                (Some("busy"), "") => "working".to_string(),
+                (_, value) => value.to_string(),
+            };
+            let said: Vec<String> = self.cells.iter().map(word).collect();
+            let said: Vec<&str> = said
                 .iter()
-                .map(|c| c.value.as_str())
-                .filter(|v| !v.is_empty() && *v != "-")
+                .map(String::as_str)
+                .filter(|v| !v.is_empty())
                 .collect();
             // rahmen takes spaces off the start of a line, so an indent has to be a sign.
             let lead = match self.indent {
                 0 => String::new(),
                 n => format!("{} ", "-".repeat(n as usize)),
             };
-            return json!(cut(&match (self.head, said.is_empty()) {
-                (true, _) => format!("{}:", self.text),
-                (false, true) => format!("{lead}{}", self.text),
-                (false, false) => format!("{lead}{}: {}", self.text, said.join(", ")),
+            return json!(cut(&match said.is_empty() {
+                true => format!("{lead}{}", self.text),
+                false => format!("{lead}{}: {}", self.text, said.join(", ")),
             }));
         }
         let mut v = json!({ "text": cut(&self.text) });
-        if self.head {
-            v["head"] = json!(true);
-            return v;
-        }
         if !self.cells.is_empty() {
             v["cells"] = self.cells.iter().take(3).map(Cell::to_json).collect();
         }
@@ -302,210 +314,274 @@ impl Line {
     }
 }
 
-fn list_tile(key: String, label: &str, lines: &[Line], summary: String, look: &Look) -> Tile {
+/// A list as a tile. How many there are stands in the label, so it is right however many
+/// lines the panel has room for; the panel itself says how many it left out.
+fn list_tile(key: &str, label: String, lines: Vec<Line>, summary: String, look: &Look) -> Tile {
+    let lines: Vec<Value> = fit(lines, look.lines)
+        .iter()
+        .map(|l| l.to_json(look.plain))
+        .collect();
     let mut body = json!({
-        "kind": "list", "label": label,
-        "lines": lines.iter().map(|l| l.to_json(look.plain)).collect::<Vec<_>>(),
+        "kind": "list", "label": label, "lines": lines,
         "valid_minutes": look.valid_minutes,
     });
     if !look.plain {
         body["summary"] = json!(summary.chars().take(60).collect::<String>());
     }
-    Tile { key, body }
+    Tile {
+        key: format!("{}.{key}", look.prefix),
+        body,
+    }
 }
 
-/// Keeps a list within `max` lines; what is left out is said in the last one.
+/// Keeps a list within `max` lines; only then the last one says what is left out.
 fn fit(mut lines: Vec<Line>, max: usize) -> Vec<Line> {
     let max = max.max(2);
     if lines.len() > max {
-        let left = lines.iter().skip(max - 1).filter(|l| !l.head).count();
+        let left = lines.len() - (max - 1);
         lines.truncate(max - 1);
-        // A heading is never the last thing before the count.
-        while lines.last().is_some_and(|l| l.head) {
-            lines.pop();
-        }
         lines.push(Line::text(format!("+ {left} more")));
     }
     lines
 }
 
-/// How many terminals wait for the user.
-fn waits(all: &[Worktree], look: &Look) -> Tile {
-    let n = all
-        .iter()
-        .flat_map(|w| &w.terminals)
-        .filter(|(_, s)| *s == State::NeedsYou)
-        .count();
-    let mut body = json!({
-        "kind": "number", "label": "Waiting for you", "value": n,
-        "valid_minutes": look.valid_minutes,
-    });
-    // Every rahmen takes a state here, and one that knows it keeps the last: always said.
-    body["state"] = json!(if n > 0 { "problem" } else { "ok" });
-    if !look.plain {
-        body["summary"] = json!(match n {
-            0 => "nobody waits".to_string(),
-            n => format!("{n} waiting"),
-        });
-    }
-    Tile {
-        key: format!("{}.waits", look.prefix),
-        body,
+/// Whose move an open pull request is, as far as its state says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    /// Nobody's in particular.
+    None,
+    /// An agent could go on with it: the user's only when none does.
+    Agent,
+    /// Only a person can.
+    Person,
+}
+
+/// The most pressing thing about a pull request, as remora's own short badge picks it,
+/// and whose move it is. Red stays with an agent that waits.
+fn pr_says(pr: &Pr) -> (Cell, Move) {
+    let counted = |n: u64, word: &str, without: &str| match n {
+        0 => without.to_string(),
+        n => format!("{n} {word}"),
+    };
+    let cell = |state, value: &str| Cell::new(state, value);
+    let approved = pr.review == "approved" || pr.ready;
+    match pr.turn.as_deref() {
+        _ if pr.conflict => (cell(Some("warning"), "conflict"), Move::Agent),
+        _ if pr.review == "changes" => (cell(Some("warning"), "changes"), Move::Agent),
+        Some("asks") => (cell(Some("warning"), "asks you"), Move::Person),
+        _ if pr.checks == "failing" => {
+            let said = counted(pr.failed, "fail", "failing");
+            (Cell::new(Some("warning"), said), Move::Agent)
+        }
+        _ if pr.checks == "pending" => {
+            let said = counted(pr.pending, "left", "running");
+            (Cell::new(Some("busy"), said), Move::None)
+        }
+        _ if pr.draft => (cell(None, "draft"), Move::None),
+        _ if pr.auto_merge => (cell(None, "auto"), Move::None),
+        _ if approved && pr.checks == "passing" => (cell(Some("ok"), "merge"), Move::Person),
+        _ if approved => (cell(Some("ok"), "approved"), Move::None),
+        Some("points") => (cell(None, "points"), Move::None),
+        Some("waiting") => (cell(None, "review"), Move::None),
+        _ if pr.checks == "passing" => (cell(Some("ok"), "passed"), Move::None),
+        _ => (Cell::default(), Move::None),
     }
 }
 
-/// One line per worktree, the ones that want the user first. Under a heading per
-/// repository when there is more than one. When the lines run out the quietest
-/// worktrees are left out first, whichever repository they are of.
-fn sessions(all: &[Worktree], look: &Look) -> Tile {
-    let name = |w: &Worktree| match look.short {
-        true => initials(&w.name),
-        false => w.name.clone(),
-    };
-    let mut ranked: Vec<&Worktree> = all.iter().collect();
-    ranked.sort_by_key(|w| w.state());
-    let repo = |w: &Worktree| w.repo.clone().unwrap_or_else(|| "elsewhere".into());
-    // How many lines `shown` worktrees take, with headings and the line for the rest.
-    let needs = |shown: &[&Worktree]| {
-        let mut repos: Vec<String> = shown.iter().map(|w| repo(w)).collect();
-        repos.sort();
-        repos.dedup();
-        let heads = if repos.len() > 1 { repos.len() } else { 0 };
-        shown.len() + heads + usize::from(shown.len() < ranked.len())
-    };
-    let mut shown: Vec<&Worktree> = Vec::new();
-    for w in &ranked {
-        shown.push(w);
-        if needs(&shown) > look.lines.max(2) {
-            shown.pop();
-            break;
-        }
-    }
-    let mut repos: Vec<String> = Vec::new();
-    for w in &shown {
-        if !repos.contains(&repo(w)) {
-            repos.push(repo(w));
-        }
-    }
-    let mut lines = Vec::new();
-    for r in &repos {
-        if repos.len() > 1 {
-            lines.push(Line::head(match look.short {
-                true => initials(r),
-                false => r.clone(),
-            }));
-        }
-        for w in shown.iter().filter(|w| &repo(w) == r) {
-            let state = w.state();
-            let many = match w.terminals.len() {
-                0 | 1 => String::new(),
-                n => format!("x{n}"),
-            };
-            let mut line = Line::text(name(w));
-            if state.mark().is_some() || !many.is_empty() {
-                let said = match (look.plain, many.is_empty()) {
-                    (true, true) => state.word().to_string(),
-                    (true, false) => format!("{} {many}", state.word()),
-                    (false, _) => many,
-                };
-                line.cells.push(Cell::new(state.mark(), said.trim()));
+/// Everything on the board, sorted by whose move it is.
+struct Board {
+    all: Vec<Worktree>,
+    /// Each open pull request once, and whether it is one for "Your turn".
+    prs: Vec<(Pr, bool)>,
+    /// Whether remora says of every terminal if it knows a pull request.
+    told: bool,
+}
+
+/// One line of "Your turn".
+struct Turn {
+    /// Names the line and its reason between two looks at the board.
+    id: String,
+    rank: u8,
+    text: String,
+    cell: Cell,
+}
+
+impl Board {
+    fn of(list: &Value) -> Board {
+        let all = worktrees(list);
+        let mut prs: Vec<(Pr, bool)> = Vec::new();
+        // The same pull request can show in several worktrees: once is enough.
+        let same = |a: &Pr, b: &Pr| a.number == b.number && a.repo == b.repo;
+        for pr in all.iter().filter_map(|w| w.pr.as_ref()) {
+            if prs.iter().any(|(p, _)| same(p, pr)) {
+                continue;
             }
-            lines.push(line);
+            // A worktree with an agent at work, or one that has its own line there already.
+            let taken = all
+                .iter()
+                .filter(|w| w.pr.as_ref().is_some_and(|p| same(p, pr)))
+                .any(|w| w.state() != State::Idle);
+            let yours = match pr_says(pr).1 {
+                // A question to a person is one, whoever else is at work.
+                _ if pr.turn.as_deref() == Some("asks") => true,
+                Move::None => false,
+                Move::Person => !taken,
+                // A draft is not done yet, and its red checks are no news.
+                Move::Agent => !taken && !pr.draft,
+            };
+            prs.push((pr.clone(), yours));
         }
+        // A remora from before `pr` leaves the key out; one that knows of none says null.
+        let told = list["sessions"]
+            .as_array()
+            .is_some_and(|all| all.iter().all(|s| s.get("pr").is_some()));
+        Board { all, prs, told }
     }
-    if shown.len() < ranked.len() {
-        lines.push(Line::text(format!("+ {} more", ranked.len() - shown.len())));
+
+    /// What waits for the user, most urgent first and else in the board's order.
+    fn turns(&self, look: &Look) -> Vec<Turn> {
+        let mut turns = Vec::new();
+        for w in &self.all {
+            let (rank, cell) = match w.state() {
+                State::NeedsYou => {
+                    let why = w
+                        .in_state(State::NeedsYou)
+                        .next()
+                        .map_or("waits", |t| t.why);
+                    (0, Cell::new(Some("problem"), why))
+                }
+                // Seen by nobody yet. What still runs may go on by itself, or be a server
+                // that never ends: so it is said, but the line stays.
+                State::Unseen if w.in_state(State::Unseen).all(|t| t.background) => {
+                    (3, Cell::new(Some("warning"), "done +bg"))
+                }
+                State::Unseen => (2, Cell::new(Some("warning"), "done")),
+                _ => continue,
+            };
+            turns.push(Turn {
+                id: format!("{}\n{}", w.key, cell.value),
+                rank,
+                text: w.name(look),
+                cell,
+            });
+        }
+        for (pr, _) in self.prs.iter().filter(|(_, yours)| *yours) {
+            let (cell, whose) = pr_says(pr);
+            // How many checks fail may change; that they fail is what counts.
+            let reason = cell.value.trim_start_matches(|c: char| !c.is_alphabetic());
+            turns.push(Turn {
+                id: format!(
+                    "{}#{}\n{reason}",
+                    pr.repo.as_deref().unwrap_or(""),
+                    pr.number
+                ),
+                rank: match (whose, cell.state) {
+                    (Move::Person, Some("warning")) => 1,
+                    (Move::Person, _) => 5,
+                    _ => 4,
+                },
+                text: pr_name(pr, look),
+                cell,
+            });
+        }
+        turns.sort_by_key(|t| t.rank);
+        turns
     }
-    if lines.is_empty() {
-        lines.push(Line::text("no worktrees on the board"));
-    }
-    let count = |s: State| all.iter().filter(|w| w.state() == s).count();
-    let summary = format!(
-        "{} waiting \u{b7} {} unseen \u{b7} {} working",
-        count(State::NeedsYou),
-        count(State::Unseen),
-        count(State::Working)
-    );
-    list_tile(
-        format!("{}.sessions", look.prefix),
-        "Sessions",
-        &lines,
-        summary,
-        look,
-    )
 }
 
-/// The cells of a pull request, most important first: checks, review, comments. Plain
-/// lines have no marks, so there a word says what the mark would.
-fn pr_cells(pr: &Pr, plain: bool) -> Vec<Cell> {
-    let counted = match pr.total {
-        0 => "-".to_string(),
-        total => format!("{}/{total}", pr.passed),
-    };
-    let counted = |word: &str| match plain {
-        true => format!("{counted} {word}"),
-        false => counted.clone(),
-    };
-    let checks = match (pr.conflict, pr.checks.as_str()) {
-        (true, _) => Cell::new(Some("problem"), "conflict"),
-        (_, "failing") => Cell::new(Some("problem"), counted("failing")),
-        (_, "pending") => Cell::new(Some("busy"), counted("running")),
-        (_, "passing") => Cell::new(Some("ok"), counted("passed")),
-        _ => Cell::new(None, "-"),
-    };
-    let review = match (pr.turn.as_deref(), pr.review.as_str()) {
-        (Some("asks"), _) => Cell::new(Some("warning"), "asks you"),
-        (_, "changes") => Cell::new(Some("warning"), "changes"),
-        (_, "approved") => Cell::new(Some("ok"), "approved"),
-        _ if pr.ready => Cell::new(Some("ok"), "reviewed"),
-        (Some("points"), _) => Cell::new(Some("busy"), "points"),
-        (Some("waiting"), _) => Cell::new(None, "review"),
-        _ if pr.draft => Cell::new(None, "draft"),
-        _ => Cell::new(None, "-"),
-    };
-    let mut cells = vec![checks, review];
-    if let Some(n) = pr.comments {
-        cells.push(Cell::new(None, format!("{n} cmt")));
+/// The ids of what stands in "Your turn", for whoever keeps the time. They hold paths:
+/// they stay on this machine.
+pub fn turn_ids(list: &Value) -> Vec<String> {
+    let turns = Board::of(list).turns(&Look::default());
+    turns.into_iter().map(|t| t.id).collect()
+}
+
+/// `#41 cart`, or only the number with `short`.
+fn pr_name(pr: &Pr, look: &Look) -> String {
+    match (look.short, pr.branch.as_deref()) {
+        (true, _) | (_, None) => format!("#{}", pr.number),
+        (false, Some(branch)) => format!("#{} {}", pr.number, leaf(branch)),
     }
-    // A cell that says nothing only keeps its column; at the end of a line it is noise.
-    while cells
-        .last()
-        .is_some_and(|c| c.state.is_none() && c.value == "-")
-    {
-        cells.pop();
+}
+
+/// What waits for the user, why, and since when.
+fn turn(board: &Board, times: &Times, look: &Look) -> Tile {
+    let turns = board.turns(look);
+    let n = turns.len();
+    let waiting = turns.iter().filter(|t| t.rank == 0).count();
+    let mut lines: Vec<Line> = turns
+        .into_iter()
+        .map(|t| {
+            let mut line = Line::text(t.text);
+            line.cells.push(t.cell);
+            if let Some(since) = times.get(&t.id) {
+                line.cells.push(Cell::new(None, since));
+            }
+            line
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::text("nothing waits for you"));
     }
-    cells
+    let summary = match (n, waiting) {
+        (0, _) => "nothing waits for you".to_string(),
+        (n, 0) => format!("{n} for you"),
+        (n, w) => format!("{n} for you \u{b7} {w} waiting"),
+    };
+    list_tile("turn", format!("Your turn: {n}"), lines, summary, look)
+}
+
+/// The worktrees where an agent works, those that may hang first, with their pull
+/// request's number. The rest is only counted.
+fn working(board: &Board, look: &Look) -> Tile {
+    let mut lines: Vec<(bool, Line)> = Vec::new();
+    for w in board.all.iter().filter(|w| w.state() == State::Working) {
+        let quiet = w.in_state(State::Working).all(|t| t.quiet);
+        let mut line = Line::text(w.name(look));
+        line.cells.push(match quiet {
+            true => Cell::new(Some("warning"), "quiet"),
+            false => Cell::new(Some("busy"), ""),
+        });
+        if let Some(pr) = &w.pr {
+            line.cells.push(Cell::new(None, format!("#{}", pr.number)));
+        }
+        lines.push((!quiet, line));
+    }
+    lines.sort_by_key(|(at_work, _)| *at_work);
+    let n = lines.len();
+    let idle = board
+        .all
+        .iter()
+        .filter(|w| w.state() == State::Idle)
+        .count();
+    let mut lines: Vec<Line> = lines.into_iter().map(|(_, line)| line).collect();
+    if lines.is_empty() {
+        lines.push(Line::text("no agent works"));
+    }
+    let count = format!("{n} \u{b7} {idle} idle");
+    let summary = format!("{n} working \u{b7} {idle} idle");
+    list_tile("working", format!("Working: {count}"), lines, summary, look)
 }
 
 /// What the tiles say when remora is too old to tell of pull requests: not that there are none.
 const UNTOLD: &str = "this remora does not tell";
 
-/// One line per open pull request; one that stands on another is indented under it.
-/// `told`: remora says of every terminal whether it knows a pull request.
-fn prs(all: &[Worktree], told: bool, look: &Look) -> Tile {
-    // The same pull request can show in several worktrees' terminals: once is enough.
-    let mut open: Vec<&Pr> = Vec::new();
-    for pr in all.iter().filter_map(|w| w.pr.as_ref()) {
-        if !open
-            .iter()
-            .any(|p| p.number == pr.number && p.repo == pr.repo)
-        {
-            open.push(pr);
-        }
-    }
+/// The open pull requests that are not in "Your turn"; one that stands on another of them
+/// is indented under it.
+fn prs(board: &Board, look: &Look) -> Tile {
+    let open: Vec<&Pr> = board
+        .prs
+        .iter()
+        .filter(|(_, yours)| !yours)
+        .map(|(pr, _)| pr)
+        .collect();
     // What a pull request stands on: the one whose branch is its base, in its repository.
     let under = |pr: &Pr| {
         open.iter().position(|p| {
             p.number != pr.number && p.repo == pr.repo && p.branch.is_some() && p.branch == pr.base
         })
     };
-    let rank = |pr: &Pr| {
-        pr_cells(pr, look.plain)
-            .iter()
-            .map(Cell::rank)
-            .min()
-            .unwrap_or(4)
-    };
+    let rank = |pr: &Pr| pr_says(pr).0.rank();
     // A stack is as urgent as its most urgent part.
     fn worst(
         at: usize,
@@ -525,6 +601,17 @@ fn prs(all: &[Worktree], told: bool, look: &Look) -> Tile {
             .unwrap_or(4);
         rank(open[at]).min(below)
     }
+    let line = |pr: &Pr, indent: u8| {
+        let cell = pr_says(pr).0;
+        Line {
+            text: pr_name(pr, look),
+            cells: match cell == Cell::default() {
+                true => Vec::new(),
+                false => vec![cell],
+            },
+            indent,
+        }
+    };
     let mut roots: Vec<usize> = (0..open.len())
         .filter(|i| under(open[*i]).is_none())
         .collect();
@@ -537,156 +624,41 @@ fn prs(all: &[Worktree], told: bool, look: &Look) -> Tile {
             continue;
         }
         done.push(at);
-        let pr = open[at];
-        let branch = match (look.short, pr.branch.as_deref()) {
-            (true, _) | (_, None) => String::new(),
-            (false, Some(b)) => format!(" {}", leaf(b)),
-        };
-        lines.push(Line {
-            text: format!("#{}{branch}", pr.number),
-            cells: pr_cells(pr, look.plain),
-            indent: depth.min(2),
-            head: false,
-        });
+        lines.push(line(open[at], depth.min(2)));
         let on_it = (0..open.len()).filter(|i| under(open[*i]) == Some(at));
         todo.extend(on_it.rev().map(|i| (i, depth.saturating_add(1))));
     }
     // Two that name each other as base are no stack; they still get their lines.
     for (at, pr) in open.iter().enumerate() {
         if !done.contains(&at) {
-            lines.push(Line {
-                text: format!("#{}", pr.number),
-                cells: pr_cells(pr, look.plain),
-                ..Line::default()
-            });
+            lines.push(line(pr, 0));
         }
     }
-    let failing = open.iter().filter(|p| rank(p) == 0).count();
-    let summary = match (open.len(), failing) {
-        (0, _) if !told => UNTOLD.to_string(),
-        (0, _) => "none known".to_string(),
-        (n, 0) => format!("{n} open"),
-        (n, f) => format!("{n} open \u{b7} {f} with a problem"),
+    let (label, said) = match (open.len(), board.told) {
+        (0, false) => ("Other pull requests".to_string(), UNTOLD.to_string()),
+        (0, true) => ("Other pull requests: 0".into(), "no others known".into()),
+        (n, _) => (
+            format!("Other pull requests: {n}"),
+            format!("{n} others open"),
+        ),
     };
     if lines.is_empty() {
-        lines.push(Line::text(match told {
-            true => "no open pull requests known",
-            false => UNTOLD,
-        }));
+        lines.push(Line::text(said.clone()));
     }
-    list_tile(
-        format!("{}.prs", look.prefix),
-        "Pull requests",
-        &fit(lines, look.lines),
-        summary,
-        look,
-    )
+    list_tile("prs", label, lines, said, look)
 }
 
-/// Whether two worktree folders are the same, however the system spells them.
-pub fn same_folder(a: &str, b: &str) -> bool {
-    let plain = |p: &str| {
-        let p = p.replace('\\', "/");
-        let p = p.trim_end_matches('/').to_string();
-        // Windows folders differ in case at will; elsewhere case counts.
-        match p.as_bytes().get(1) == Some(&b':') {
-            true => p.to_lowercase(),
-            false => p,
-        }
-    };
-    plain(a) == plain(b)
-}
-
-/// The pinned worktree in more detail: its terminals, its pull request line by line.
-/// The tile is always filled, also with nothing pinned, so that a sender that stopped
-/// shows as an old tile here too.
-fn watch(all: &[Worktree], told: bool, pinned: Option<&str>, look: &Look) -> Tile {
-    let key = format!("{}.watch.1", look.prefix);
-    let Some(pinned) = pinned else {
-        let lines = [Line::text("nothing pinned")];
-        return list_tile(key, "In view", &lines, "nothing pinned".into(), look);
-    };
-    let Some(w) = all.iter().find(|w| same_folder(&w.key, pinned)) else {
-        let name = pinned.rsplit(['/', '\\']).next().unwrap_or(pinned);
-        let name = match look.short {
-            true => initials(name),
-            false => name.to_string(),
-        };
-        let lines = [Line::head(name.clone()), Line::text("not on the board")];
-        return list_tile(
-            key,
-            "In view",
-            &lines,
-            format!("{name}: not on the board"),
-            look,
-        );
-    };
-    let name = match (look.short, &w.branch) {
-        (true, _) => initials(&w.name),
-        (false, Some(branch)) if leaf(branch) != w.name => format!("{} ({})", w.name, leaf(branch)),
-        (false, _) => w.name.clone(),
-    };
-    let mut lines = vec![Line::head(name.clone())];
-    for (id, state) in &w.terminals {
-        let mut line = Line::text(format!("terminal {id}"));
-        line.cells.push(Cell::new(state.mark(), state.word()));
-        lines.push(line);
-    }
-    if w.terminals.is_empty() {
-        lines.push(Line::text("no terminal"));
-    }
-    match &w.pr {
-        None if !told => lines.push(Line::text(format!("pull request: {UNTOLD}"))),
-        None => lines.push(Line::text("no open pull request known")),
-        Some(pr) => {
-            let on = all.iter().filter_map(|o| o.pr.as_ref()).find(|p| {
-                p.number != pr.number
-                    && p.repo == pr.repo
-                    && p.branch.is_some()
-                    && p.branch == pr.base
-            });
-            lines.push(Line::text(match (on, pr.draft) {
-                (Some(on), _) => format!("#{} on #{}", pr.number, on.number),
-                (None, true) => format!("#{} draft", pr.number),
-                (None, false) => format!("#{}", pr.number),
-            }));
-            let cells = pr_cells(pr, look.plain);
-            for (what, cell) in ["checks", "review", "comments"].iter().zip(cells) {
-                let mut line = Line::text(*what);
-                line.indent = 1;
-                line.cells.push(match *what {
-                    // Here the line says what the number counts.
-                    "comments" => Cell::new(None, cell.value.trim_end_matches(" cmt")),
-                    _ => cell,
-                });
-                lines.push(line);
-            }
-        }
-    }
-    let summary = match w.state().word() {
-        "" => name,
-        word => format!("{name}: {word}"),
-    };
-    list_tile(key, "In view", &fit(lines, look.lines), summary, look)
-}
-
-/// The four tiles for what `remora ctl list --json` said. `pinned` is the folder of the
-/// worktree to show in detail.
-pub fn tiles(list: &Value, pinned: Option<&str>, look: &Look) -> Vec<Tile> {
-    let all = worktrees(list);
-    // A remora from before `pr` leaves the key out; one that knows of none says null.
-    let told = list["sessions"]
-        .as_array()
-        .is_some_and(|all| all.iter().all(|s| s.get("pr").is_some()));
+/// The three tiles for what `remora ctl list --json` said.
+pub fn tiles(list: &Value, times: &Times, look: &Look) -> Vec<Tile> {
+    let board = Board::of(list);
     let mut look = look.clone();
     if look.plain {
         look.lines = look.lines.min(PLAIN_LINES);
     }
     vec![
-        waits(&all, &look),
-        sessions(&all, &look),
-        prs(&all, told, &look),
-        watch(&all, told, pinned, &look),
+        turn(&board, times, &look),
+        working(&board, &look),
+        prs(&board, &look),
     ]
 }
 
@@ -694,40 +666,52 @@ pub fn tiles(list: &Value, pinned: Option<&str>, look: &Look) -> Vec<Tile> {
 mod tests {
     use super::*;
 
-    /// A board with two repositories. All names are made up.
+    /// A terminal of a worktree, with what else the list says of it. All names are made up.
+    fn s(id: u64, state: &str, name: &str, branch: &str, more: Value) -> Value {
+        let mut v = json!({
+            "id": id, "state": state, "title": "SECRET TITLE", "note": "SECRET NOTE",
+            "group": {"key": format!("/src/{name}"), "name": name, "branch": branch,
+                      "depth": 0, "parent": null, "repo": "shop"},
+            "pr": null,
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    }
+
+    fn pr(number: u64, more: Value) -> Value {
+        let mut v = json!({"number": number, "state": "open", "checks": "none",
+                           "counts": {"passed": 0, "failed": 0, "pending": 0},
+                           "review": "none", "auto_merge": false, "repo": "owner/shop"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    }
+
+    fn failing(number: u64, failed: u64) -> Value {
+        pr(
+            number,
+            json!({"checks": "failing", "counts": {"passed": 4, "failed": failed, "pending": 1}}),
+        )
+    }
+
     fn board() -> Value {
-        let s = |id: u64, state: &str, name: &str, branch: &str, repo: &str, pr: Value| {
-            json!({
-                "id": id, "state": state, "title": "SECRET TITLE", "note": "SECRET NOTE",
-                "group": {"key": format!("/src/{name}"), "name": name, "branch": branch,
-                          "depth": 0, "parent": null, "repo": repo},
-                "pr": pr,
-            })
-        };
-        let pr = |number: u64, more: Value| {
-            let mut v = json!({"number": number, "state": "open", "checks": "none",
-                               "counts": {"passed": 0, "failed": 0, "pending": 0},
-                               "review": "none", "conflict": false, "ready": false,
-                               "auto_merge": false, "repo": "owner/shop"});
-            v.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            v
-        };
         json!({"sessions": [
-            s(1, "idle", "shop", "main", "shop", Value::Null),
-            s(2, "working", "shop-cart", "feat/cart", "shop",
-              pr(41, json!({"checks": "pending", "counts": {"passed": 3, "failed": 0, "pending": 2}}))),
-            s(3, "needs-you", "shop-coupons", "feat/coupons", "shop",
-              pr(42, json!({"state": "draft", "base": "feat/cart", "checks": "failing",
-                            "counts": {"passed": 4, "failed": 1, "pending": 0}}))),
-            s(4, "working", "shop-coupons", "feat/coupons", "shop", Value::Null),
-            s(5, "unseen", "docs-site", "fix/typo", "docs",
-              pr(7, json!({"repo": "owner/docs", "checks": "passing", "review": "approved",
-                           "counts": {"passed": 2, "failed": 0, "pending": 0}, "comments": 3}))),
-            s(6, "dormant", "docs-old", "old", "docs",
-              pr(5, json!({"repo": "owner/docs", "state": "merged"}))),
+            s(1, "idle", "shop", "main", json!({})),
+            s(2, "working", "shop-cart", "feat/cart", json!({"pr": pr(41, json!({
+                "checks": "pending", "counts": {"passed": 3, "failed": 0, "pending": 2}}))})),
+            s(3, "working", "shop-coupons", "feat/coupons", json!({})),
+            s(4, "needs-you", "shop-coupons", "feat/coupons", json!({"note": "plan"})),
+            s(5, "unseen", "docs-site", "fix/typo", json!({})),
+            s(6, "idle", "shop-search", "feat/search", json!({"pr": failing(43, 2)})),
+            s(7, "dormant", "docs-old", "old", json!({"pr": pr(5, json!({"state": "merged"}))})),
         ]})
+    }
+
+    fn make(list: &Value) -> Vec<Tile> {
+        tiles(list, &Times::new(), &Look::default())
     }
 
     fn of<'a>(tiles: &'a [Tile], key: &str) -> &'a Value {
@@ -746,169 +730,210 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn the_number_says_how_many_wait_and_turns_into_a_problem() {
-        let tiles = tiles(&board(), None, &Look::default());
-        let waits = of(&tiles, "remora.waits");
-        assert_eq!(waits["kind"], "number");
-        assert_eq!(waits["value"], 1);
-        assert_eq!(waits["state"], "problem");
-        assert_eq!(waits["valid_minutes"], 15);
-        let calm = json!({"sessions": [{"id": 1, "state": "working",
-                                         "group": {"key": "/src/a", "name": "a"}}]});
-        let tiles = super::tiles(&calm, None, &Look::default());
-        assert_eq!(of(&tiles, "remora.waits")["value"], 0);
-        assert_eq!(of(&tiles, "remora.waits")["state"], "ok");
+    /// The text of each line with its first cell.
+    fn said(tile: &Value) -> Vec<(String, String, String)> {
+        let cell = |l: &Value, key: &str| l["cells"][0][key].as_str().unwrap_or("").to_string();
+        let lines = tile["lines"].as_array().unwrap().iter();
+        lines
+            .map(|l| {
+                let text = l["text"].as_str().unwrap().to_string();
+                (text, cell(l, "state"), cell(l, "value"))
+            })
+            .collect()
+    }
+
+    fn line(text: &str, state: &str, value: &str) -> (String, String, String) {
+        (text.into(), state.into(), value.into())
     }
 
     #[test]
-    fn sessions_stand_under_their_repository_the_waiting_ones_first() {
-        let tiles = tiles(&board(), None, &Look::default());
-        let sessions = of(&tiles, "remora.sessions");
-        // The repository of the worktree that waits comes first, and in it that worktree.
+    fn your_turn_says_who_waits_why_and_only_since_when_it_is_known() {
+        let list = board();
+        let ids = turn_ids(&list);
+        assert_eq!(ids.len(), 3);
+        let times = Times::from([(ids[0].clone(), "17:41".to_string())]);
+        let tiles = tiles(&list, &times, &Look::default());
+        let turn = of(&tiles, "remora.turn");
+        assert_eq!(turn["label"], "Your turn: 3");
+        assert_eq!(turn["valid_minutes"], 15);
+        assert_eq!(turn["summary"], "3 for you \u{b7} 1 waiting");
+        // The agent that waits, what is done and unseen, the pull request nobody works on.
         assert_eq!(
-            texts(sessions),
+            said(turn),
             [
-                "shop",
-                "shop-coupons",
-                "shop-cart",
-                "shop",
-                "docs",
-                "docs-site",
-                "docs-old"
+                line("shop-coupons", "problem", "plan"),
+                line("docs-site", "warning", "done"),
+                line("#43 search", "warning", "2 fail"),
             ]
         );
-        let lines = sessions["lines"].as_array().unwrap();
-        assert_eq!(lines[0], json!({"text": "shop", "head": true}));
-        // The most urgent of a worktree's terminals speaks for it; two terminals are said.
-        assert_eq!(
-            lines[1],
-            json!({"text": "shop-coupons", "cells": [{"state": "problem", "value": "x2"}]})
-        );
-        assert_eq!(lines[2]["cells"], json!([{"state": "busy"}]));
-        // A quiet worktree has no mark at all.
-        assert_eq!(lines[3], json!({"text": "shop"}));
-        assert_eq!(lines[5]["cells"], json!([{"state": "warning"}]));
-        assert_eq!(
-            sessions["summary"],
-            "1 waiting \u{b7} 1 unseen \u{b7} 1 working"
-        );
+        assert_eq!(turn["lines"][0]["cells"][1], json!({"value": "17:41"}));
+        assert_eq!(turn["lines"][1]["cells"].as_array().unwrap().len(), 1);
     }
 
     #[test]
-    fn when_lines_run_out_the_quiet_worktrees_go_first_in_every_repository() {
-        let look = Look {
-            lines: 6,
-            ..Look::default()
-        };
-        let tiles = tiles(&board(), None, &look);
-        // Six lines: two headings, three worktrees and the count of the rest. The idle
-        // `shop` and the empty `docs-old` are left out, not the unseen one further down.
-        assert_eq!(
-            texts(of(&tiles, "remora.sessions")),
-            [
-                "shop",
-                "shop-coupons",
-                "shop-cart",
-                "docs",
-                "docs-site",
-                "+ 2 more"
-            ]
-        );
-    }
-
-    #[test]
-    fn pull_requests_stand_under_the_one_they_are_based_on() {
-        let tiles = tiles(&board(), None, &Look::default());
-        let prs = of(&tiles, "remora.prs");
-        // The stack with the failing checks comes first; the merged one is not listed.
-        assert_eq!(texts(prs), ["#41 cart", "#42 coupons", "#7 typo"]);
-        let lines = prs["lines"].as_array().unwrap();
-        assert_eq!(
-            lines[0]["cells"],
-            json!([{"state": "busy", "value": "3/5"}])
-        );
-        assert_eq!(lines[1]["indent"], 1);
-        assert_eq!(
-            lines[1]["cells"],
-            json!([{"state": "problem", "value": "4/5"}, {"value": "draft"}])
-        );
-        // Comments only where remora knows their number.
-        assert_eq!(
-            lines[2]["cells"],
-            json!([{"state": "ok", "value": "2/2"}, {"state": "ok", "value": "approved"},
-                   {"value": "3 cmt"}])
-        );
-        assert_eq!(prs["summary"], "3 open \u{b7} 1 with a problem");
-        // rahmen's limits: at most three cells, eight characters a value.
-        for line in lines {
-            let cells = line["cells"].as_array().unwrap();
-            assert!(cells.len() <= 3);
-            assert!(cells
-                .iter()
-                .all(|c| c["value"].as_str().unwrap_or("").chars().count() <= 8));
+    fn a_reason_is_one_of_a_few_words_and_never_the_note() {
+        for (note, word) in [
+            ("question", "question"),
+            ("plan", "plan"),
+            ("permission: Bash", "allow?"),
+            ("permission", "allow?"),
+            ("input", "input"),
+            ("stopped with an error", "error"),
+            ("interrupted", "cut off"),
+            ("SECRET plan", "waits"),
+            ("", "waits"),
+        ] {
+            let list =
+                json!({"sessions": [s(1, "needs-you", "shop", "main", json!({"note": note}))]});
+            assert_eq!(
+                said(of(&make(&list), "remora.turn")),
+                [line("shop", "problem", word)],
+                "{note}"
+            );
+            assert!(word.chars().count() <= 8);
         }
     }
 
     #[test]
-    fn a_conflict_and_a_question_to_a_person_show_before_anything_else() {
-        let mut board = board();
-        board["sessions"][1]["pr"]["conflict"] = json!(true);
-        board["sessions"][4]["pr"]["turn"] = json!("asks");
-        let tiles = tiles(&board, None, &Look::default());
-        let lines = of(&tiles, "remora.prs")["lines"]
-            .as_array()
-            .unwrap()
-            .clone();
+    fn done_with_work_behind_it_says_so_and_still_stands_there() {
+        let list = json!({"sessions": [
+            s(1, "unseen", "server", "a", json!({"background": true})),
+            s(2, "unseen", "plain", "b", json!({"background": false})),
+            // One of two is done for good.
+            s(3, "unseen", "both", "c", json!({"background": true})),
+            s(4, "unseen", "both", "c", json!({})),
+        ]});
         assert_eq!(
-            lines[0]["cells"][0],
-            json!({"state": "problem", "value": "conflict"})
-        );
-        assert_eq!(
-            lines[2]["cells"][1],
-            json!({"state": "warning", "value": "asks you"})
+            said(of(&make(&list), "remora.turn")),
+            [
+                line("plain", "warning", "done"),
+                line("both", "warning", "done"),
+                line("server", "warning", "done +bg"),
+            ]
         );
     }
 
     #[test]
-    fn the_pinned_worktree_shows_in_detail_and_the_tile_is_never_empty() {
-        let look = Look::default();
-        let nothing = tiles(&board(), None, &look);
-        assert_eq!(texts(of(&nothing, "remora.watch.1")), ["nothing pinned"]);
-        assert_eq!(of(&nothing, "remora.watch.1")["valid_minutes"], 15);
-
-        // Pinned by its folder, however the system spells it.
-        let pinned = tiles(&board(), Some("/src/shop-coupons/"), &look);
-        let watch = of(&pinned, "remora.watch.1");
+    fn a_pull_request_is_yours_only_when_no_agent_is_on_it() {
+        let turn = |state: &str, pr: Value| {
+            let list = json!({"sessions": [s(1, state, "w", "feat/w", json!({"pr": pr}))]});
+            let tiles = make(&list);
+            let mine = said(of(&tiles, "remora.turn"));
+            let others = of(&tiles, "remora.prs")["label"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            // Each open pull request stands in exactly one of the two lists.
+            let here = mine.iter().any(|(text, _, _)| text == "#9 w");
+            assert_eq!(
+                others,
+                format!("Other pull requests: {}", usize::from(!here))
+            );
+            mine.into_iter().find(|_| here).map(|(_, _, word)| word)
+        };
+        let yours = |word: &str| Some(word.to_string());
+        assert_eq!(turn("idle", failing(9, 1)), yours("1 fail"));
+        assert_eq!(turn("ended", failing(9, 0)), yours("failing"));
+        for busy in ["working", "needs-you", "unseen"] {
+            assert_eq!(turn(busy, failing(9, 1)), None, "{busy}");
+        }
+        let green = |more: Value| {
+            let mut v = pr(9, json!({"checks": "passing"}));
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            v
+        };
         assert_eq!(
-            texts(watch),
+            turn("idle", green(json!({"conflict": true}))),
+            yours("conflict")
+        );
+        assert_eq!(
+            turn("idle", green(json!({"review": "changes"}))),
+            yours("changes")
+        );
+        assert_eq!(
+            turn("idle", green(json!({"review": "approved"}))),
+            yours("merge")
+        );
+        assert_eq!(turn("idle", green(json!({"ready": true}))), yours("merge"));
+        // Green alone is not reviewed, and what merges by itself needs nobody.
+        assert_eq!(turn("idle", green(json!({}))), None);
+        assert_eq!(
+            turn("idle", green(json!({"ready": true, "auto_merge": true}))),
+            None
+        );
+        let approved = pr(9, json!({"checks": "pending", "review": "approved"}));
+        assert_eq!(turn("idle", approved), None);
+        // A draft's red checks are no news; a question to a person always is one.
+        let mut draft = failing(9, 1);
+        draft["state"] = json!("draft");
+        assert_eq!(turn("idle", draft.clone()), None);
+        draft["turn"] = json!("asks");
+        assert_eq!(turn("working", draft), yours("asks you"));
+    }
+
+    #[test]
+    fn a_pull_request_in_two_worktrees_counts_once_and_as_worked_on() {
+        let list = json!({"sessions": [
+            s(1, "idle", "one", "feat/w", json!({"pr": failing(9, 1)})),
+            s(2, "working", "two", "feat/w", json!({"pr": failing(9, 1)})),
+        ]});
+        let tiles = make(&list);
+        assert_eq!(texts(of(&tiles, "remora.turn")), ["nothing waits for you"]);
+        assert_eq!(texts(of(&tiles, "remora.prs")), ["#9 w"]);
+    }
+
+    #[test]
+    fn working_names_the_pull_request_and_who_may_hang() {
+        let list = json!({"sessions": [
+            s(1, "working", "cart", "feat/cart", json!({"note": "Bash", "pr": failing(41, 1)})),
+            s(2, "working", "slow", "b", json!({"note": "Bash \u{b7} quiet 19m"})),
+            s(3, "working", "stuck", "c", json!({"note": "Bash \u{b7} quiet 20m"})),
+            s(4, "idle", "calm", "d", json!({})),
+            s(5, "dormant", "empty", "e", json!({})),
+        ]});
+        let tiles = make(&list);
+        let working = of(&tiles, "remora.working");
+        assert_eq!(working["label"], "Working: 3 \u{b7} 2 idle");
+        assert_eq!(
+            said(working),
             [
-                "shop-coupons (coupons)",
-                "terminal 3",
-                "terminal 4",
-                "#42 on #41",
-                "checks",
-                "review"
+                line("stuck", "warning", "quiet"),
+                line("cart", "busy", ""),
+                line("slow", "busy", ""),
             ]
         );
-        let lines = watch["lines"].as_array().unwrap();
-        assert_eq!(
-            lines[1]["cells"],
-            json!([{"state": "problem", "value": "waits"}])
-        );
-        assert_eq!(
-            lines[4]["cells"],
-            json!([{"state": "problem", "value": "4/5"}])
-        );
-        assert_eq!(watch["summary"], "shop-coupons (coupons): waits");
+        assert_eq!(working["lines"][1]["cells"][1], json!({"value": "#41"}));
+    }
 
-        let gone = tiles(&board(), Some("C:\\src\\gone"), &look);
+    #[test]
+    fn other_pull_requests_stand_under_the_one_they_are_based_on() {
+        let list = json!({"sessions": [
+            s(1, "idle", "typo", "fix/typo", json!({"pr": pr(7, json!({"checks": "passing"}))})),
+            s(2, "working", "cart", "feat/cart", json!({"pr": pr(41, json!({
+                "checks": "pending", "counts": {"passed": 3, "failed": 0, "pending": 2}}))})),
+            s(3, "working", "coupons", "feat/coupons", json!({"pr": pr(42, json!({
+                "state": "draft", "base": "feat/cart", "checks": "failing",
+                "counts": {"passed": 4, "failed": 1, "pending": 0}}))})),
+            s(4, "idle", "new", "feat/new", json!({"pr": pr(44, json!({}))})),
+        ]});
+        let tiles = make(&list);
+        let prs = of(&tiles, "remora.prs");
+        // The stack with the failing checks comes first.
         assert_eq!(
-            texts(of(&gone, "remora.watch.1")),
-            ["gone", "not on the board"]
+            said(prs),
+            [
+                line("#41 cart", "busy", "2 left"),
+                line("#42 coupons", "warning", "1 fail"),
+                line("#7 typo", "ok", "passed"),
+                line("#44 new", "", ""),
+            ]
         );
-        assert!(same_folder("C:\\Src\\Shop\\", "c:/src/shop"));
-        assert!(!same_folder("/src/Shop", "/src/shop"));
+        assert_eq!(prs["lines"][1]["indent"], 1);
+        // Nothing to say is no empty column.
+        assert_eq!(prs["lines"][3], json!({"text": "#44 new"}));
+        assert_eq!(prs["label"], "Other pull requests: 4");
     }
 
     #[test]
@@ -917,51 +942,37 @@ mod tests {
             plain: true,
             ..Look::default()
         };
-        let tiles = tiles(&board(), Some("/src/docs-site"), &look);
+        let list = board();
+        let times = Times::from([(turn_ids(&list)[0].clone(), "17:41".to_string())]);
+        let tiles = tiles(&list, &times, &look);
         assert_eq!(
-            texts(of(&tiles, "remora.sessions")),
+            texts(of(&tiles, "remora.turn")),
             [
-                "shop:",
-                "shop-coupons: waits x2",
-                "shop-cart: working",
-                "shop",
-                "docs:",
-                "docs-site: unseen",
-                "docs-old"
+                "shop-coupons: plan, 17:41",
+                "docs-site: done",
+                "#43 search: 2 fail"
             ]
         );
         assert_eq!(
-            texts(of(&tiles, "remora.prs")),
-            [
-                "#41 cart: 3/5 running",
-                "- #42 coupons: 4/5 failing, draft",
-                "#7 typo: 2/2 passed, approved, 3 cmt"
-            ]
+            texts(of(&tiles, "remora.working")),
+            ["shop-cart: working, #41"]
         );
+        assert_eq!(texts(of(&tiles, "remora.prs")), ["#41 cart: 2 left"]);
         // Nothing a rahmen before lines with cells would refuse.
         for tile in &tiles {
             assert!(tile.body.get("summary").is_none());
-            if tile.body["kind"] == "list" {
-                assert!(tile.body["lines"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(Value::is_string));
-            } else {
-                // Taken by every rahmen, and kept by a new one until it is said again.
-                assert_eq!(tile.body["state"], "problem");
-            }
+            let lines = tile.body["lines"].as_array().unwrap();
+            assert!(lines.iter().all(Value::is_string));
         }
         // Such a rahmen keeps 8 lines: the count of the rest must be among them.
-        let many: Vec<Value> = (1..=12)
-            .map(|n| {
-                json!({"id": n, "state": "idle", "pr": null,
-                       "group": {"key": format!("/src/w{n}"), "name": format!("w{n}")}})
-            })
-            .collect();
-        let long = super::tiles(&json!({ "sessions": many }), None, &look);
-        let lines = texts(of(&long, "remora.sessions"));
+        let long = super::tiles(&many(12), &Times::new(), &look);
+        let lines = texts(of(&long, "remora.turn"));
         assert_eq!((lines.len(), lines[7].as_str()), (8, "+ 5 more"));
+    }
+
+    fn many(n: u64) -> Value {
+        let one = |n: u64| s(n, "unseen", &format!("w{n}"), "b", json!({}));
+        json!({ "sessions": (1..=n).map(one).collect::<Vec<_>>() })
     }
 
     #[test]
@@ -970,41 +981,39 @@ mod tests {
             short: true,
             ..Look::default()
         };
-        let all = [
-            tiles(&board(), Some("/src/shop-cart"), &Look::default()),
-            tiles(&board(), Some("/src/shop-cart"), &look),
-        ];
-        for tiles in &all {
-            let sent =
-                serde_json::to_string(&tiles.iter().map(|t| &t.body).collect::<Vec<_>>()).unwrap();
-            assert!(!sent.contains("SECRET"), "{sent}");
-        }
-        let short =
-            serde_json::to_string(&all[1].iter().map(|t| &t.body).collect::<Vec<_>>()).unwrap();
-        for name in ["shop", "cart", "coupons", "docs", "typo"] {
+        let mut list = board();
+        list["sessions"][3]["note"] = json!("SECRET NOTE");
+        let sent = |look: &Look| {
+            let tiles = tiles(&list, &Times::new(), look);
+            serde_json::to_string(&tiles.iter().map(|t| &t.body).collect::<Vec<_>>()).unwrap()
+        };
+        assert!(!sent(&Look::default()).contains("SECRET"));
+        assert!(!sent(&Look::default()).contains("/src/"));
+        let short = sent(&look);
+        for name in ["SECRET", "shop", "cart", "coupons", "docs", "search"] {
             assert!(!short.contains(name), "{name} in {short}");
         }
-        assert_eq!(
-            texts(of(&all[1], "remora.sessions")),
-            ["s", "sc", "sc", "s", "d", "ds", "do"]
-        );
-        assert_eq!(texts(of(&all[1], "remora.prs")), ["#41", "#42", "#7"]);
+        let tiles = tiles(&list, &Times::new(), &look);
+        assert_eq!(texts(of(&tiles, "remora.turn")), ["sc", "ds", "#43"]);
+        assert_eq!(texts(of(&tiles, "remora.working")), ["sc"]);
+        assert_eq!(texts(of(&tiles, "remora.prs")), ["#41"]);
+        // The time is kept by the same ids, however the names are written.
+        assert!(turn_ids(&list)[0].starts_with("/src/shop-coupons"));
     }
 
     #[test]
     fn a_remora_that_does_not_tell_of_pull_requests_is_not_shown_as_having_none() {
         let old = json!({"sessions": [{"id": 1, "state": "working",
                                        "group": {"key": "/src/shop", "name": "shop"}}]});
-        let tiles = tiles(&old, Some("/src/shop"), &Look::default());
+        let tiles = make(&old);
         let prs = of(&tiles, "remora.prs");
         assert_eq!(texts(prs), [UNTOLD]);
         assert_eq!(prs["summary"], UNTOLD);
-        let watch = texts(of(&tiles, "remora.watch.1"));
-        assert_eq!(watch[2], format!("pull request: {UNTOLD}"));
+        assert_eq!(prs["label"], "Other pull requests");
     }
 
-    /// The other tests write the list by hand; this one asks remora itself, so a key that
-    /// is renamed there fails here.
+    /// The other tests write the list by hand; this one asks remora itself, so a key or a
+    /// note that is renamed there fails here.
     #[test]
     fn remoras_own_list_fills_the_tiles() {
         use remora_ui::{hub::Hub, scenario::Scenario, server, session::Clock};
@@ -1017,56 +1026,111 @@ branch feat/cart
 session coupons
 ^0 {"hook_event_name":"SessionEnd","cwd":"/work/shop-coupons"}
 branch feat/coupons
-%0 {"number":42,"state":"draft","base":"feat/cart","repo":"owner/shop","conflict":true}
+%0 {"number":42,"state":"open","base":"feat/cart","repo":"owner/shop","conflict":true}
+session watch
+^0 {"hook_event_name":"Stop","background":1,"cwd":"/work/shop-watch"}
+session broken
+^0 {"hook_event_name":"StopFailure","cwd":"/work/shop-broken"}
+session build
+^0 {"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/work/shop-build"}
+session ask
+^0 {"hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/work/shop-ask"}
+^+1 {"hook_event_name":"Notification","notification_type":"permission_prompt","cwd":"/work/shop-ask"}
 "#;
         Scenario::parse(script)
             .unwrap()
             .start(&hub)
             .advance(&hub, 5000);
         let web = server::start(hub.clone(), 0).unwrap();
-        let list = server::ctl_request(web.port, &web.key(), &json!({"cmd": "list"})).unwrap();
-        let tiles = tiles(&list, Some("/work/shop-coupons"), &Look::default());
-        assert_eq!(of(&tiles, "remora.waits")["value"], 1);
-        let sessions = of(&tiles, "remora.sessions");
-        assert_eq!(texts(sessions), ["shop", "shop-coupons"], "{list}");
-        let prs = of(&tiles, "remora.prs");
-        assert_eq!(texts(prs), ["#41 cart", "#42 coupons"], "{list}");
+        let ask = || {
+            let list = server::ctl_request(web.port, &web.key(), &json!({"cmd": "list"})).unwrap();
+            make(&list)
+        };
+        let tiles = ask();
         assert_eq!(
-            prs["lines"][0]["cells"],
-            json!([{"state": "busy", "value": "2/3"}])
+            said(of(&tiles, "remora.turn")),
+            [
+                line("shop", "problem", "question"),
+                line("shop-broken", "problem", "error"),
+                line("shop-ask", "problem", "allow?"),
+                line("shop-watch", "warning", "done +bg"),
+                line("#42 coupons", "warning", "conflict"),
+            ]
         );
-        assert_eq!(prs["lines"][1]["indent"], 1);
-        assert_eq!(prs["lines"][1]["cells"][0]["value"], "conflict");
-        let watch = texts(of(&tiles, "remora.watch.1"));
-        assert!(watch.contains(&"#42 on #41".to_string()), "{watch:?}");
+        assert_eq!(
+            said(of(&tiles, "remora.working")),
+            [line("shop-build", "busy", "")]
+        );
+        assert_eq!(
+            said(of(&tiles, "remora.prs")),
+            [line("#41 cart", "busy", "1 left")]
+        );
+        // Nothing came from the build for half an hour: remora's own words for it.
+        hub.clock.set(30 * 60 * 1000);
+        assert_eq!(
+            said(of(&ask(), "remora.working")),
+            [line("shop-build", "warning", "quiet")]
+        );
     }
 
     #[test]
-    fn an_empty_board_and_a_long_one_still_give_four_whole_tiles() {
-        let empty = tiles(&json!({"sessions": []}), None, &Look::default());
-        assert_eq!(empty.len(), 4);
+    fn the_panel_scenario_shows_every_kind_of_line() {
+        use remora_ui::{hub::Hub, scenario::Scenario, server, session::Clock};
+        let hub = Hub::new(Clock::fixed(), || {});
+        let script = include_str!("../../../scenarios/panel.scn");
+        let mut player = Scenario::parse(script).unwrap().start(&hub);
+        let web = server::start(hub.clone(), 0).unwrap();
+        let mut at = |ms: u64| {
+            player.advance(&hub, ms);
+            let list = server::ctl_request(web.port, &web.key(), &json!({"cmd": "list"})).unwrap();
+            make(&list)
+        };
+        assert_eq!(of(&at(5000), "remora.turn")["label"], "Your turn: 3");
+        let tiles = at(30_000);
         assert_eq!(
-            texts(of(&empty, "remora.sessions")),
-            ["no worktrees on the board"]
+            said(of(&tiles, "remora.turn")),
+            [
+                line("coupons", "problem", "plan"),
+                line("typo", "warning", "done"),
+                line("watch", "warning", "done +bg"),
+                line("#43 search-ranking", "warning", "2 fail"),
+                line("#42 invoices", "ok", "merge"),
+            ]
         );
+        let working = of(&tiles, "remora.working");
+        assert_eq!(working["label"], "Working: 2 \u{b7} 3 idle");
+        assert_eq!(texts(working), ["cart", "header"]);
         assert_eq!(
-            texts(of(&empty, "remora.prs")),
-            ["no open pull requests known"]
+            said(of(&tiles, "remora.prs")),
+            [
+                line("#41 cart", "busy", "7 left"),
+                line("#44 cart-badges", "warning", "6 fail"),
+            ]
         );
+    }
 
-        let many: Vec<Value> = (1..=30)
-            .map(|n| {
-                json!({"id": n, "state": "idle",
-                       "group": {"key": format!("/src/w{n}"), "name": format!("w{n}"),
-                                 "branch": format!("b{n}"), "repo": "shop"},
-                       "pr": {"number": n, "state": "open", "checks": "none"}})
-            })
-            .collect();
-        let long = tiles(&json!({ "sessions": many }), None, &Look::default());
-        for key in ["remora.sessions", "remora.prs"] {
-            let lines = texts(of(&long, key));
-            assert_eq!(lines.len(), 16, "{key}");
-            assert_eq!(lines[15], "+ 15 more", "{key}");
+    #[test]
+    fn an_empty_board_and_a_long_one_still_give_three_whole_tiles() {
+        let empty = make(&json!({"sessions": []}));
+        assert_eq!(empty.len(), 3);
+        for (key, label, text) in [
+            ("remora.turn", "Your turn: 0", "nothing waits for you"),
+            (
+                "remora.working",
+                "Working: 0 \u{b7} 0 idle",
+                "no agent works",
+            ),
+            ("remora.prs", "Other pull requests: 0", "no others known"),
+        ] {
+            assert_eq!(of(&empty, key)["label"], label);
+            assert_eq!(texts(of(&empty, key)), [text]);
         }
+        // The label has the whole number, also when the lines run out.
+        let long = make(&many(30));
+        let lines = texts(of(&long, "remora.turn"));
+        assert_eq!((lines.len(), lines[15].as_str()), (16, "+ 15 more"));
+        assert_eq!(of(&long, "remora.turn")["label"], "Your turn: 30");
+        // As many as fit: no line of the sender's own that the panel would count wrong.
+        assert_eq!(texts(of(&make(&many(16)), "remora.turn"))[15], "w16");
     }
 }

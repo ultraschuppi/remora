@@ -1241,6 +1241,10 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                     // under and which repository it is of. The browser view draws from
                     // the badge and the depth alone.
                     v["pr"] = json!(s.pr().map(|p| p.to_json(s.review())));
+                    // Left out where remora does not know it.
+                    if let Some(background) = s.background() {
+                        v["background"] = json!(background);
+                    }
                     v["group"]["parent"] = json!(parent);
                     let repo = repos.entry(s.group().key).or_insert_with(|| {
                         s.group_dir()

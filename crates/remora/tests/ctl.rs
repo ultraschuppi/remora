@@ -256,6 +256,28 @@ fn outsiders_are_refused() {
 }
 
 #[test]
+fn list_says_whether_work_runs_on_behind_an_ended_turn_and_nothing_where_unknown() {
+    let (hub, web) = board();
+    let background = |event: Option<&str>| {
+        if let Some(event) = event {
+            hub.list()[0].hook(event);
+        }
+        let list = ask(&web, json!({"cmd": "list"})).unwrap();
+        list["sessions"][0].get("background").cloned()
+    };
+    // In a turn (it asked a question): only the end of a turn says it.
+    assert_eq!(background(None), None);
+    let stop = r#"{"hook_event_name":"Stop","background":2}"#;
+    assert_eq!(background(Some(stop)), Some(json!(true)));
+    let turn = r#"{"hook_event_name":"UserPromptSubmit"}"#;
+    assert_eq!(background(Some(turn)), None);
+    let stop = r#"{"hook_event_name":"Stop"}"#;
+    assert_eq!(background(Some(stop)), Some(json!(false)));
+    let end = r#"{"hook_event_name":"SessionEnd"}"#;
+    assert_eq!(background(Some(end)), None);
+}
+
+#[test]
 fn restart_names_the_agents_it_would_cut_off_and_waits_when_asked() {
     let (hub, web) = board();
     // Session one is in a turn: it asked a question.

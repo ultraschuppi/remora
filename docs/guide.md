@@ -276,6 +276,9 @@ know. Each entry of `sessions` is a terminal, or a worktree on the board without
 (`"state": "dormant"`):
 
 - `state`: `needs-you`, `working`, `unseen`, `idle`, `ended` or `dormant`.
+- `background`: whether an agent's last turn ended with work still running (subagents,
+  commands, schedules). Missing without an agent and during a turn, when remora does not
+  know.
 - `group`: the worktree it belongs to. `key` is its folder, `name` and `branch` as the
   heading shows them, `depth` how deep it stands under other worktrees and `parent` the
   `key` of the one directly above it (`null` at the top). `repo` is the repository's name,
