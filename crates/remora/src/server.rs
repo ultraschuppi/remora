@@ -152,46 +152,89 @@ impl Web {
     pub fn renew_key(&self) -> Result<(), String> {
         let was = (self.port, self.key());
         let key = new_key()?;
+        // Access goes first: from here the old key opens nothing, and its views are cut
+        // off, whatever fails after.
         *self.key.lock().unwrap() = key.clone();
         self.generation.fetch_add(1, Ordering::SeqCst);
-        // `remora ctl` finds the new key where it found the old one.
-        if registered().is_ok_and(|r| r == was) {
-            self.register()?;
+        self.outside_generation.fetch_add(1, Ordering::SeqCst);
+        let mut trouble = Vec::new();
+        // Then the kept key: the old one gone from the state folder before anything else,
+        // so that no restart brings it back.
+        if let Some(dir) = &self.state {
+            match crate::outside::forget_key(dir) {
+                Err(e) => trouble.push(format!(
+                    "{e}: the old key is valid again after a restart until that file is gone"
+                )),
+                Ok(()) if self.outside().is_some() => {
+                    if let Err(e) = crate::outside::keep_key(dir, &key) {
+                        trouble.push(format!(
+                            "the new key is not kept, links end with this run: {e}"
+                        ));
+                    }
+                }
+                Ok(()) => {}
+            }
         }
-        match (&self.state, self.outside()) {
-            (Some(dir), Some(_)) => crate::outside::keep_key(dir, &key),
-            _ => Ok(()),
+        // `remora ctl` finds the new key where it found the old one.
+        if self.registered_here().is_ok_and(|r| r == was) {
+            if let Err(e) = self.register() {
+                trouble.push(e);
+            }
+        }
+        match trouble.is_empty() {
+            true => Ok(()),
+            false => Err(trouble.join("; ")),
         }
     }
 
     /// Takes the outside setting from the state folder again (`remora outside`). Taken
     /// away, the door shuts, the kept key goes and a new key cuts off every view.
-    /// Changed, the views that came in by the outside door are cut off.
-    pub fn reload_outside(&self) -> Result<Option<Outside>, String> {
+    /// Changed, the views that came in by the outside door are cut off. Also says what
+    /// went wrong on the way that leaves the address on: a key that is not kept.
+    pub fn reload_outside(&self) -> Result<(Option<Outside>, Option<String>), String> {
         let dir = self
             .state
             .as_ref()
             .ok_or("this remora has no outside address")?;
         let now = crate::outside::load(dir)?;
         if now != self.outside() {
+            // The views that came in by the old address or login: cut off before
+            // anything here can fail. The address changes first, then the count, so a
+            // request that reads the new count also reads the new address (`handle`).
             *self.outside.lock().unwrap() = now.clone();
-            match &now {
-                None => {
-                    self.shut_door(None);
-                    crate::outside::forget_key(dir);
-                    self.renew_key()?;
-                }
-                Some(_) => {
-                    self.outside_generation.fetch_add(1, Ordering::SeqCst);
-                    crate::outside::keep_key(dir, &self.key())?;
-                }
+            self.outside_generation.fetch_add(1, Ordering::SeqCst);
+            if now.is_none() {
+                self.shut_door(None);
+                self.renew_key()?;
+                return Ok((None, None));
+            }
+        }
+        if now.is_none() {
+            return Ok((None, None));
+        }
+        // Kept, as at a start; if it cannot be, the address still opens, and that is said.
+        let mut warning = None;
+        if crate::outside::kept_key(dir) != Some(self.key()) {
+            if let Err(e) = crate::outside::keep_key(dir, &self.key()) {
+                warning = Some(format!("the key is not kept, links end with this run: {e}"));
             }
         }
         // Open, moved to another port, or tried again after it could not open.
-        if now.is_some() {
-            self.open_door();
+        self.open_door();
+        Ok((now, warning))
+    }
+
+    /// Where this remora notes itself for `remora ctl`: in its state folder.
+    fn instance_path(&self) -> Result<PathBuf, String> {
+        match &self.state {
+            Some(dir) => Ok(dir.join("instance.json")),
+            None => instance_file(),
         }
-        Ok(now)
+    }
+
+    /// Port and key noted there last.
+    fn registered_here(&self) -> Result<(u16, String), String> {
+        registered_at(&self.instance_path()?)
     }
 
     /// Opens the outside door on the port the setting names, if it is not open there
@@ -206,8 +249,14 @@ impl Web {
         }
         self.shut_door(None);
         // `instance.json` holds the key too: this user's alone while the door is open.
-        if registered().is_ok_and(|r| r == (self.port, self.key())) {
-            if let Err(e) = instance_file().and_then(|f| crate::outside::restrict(&f)) {
+        if self
+            .registered_here()
+            .is_ok_and(|r| r == (self.port, self.key()))
+        {
+            if let Err(e) = self
+                .instance_path()
+                .and_then(|f| crate::outside::restrict(&f))
+            {
                 return self.shut_door(Some(format!("the key for ctl is not yours alone: {e}")));
             }
         }
@@ -236,6 +285,7 @@ impl Web {
         if let Some(why) = &why {
             eprintln!("remora: the outside address is off: {why}");
         }
+        self.hub.set_outside_off(why.is_some());
         *self.shut.lock().unwrap() = why;
     }
 }
@@ -305,7 +355,9 @@ fn outside_and_key(state: Option<&std::path::Path>) -> Result<(Option<Outside>, 
         None
     });
     if outside.is_none() {
-        crate::outside::forget_key(dir);
+        if let Err(e) = crate::outside::forget_key(dir) {
+            eprintln!("remora: a kept key is still there: {e}");
+        }
         return Ok((None, new_key()?));
     }
     let key = match crate::outside::kept_key(dir) {
@@ -494,6 +546,10 @@ fn refuse(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>, door: Door) -> std::io::Result<()> {
+    // Read before the address, the login and the key: a change of any of them after
+    // this moment cuts off what it lets in, even a view accepted under the old ones.
+    let generation = web.generation();
+    let outside_generation = web.outside_generation();
     let Some(req) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request");
     };
@@ -558,8 +614,6 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>, door: Door) -> std::
             Some(o) => only(&req, "origin").is_some_and(|v| v == o.origin),
         };
         let key = web.key();
-        let generation = web.generation();
-        let outside_generation = web.outside_generation();
         let from_outside = outside.is_some();
         let key_ok = req
             .header("sec-websocket-protocol")
@@ -1120,21 +1174,37 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             }))
         }
         // `remora outside` changed the setting: take it now. Says no link, as above.
-        "outside" => Ok(
-            json!({ "said": match (web.reload_outside()?, web.outside_port()) {
-            (Some(o), Some(port)) => format!(
-                "{} lets {} in, by 127.0.0.1:{port}; remora ctl link --outside prints the link",
-                o.origin,
-                o.login.as_deref().unwrap_or("anyone with the link"),
-            ),
-            (Some(_), None) => format!(
-                "the outside address is off: {}",
-                web.shut().unwrap_or_default()
-            ),
-            (None, _) => "no outside address: a new key cut off every view".to_string(),
-        } }),
-        ),
+        "outside" => {
+            let (now, warning) = web.reload_outside()?;
+            let said = match now {
+                Some(_) => outside_state(web),
+                None => "no outside address: a new key cut off every view".to_string(),
+            };
+            Ok(json!({ "said": match warning {
+                Some(w) => format!("{said}; {w}"),
+                None => said,
+            } }))
+        }
+        // What `remora outside` shows: the running remora's word, not the file's.
+        "outside-state" => Ok(json!({ "said": outside_state(web) })),
         other => Err(format!("unknown command {other:?}")),
+    }
+}
+
+/// Where the outside address stands in this remora: open, off and why, or none.
+fn outside_state(web: &Web) -> String {
+    match (web.outside(), web.outside_port()) {
+        (None, _) => "no outside address".to_string(),
+        (Some(o), Some(port)) => format!(
+            "{} lets {} in, by 127.0.0.1:{port}; remora ctl link --outside prints the link",
+            o.origin,
+            o.login.as_deref().unwrap_or("anyone with the link"),
+        ),
+        (Some(o), None) => format!(
+            "{} is set, but the outside address is off: {}",
+            o.origin,
+            web.shut().unwrap_or_default()
+        ),
     }
 }
 
@@ -1273,7 +1343,7 @@ impl Web {
     /// Notes this listener as the one `remora ctl` talks to. The file holds the key, so
     /// only this user may read it.
     pub fn register(&self) -> Result<(), String> {
-        let file = instance_file()?;
+        let file = self.instance_path()?;
         let show = file.display().to_string();
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{show}: {e}"))?;
@@ -1303,9 +1373,9 @@ impl Web {
 
     /// Takes the note away again, unless another remora has replaced it since.
     pub fn unregister(&self) {
-        if let Ok((port, key)) = registered() {
+        if let Ok((port, key)) = self.registered_here() {
             if port == self.port && key == self.key() {
-                if let Ok(file) = instance_file() {
+                if let Ok(file) = self.instance_path() {
                     let _ = std::fs::remove_file(file);
                 }
             }
@@ -1315,20 +1385,41 @@ impl Web {
 
 /// Port and key of the remora that registered last.
 pub fn registered() -> Result<(u16, String), String> {
+    registered_at(&instance_file()?)
+}
+
+fn registered_at(file: &std::path::Path) -> Result<(u16, String), String> {
     let none = "no running remora found (start one, or it was started with --no-web)";
-    let text = std::fs::read_to_string(instance_file()?).map_err(|_| none)?;
+    let text = std::fs::read_to_string(file).map_err(|_| none)?;
     let v: Value = serde_json::from_str(&text).map_err(|_| none)?;
     let port = v["port"].as_u64().ok_or(none)? as u16;
     let key = v["key"].as_str().ok_or(none)?.to_string();
     Ok((port, key))
 }
 
+/// Why a request to a running remora got no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// Nothing listens where the note says: no remora runs.
+    NotRunning,
+    /// It was reached, but answered with an error, or not in time.
+    Failed(String),
+}
+
 /// Sends one request to a running remora, as `remora ctl` does.
 pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> {
-    fn gone<E>(_: E) -> String {
-        "no running remora: the one started last is gone".to_string()
+    ctl_reach(port, key, body).map_err(|e| match e {
+        Unanswered::NotRunning => "no running remora: the one started last is gone".into(),
+        Unanswered::Failed(e) => e,
+    })
+}
+
+/// As `ctl_request`, telling apart a remora that is not there from one that failed.
+pub fn ctl_reach(port: u16, key: &str, body: &Value) -> Result<Value, Unanswered> {
+    fn failed<E>(_: E) -> Unanswered {
+        Unanswered::Failed("remora did not answer in time".into())
     }
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(gone)?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|_| Unanswered::NotRunning)?;
     // A new worktree waits for git, which can take minutes (#112): past the server's
     // own limit, so its answer says what happened rather than "gone".
     let wait = match body["cmd"].as_str() {
@@ -1337,7 +1428,7 @@ pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> 
     };
     stream
         .set_read_timeout(Some(Duration::from_secs(wait)))
-        .map_err(gone)?;
+        .map_err(failed)?;
     let body = body.to_string();
     write!(
         stream,
@@ -1345,15 +1436,16 @@ pub fn ctl_request(port: u16, key: &str, body: &Value) -> Result<Value, String> 
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
-    .map_err(gone)?;
+    .map_err(failed)?;
     let mut answer = String::new();
-    stream.read_to_string(&mut answer).map_err(gone)?;
-    let (head, text) = answer.split_once("\r\n\r\n").ok_or_else(|| gone(()))?;
+    stream.read_to_string(&mut answer).map_err(failed)?;
+    let (head, text) = answer.split_once("\r\n\r\n").ok_or_else(|| failed(()))?;
     let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     if head.starts_with("HTTP/1.1 200") {
         Ok(value)
     } else {
-        Err(value["error"].as_str().unwrap_or("refused").to_string())
+        let e = value["error"].as_str().unwrap_or("refused").to_string();
+        Err(Unanswered::Failed(e))
     }
 }
 

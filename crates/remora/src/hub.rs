@@ -127,6 +127,8 @@ pub struct Hub {
     countdown: Mutex<Option<u64>>,
     /// What is known about a newer remora in its source checkout.
     update: Mutex<Update>,
+    /// Set while an outside address is set but its door is shut (`server.rs`).
+    outside_off: Mutex<bool>,
     /// The checkout an update pulls and builds. Only a real run sets it (`watch_updates`):
     /// a scenario or a test must never touch the checkout it was built from.
     update_source: Mutex<Option<PathBuf>>,
@@ -414,6 +416,7 @@ impl Hub {
             activity: Mutex::new((None, std::collections::HashSet::new())),
             countdown: Mutex::new(None),
             update: Mutex::new(Update::None),
+            outside_off: Mutex::new(false),
             update_source: Mutex::new(None),
             making: Mutex::new(Vec::new()),
             made: Mutex::new(HashMap::new()),
@@ -1556,12 +1559,23 @@ impl Hub {
         if let Some(warning) = self.restart_note() {
             return Some(warning);
         }
-        match self.update() {
+        let note = match self.update() {
             Update::Waiting(commit) if self.in_turn().is_empty() => {
                 Some(waiting_note(&commit, self.busy()))
             }
             update => update.note(),
-        }
+        };
+        // The window's user sees no error output: a shut outside door shows here.
+        note.or_else(|| {
+            (*self.outside_off.lock().unwrap())
+                .then(|| "outside address off: remora outside says why".to_string())
+        })
+    }
+
+    /// Whether the outside address is set but its door shut (`server.rs`).
+    pub fn set_outside_off(&self, off: bool) {
+        *self.outside_off.lock().unwrap() = off;
+        self.wake();
     }
 
     pub fn update(&self) -> Update {

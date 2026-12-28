@@ -172,9 +172,15 @@ pub fn keep_key(dir: &Path, key: &str) -> Result<(), String> {
     write_private(&key_file(dir), key.as_bytes())
 }
 
-/// Forgets a kept key: without an address, every start makes a new one.
-pub fn forget_key(dir: &Path) {
-    let _ = std::fs::remove_file(key_file(dir));
+/// Forgets a kept key: without an address, every start makes a new one. An error says
+/// the file is still there.
+pub fn forget_key(dir: &Path) -> Result<(), String> {
+    let file = key_file(dir);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
 }
 
 /// Writes a file that holds the key so that only this user can read it. It is made
@@ -229,17 +235,22 @@ pub fn restrict(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A program of Windows itself, by its full path.
+/// A program of Windows itself, by its full path, started without a console window of
+/// its own, as every program remora starts.
 #[cfg(windows)]
-fn system32(program: &str) -> PathBuf {
+fn system32(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    PathBuf::from(root).join("System32").join(program)
+    let mut command =
+        std::process::Command::new(PathBuf::from(root).join("System32").join(program));
+    command.creation_flags(0x0800_0000);
+    command
 }
 
 /// The security id of the user remora runs as, from `whoami`.
 #[cfg(windows)]
 fn user_sid() -> Result<String, String> {
-    let out = std::process::Command::new(system32("whoami.exe"))
+    let out = system32("whoami.exe")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|e| format!("whoami: {e}"))?;
@@ -255,7 +266,7 @@ fn user_sid() -> Result<String, String> {
 /// The access rules on a file as `icacls` lists them, one a line.
 #[cfg(windows)]
 pub fn rules(path: &Path) -> Result<Vec<String>, String> {
-    let out = std::process::Command::new(system32("icacls.exe"))
+    let out = system32("icacls.exe")
         .arg(path)
         .output()
         .map_err(|e| format!("icacls: {e}"))?;
@@ -273,7 +284,7 @@ pub fn rules(path: &Path) -> Result<Vec<String>, String> {
 #[cfg(windows)]
 fn only_this_user(path: &Path) -> Result<(), String> {
     let sid = user_sid()?;
-    let out = std::process::Command::new(system32("icacls.exe"))
+    let out = system32("icacls.exe")
         .arg(path)
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:F")])
         .output()

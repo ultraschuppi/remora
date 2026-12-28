@@ -862,6 +862,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
       With an address set, `remora serve` prints the listener without the key, and
       neither `remora outside` nor `ctl new-key` prints a link. `remora ctl link
       --outside` is the one place that prints the outside link.
+    - **Taking access away never stops halfway.** A request reads both counts (new keys,
+      changes of the address) before the address, the login and the key. The writer
+      changes those first and then the count, so a view let in under the old ones is
+      always cut off. `ctl new-key` changes the key and the counts before anything
+      that can fail. Then it deletes the kept key before it writes the new one; if the
+      old one cannot be deleted, the error says that it is valid again after a restart.
+    - **`remora outside` says what the running remora did**, not what the file says:
+      open, off and why, or no remora running. A running remora that did not take a
+      change is a failure, which says that the old door may still be open. A shut
+      door also shows in the header: the window's user sees no error output.
     - Not tried with Tailscale itself yet; that is the owner's step.
     - Found on the way: an error the browser view caused ("nowhere to move it") was
       written but not sent until the next change of the board. It is sent at once now.

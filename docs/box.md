@@ -69,7 +69,10 @@ and after remora restarts.
   is refused from then on. Use it when a link may have got out.
 - A changed address or login cuts off the views that came in by the old one.
 - `remora outside off` takes the address away, closes the outside door and drops the kept
-  key. A new key cuts off every view at once. `remora outside` shows what is set.
+  key. A new key cuts off every view at once. `remora outside` shows what the running
+  remora lets in, or that it is off and why. If the running remora does not take a
+  change, `remora outside` fails and says so: restart remora to be sure. A shut outside
+  door also shows in remora's header.
 
 remora keeps the address in `outside.json` in its state folder. It keeps the key in
 `web-key` next to it, readable by your user alone: mode 600 on macOS and Linux. On Windows

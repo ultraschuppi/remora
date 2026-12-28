@@ -687,3 +687,103 @@ fn a_view_through_a_proxy_like_tailscale_serve_gets_the_board() {
     let wrong = proxy(web.port, "Tailscale-User-Login: me@example.com\r\n");
     assert!(view(wrong, &here, &format!("http://{here}"), &key).is_err());
 }
+
+#[test]
+fn a_new_key_is_kept_even_when_ctl_cannot_find_it() {
+    let dir = state("renew-register");
+    set(&dir);
+    let web = listen(Some(&dir));
+    web.register().unwrap();
+    // The note for `remora ctl` can no longer be written: held open by another program
+    // that lets it be read, not replaced.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let old = web.key();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(dir.join("instance.json"))
+            .unwrap();
+        let e = web.renew_key().unwrap_err();
+        assert!(e.contains("instance.json"), "{e}");
+        // The old key is gone from where a restart would find it; the new one is there.
+        assert_ne!(web.key(), old);
+        assert_eq!(outside::kept_key(&dir), Some(web.key()));
+        drop(held);
+    }
+    // The kept key cannot be taken away: the error says what that means.
+    let old = web.key();
+    std::fs::remove_file(dir.join("web-key")).unwrap();
+    std::fs::create_dir_all(dir.join("web-key").join("in-the-way")).unwrap();
+    let e = web.renew_key().unwrap_err();
+    assert!(e.contains("valid again after a restart"), "{e}");
+    // Access is taken away all the same.
+    assert_ne!(web.key(), old);
+    assert!(local_view(&web, &old).is_err());
+}
+
+#[test]
+fn a_remora_that_is_not_there_is_told_from_one_that_refused() {
+    use server::Unanswered;
+    let none = server::ctl_reach(free_port(), "k", &json!({"cmd": "list"}));
+    assert_eq!(none.unwrap_err(), Unanswered::NotRunning);
+    let web = listen(None);
+    let refused = server::ctl_reach(web.port, "old", &json!({"cmd": "list"}));
+    assert!(matches!(refused.unwrap_err(), Unanswered::Failed(_)));
+}
+
+/// `remora outside ARGS` with this state folder: what it printed, and whether it
+/// succeeded.
+fn outside_command(dir: &Path, args: &[&str]) -> (String, bool) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .arg("outside")
+        .args(args)
+        .env("REMORA_STATE_DIR", dir)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (text, out.status.success())
+}
+
+#[test]
+fn remora_outside_says_what_the_running_remora_did_and_never_the_link() {
+    let dir = state("command");
+    let port = free_port().to_string();
+    let set = [
+        "https://box.example.ts.net",
+        "--login",
+        LOGIN,
+        "--port",
+        &port,
+    ];
+    // No remora running: written, for the next start; `off` says so too.
+    let (said, ok) = outside_command(&dir, &set);
+    assert!(ok && said.contains("no remora is running"), "{said}");
+    let (said, ok) = outside_command(&dir, &[]);
+    assert!(ok && said.contains("no remora is running"), "{said}");
+    let (said, ok) = outside_command(&dir, &["off"]);
+    assert!(
+        ok && said.contains("next start") && !said.contains("set;"),
+        "{said}"
+    );
+    // A running remora takes it, and says where it stands.
+    let web = listen(Some(&dir));
+    web.register().unwrap();
+    let (said, ok) = outside_command(&dir, &set);
+    assert!(ok && said.contains(&format!("127.0.0.1:{port}")), "{said}");
+    assert_eq!(web.outside_port(), Some(port.parse().unwrap()));
+    let (said, ok) = outside_command(&dir, &[]);
+    assert!(ok && said.contains("lets me@example.com in"), "{said}");
+    assert!(!said.contains("#k="), "{said}");
+    // A running remora that does not take it: a failure, and the door may be open.
+    let note = json!({ "port": web.port, "key": "old", "pid": 1 }).to_string();
+    std::fs::write(dir.join("instance.json"), note).unwrap();
+    let (said, ok) = outside_command(&dir, &["off"]);
+    assert!(!ok && said.contains("may still be open"), "{said}");
+    assert_eq!(web.outside_port(), Some(port.parse().unwrap()));
+}

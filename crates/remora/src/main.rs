@@ -522,28 +522,44 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
 /// folder; a running remora takes it at once.
 fn outside_command(args: &[String]) -> Result<(), String> {
     use remora_ui::outside;
+    use server::Unanswered;
     let dir = server::state_dir()?;
-    // The running remora, if there is one: it takes the change now.
-    let tell = |cmd: serde_json::Value| {
-        server::registered()
-            .ok()
-            .and_then(|(port, key)| server::ctl_request(port, &key, &cmd).ok())
+    // The running remora, if there is one: it takes the change now, and its word is
+    // what holds, not the file's.
+    let ask = |cmd: &str| match server::registered() {
+        Err(_) => Err(Unanswered::NotRunning),
+        Ok((port, key)) => server::ctl_reach(port, &key, &json!({ "cmd": cmd })),
     };
     let usage = "remora outside ADDRESS [--login LOGIN] [--port PORT]";
-    match args.first().map(String::as_str) {
+    let off = match args.first().map(String::as_str) {
         // What is set, never the link: what a terminal prints is mirrored into the views.
         None => {
-            match outside::load(&dir)? {
-                None => println!("no outside address"),
-                Some(o) => {
-                    let login = o.login.as_deref().unwrap_or("anyone with the link");
-                    println!("{} lets {login} in, by 127.0.0.1:{}", o.origin, o.port);
-                    println!("remora ctl link --outside prints the link");
+            return match (ask("outside-state"), outside::load(&dir)?) {
+                (Ok(answer), _) => {
+                    println!("{}", answer["said"].as_str().unwrap_or(""));
+                    Ok(())
                 }
-            }
-            return Ok(());
+                (Err(Unanswered::NotRunning), None) => {
+                    println!("no outside address");
+                    Ok(())
+                }
+                (Err(Unanswered::NotRunning), Some(o)) => {
+                    let login = o.login.as_deref().unwrap_or("anyone with the link");
+                    println!(
+                        "{} for {login}, by 127.0.0.1:{}: set, but no remora is running",
+                        o.origin, o.port
+                    );
+                    Ok(())
+                }
+                (Err(Unanswered::Failed(e)), _) => {
+                    Err(format!("the running remora did not say: {e}"))
+                }
+            };
         }
-        Some("off") if args.len() == 1 => outside::remove(&dir)?,
+        Some("off") if args.len() == 1 => {
+            outside::remove(&dir)?;
+            true
+        }
         Some(address) => {
             let (mut login, mut port) = (None, None);
             let mut rest = args[1..].iter();
@@ -560,13 +576,28 @@ fn outside_command(args: &[String]) -> Result<(), String> {
                 o = o.on_port(port)?;
             }
             outside::save(&dir, &o)?;
+            false
         }
+    };
+    match ask("outside") {
+        Ok(answer) => {
+            println!("{}", answer["said"].as_str().unwrap_or(""));
+            Ok(())
+        }
+        Err(Unanswered::NotRunning) if off => {
+            println!("no outside address from the next start on; no remora is running");
+            Ok(())
+        }
+        Err(Unanswered::NotRunning) => {
+            println!("set; no remora is running, the next one takes it when it starts");
+            Ok(())
+        }
+        // Written, but the running remora did not take it: what it lets in is unknown.
+        Err(Unanswered::Failed(e)) => Err(format!(
+            "the setting is written, but the running remora did not take it: {e}. \
+             Its outside door may still be open as before; restart remora to be sure"
+        )),
     }
-    match tell(json!({"cmd": "outside"})) {
-        Some(answer) => println!("{}", answer["said"].as_str().unwrap_or("")),
-        None => println!("set; remora takes it when it starts"),
-    }
-    Ok(())
 }
 
 /// `remora update`: through the running remora when there is one, so its header follows
