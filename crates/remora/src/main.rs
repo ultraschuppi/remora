@@ -74,6 +74,9 @@ remora ctl COMMAND
       overview               zoom the window out
       next                   zoom the window into the next terminal that waits for you
       link [N]               the browser link to the overview, or to terminal N
+      link --outside         the link through the outside address (remora outside)
+      new-key                a new key for the browser view: every view open now is
+                             cut off, and links with the old key are refused
       update                 pull remora's own source checkout and build it again; the
                              header says when it is ready to restart into
       restart [--when-idle | --yes]
@@ -93,6 +96,16 @@ remora auto-update on | off  let remora do that by itself: new commits on its br
 remora costs on | off        show on each agent's tile an estimate of what its
                              conversation cost so far, at list prices (~$1.42; off
                              unless turned on)
+
+remora outside [ADDRESS [--login LOGIN] [--port PORT] | off]
+    The browser view from another machine, through an HTTPS proxy on this one such as
+    Tailscale Serve (docs/box.md). ADDRESS is the one outside address, such as
+    https://box.example.ts.net, and LOGIN the one login let in (needed for a .ts.net
+    address). Requests from outside come in by a door of their own: a second listener,
+    on 127.0.0.1 too, at PORT (47392 unless set), where the proxy hands them on. There
+    they also need the key, the address and the login; requests marked as public and
+    `remora ctl` are refused. While an address is set the key is kept across restarts.
+    `off` takes the address and the kept key away; with nothing, it shows what is set.
 
 remora login ID              a team program's login (docs/team-programs.md): runs it in a
                              new terminal of the running remora, where a device code or
@@ -293,7 +306,12 @@ fn run(a: Args) -> Result<(), String> {
             hub.resize_all(a.cols, a.rows);
             hub.set_all_worktrees(a.all_worktrees);
             // Listen first: a port that is taken stops remora before anything starts.
-            let web = server::start_on(hub.clone(), a.port)?;
+            // Only remora's own run has an outside address and a kept key (#163).
+            let state = match scenario {
+                None => Some(server::state_dir()?),
+                Some(_) => None,
+            };
+            let web = server::start_on_in(hub.clone(), a.port, state.as_deref())?;
             match scenario {
                 Some(scenario) => scenario.play_live(&hub),
                 None => {
@@ -321,7 +339,14 @@ fn run(a: Args) -> Result<(), String> {
                     }
                 }
             }
-            println!("web view: {}", web.overview_link());
+            // A kept key lives long: not printed where a log may keep it.
+            match web.outside() {
+                Some(_) => println!(
+                    "web view: http://127.0.0.1:{}/ (remora ctl link prints the link)",
+                    web.port
+                ),
+                None => println!("web view: {}", web.overview_link()),
+            }
             // Once a terminal has run: until the last is closed, or nothing runs and no view
             // is open. Before that it waits, however long, for work to be started.
             let mut ran = false;
@@ -454,10 +479,15 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             }
             body
         }
+        "link" if rest.first().is_some_and(|a| a == "--outside") => {
+            json!({"cmd": "link", "outside": true})
+        }
         "link" if rest.is_empty() => json!({"cmd": "link"}),
         "link" => json!({"cmd": "link", "id": id()?}),
+        "new-key" => json!({"cmd": "new-key"}),
         _ => return Err(
-            "ctl needs list, new, worktree, close, focus, overview, next, link, update or restart"
+            "ctl needs list, new, worktree, close, focus, overview, next, link, new-key, update \
+             or restart"
                 .into(),
         ),
     };
@@ -486,13 +516,137 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
         }
     } else if let Some(said) = answer["said"].as_str() {
         println!("{said}");
-    } else if let Some(link) = answer["link"].as_str() {
-        match answer["id"].as_u64() {
-            Some(id) => println!("{id}  {link}"),
-            None => println!("{link}"),
+    } else if answer.get("link").is_some() {
+        // No link while an address is set (`Web::link_to_show`): then the id alone.
+        match (answer["id"].as_u64(), answer["link"].as_str()) {
+            (Some(id), Some(link)) => println!("{id}  {link}"),
+            (Some(id), None) => println!("{id}"),
+            (None, Some(link)) => println!("{link}"),
+            (None, None) => {}
         }
     }
     Ok(())
+}
+
+/// `remora outside`: the one outside address and login (#163). Written to the state
+/// folder; a running remora takes it at once.
+fn outside_command(args: &[String]) -> Result<(), String> {
+    use remora_ui::outside;
+    use server::Unanswered;
+    let dir = server::state_dir()?;
+    // The running remora, if there is one: it takes the change now, and its word is
+    // what holds, not the file's.
+    // "Not running" only when no remora holds the state folder: one that holds it but
+    // was not reached (its note gone, or another port) may still have its door open.
+    let ask = |cmd: &str| {
+        let answer = match server::registered() {
+            Err(_) => Err(Unanswered::NotRunning),
+            Ok((port, key)) => server::ctl_reach(port, &key, &json!({ "cmd": cmd })),
+        };
+        match answer {
+            Err(Unanswered::NotRunning) if server::state_locked(&dir) => Err(Unanswered::Failed(
+                "a remora is running with this state folder, but could not be reached".into(),
+            )),
+            other => other,
+        }
+    };
+    let usage = "remora outside ADDRESS [--login LOGIN] [--port PORT]";
+    match args.first().map(String::as_str) {
+        // What is set, never the link: what a terminal prints is mirrored into the views.
+        None => {
+            return match (ask("outside-state"), outside::load(&dir)?) {
+                (Ok(answer), _) => {
+                    println!("{}", answer["said"].as_str().unwrap_or(""));
+                    Ok(())
+                }
+                (Err(Unanswered::NotRunning), None) => {
+                    println!("no outside address");
+                    Ok(())
+                }
+                (Err(Unanswered::NotRunning), Some(o)) => {
+                    let login = o.login.as_deref().unwrap_or("anyone with the link");
+                    println!(
+                        "{} for {login}, by 127.0.0.1:{}: set, but no remora is running",
+                        o.origin, o.port
+                    );
+                    Ok(())
+                }
+                (Err(Unanswered::Failed(e)), _) => {
+                    Err(format!("the running remora did not say: {e}"))
+                }
+            };
+        }
+        // To the running remora first: its door shuts and its key changes even if a
+        // file cannot be removed. Then what is left on disk is said, and is an error.
+        Some("off") if args.len() == 1 => {
+            let left = |left: Vec<String>, said: &str| match left.is_empty() {
+                true => Ok(()),
+                false => Err(format!(
+                    "{said}; still in the state folder: {}",
+                    left.join("; ")
+                )),
+            };
+            return match ask("outside-off") {
+                Ok(answer) => {
+                    let said = answer["said"].as_str().unwrap_or("").to_string();
+                    println!("{said}");
+                    let rest: Vec<String> = answer["left"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e.as_str().map(str::to_string))
+                        .collect();
+                    left(rest, "the outside door is shut")
+                }
+                Err(Unanswered::NotRunning) => {
+                    left(outside::remove(&dir), "no remora is running")?;
+                    println!("no outside address from the next start on; no remora is running");
+                    Ok(())
+                }
+                // Not shut by it: the files go anyway, so that a restart shuts it.
+                Err(Unanswered::Failed(e)) => {
+                    let said = format!(
+                        "the running remora did not turn it off: {e}. Its outside door may \
+                         still be open; restart remora to shut it"
+                    );
+                    left(outside::remove(&dir), &said)?;
+                    Err(said)
+                }
+            };
+        }
+        Some(address) => {
+            let (mut login, mut port) = (None, None);
+            let mut rest = args[1..].iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or(usage)?;
+                match flag.as_str() {
+                    "--login" if login.is_none() => login = Some(value.as_str()),
+                    "--port" if port.is_none() => port = Some(value.as_str()),
+                    _ => return Err(usage.into()),
+                }
+            }
+            let mut o = outside::Outside::parse(address, login)?;
+            if let Some(port) = port {
+                o = o.on_port(port)?;
+            }
+            outside::save(&dir, &o)?;
+        }
+    }
+    match ask("outside") {
+        Ok(answer) => {
+            println!("{}", answer["said"].as_str().unwrap_or(""));
+            Ok(())
+        }
+        Err(Unanswered::NotRunning) => {
+            println!("set; no remora is running, the next one takes it when it starts");
+            Ok(())
+        }
+        // Written, but the running remora did not take it: what it lets in is unknown.
+        Err(Unanswered::Failed(e)) => Err(format!(
+            "the setting is written, but the running remora did not take it: {e}. \
+             Its outside door may still be open as before; restart remora to be sure"
+        )),
+    }
 }
 
 /// `remora update`: through the running remora when there is one, so its header follows
@@ -612,6 +766,15 @@ fn main() -> ExitCode {
                     println!("{said}");
                     ExitCode::SUCCESS
                 }
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("outside") => {
+            return match outside_command(&args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("remora: {e}");
                     ExitCode::FAILURE

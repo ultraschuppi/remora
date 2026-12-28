@@ -1024,7 +1024,7 @@ branch feat/coupons
             .start(&hub)
             .advance(&hub, 5000);
         let web = server::start(hub.clone(), 0).unwrap();
-        let list = server::ctl_request(web.port, web.key(), &json!({"cmd": "list"})).unwrap();
+        let list = server::ctl_request(web.port, &web.key(), &json!({"cmd": "list"})).unwrap();
         let tiles = tiles(&list, Some("/work/shop-coupons"), &Look::default());
         assert_eq!(of(&tiles, "remora.waits")["value"], 1);
         let sessions = of(&tiles, "remora.sessions");

@@ -845,3 +845,115 @@ Calls made by agents while building remora, newest last. One short entry each: w
       than 2 s.
     - Without a kept key (#163, second part) a restart still makes a new key, so a view
       open across a restart now says it was refused instead of only "no connection".
+
+100. **One outside address, one login, on top of the key, by a door of its own; both
+    listeners bind 127.0.0.1 only** (#163 step 1, second part; the owner chose the login
+    check). The browser view from another machine goes through an HTTPS proxy on the
+    box, such as Tailscale Serve. remora never listens on the network itself: one mistake
+    there lets someone else type into the terminals. `remora outside ADDRESS --login
+    LOGIN [--port PORT]` sets the one address and login, kept in `outside.json` in the
+    state folder. A `.ts.net` address without a login is an error. Only remora's own run
+    reads it, never a scenario or a test (`server::start_on_in`).
+    - **The door decides, never the request.** Outside requests come in by a second
+      listener, on 127.0.0.1 too, open only while an address is set. `handle` is told
+      by its listener which door a request came in by (`Door`), and never works it out
+      from the request. A first version told them apart by their Host. But Serve passes
+      the client's Host on unchanged (the architect read this in its source), so a
+      client could send `Host: 127.0.0.1:PORT` and get the local checks: no login, no
+      Funnel refusal, `ctl` open.
+    - **The outside door's port is fixed:** 47392 or the one set, never any free port,
+      as Serve points at exactly that one. If it is taken, the outside address is off,
+      remora says why, and everything at its own door works as ever.
+    - **At the outside door**, on every path: the Host, once, must be the address (any
+      case; `:443` is the same). With a login set, exactly one `Tailscale-User-Login`
+      equal to it. Any `Tailscale-Funnel-Request` is refused, whatever its value. `/ctl`
+      is refused with any key. `/ws` also needs exactly one Origin equal to the address,
+      in the form a browser sends it, and the key. `X-Forwarded-*` is never read.
+    - **At remora's own door**, without an address, nothing changes: the code is what
+      it was, and `tests/outside.rs` pins its answers. With an address, one more layer,
+      against a Serve pointed at the wrong port: a request with any of
+      `Tailscale-User-Login`, `Tailscale-Funnel-Request`, `X-Forwarded-For`,
+      `X-Forwarded-Host` or `X-Forwarded-Proto` is refused, on every path. These headers
+      only ever refuse; nothing is granted for them. An `ssh -L` to this door is the
+      key alone, as before: programs on the box can forge any header, and the key is
+      what stops them.
+    - **The login comes on top of the key and never replaces it:** a program on the box
+      can send the same header to the outside door. It keeps out the people a machine
+      was shared with, even with the link. Serve's plain TCP modes, or any raw tunnel to
+      the outside door, let a client write the header itself; then only the key
+      protects. `docs/box.md` shows only Serve's HTTPS proxy form.
+    - **A refusal at the outside door is marked** (`X-Remora: refused`) and says
+      nothing of why. The page's probe counts it as remora answering, as it counts
+      its page: so a wrong login or address ends in "refused", not in trying forever.
+      A proxy's own error page, its remora gone, is neither and is tried again. Since
+      the page cannot know which it was, the refusal names all three: an old link, or
+      not the address and login remora lets in. The veil wraps that text between
+      words rather than cut it, as its end says what to do.
+    - **Keys after a restart.** When remora started again the board is another one,
+      and keys typed straight through would go on into it: a space opens the first
+      tile, the rest lands in its terminal. So keys, pastes and dictated words are
+      dropped until none has come for 1 s, and "remora started again" stays up
+      meanwhile. A page that reloads itself for another build leaves a note in the
+      tab, and the page after it starts hushed the same way at its first board. A click ends it at once: the user then points at what they mean. The
+      rule is `link::Hush`.
+    - **The kept key.** While an address is set the key is kept across restarts in
+      `web-key`, so a bookmark goes on working. It is kept in no other case: at a start
+      without the setting a kept key is deleted. `remora outside off` goes to the
+      running remora first, which shuts the door and makes a new key whatever the state
+      folder allows; then the setting and the kept key are removed, and what is left is
+      said and makes it fail (a held file once left the door open and the views live). `remora ctl new-key` makes a new key,
+      re-registers it for `ctl` and cuts off every view opened with the old one. A
+      changed address or login cuts off the views that came in by the outside door.
+    - **Readable only by the user.** `web-key` is created with its rights, so it is
+      never readable by others, not even for a moment; then they are read back and
+      checked, and only then does the key go in. On unix: mode 0600. On Windows,
+      through its own security calls (`windows-sys`): the user's SID comes from the
+      process token, the file is made by `CreateFileW` with the rights
+      `D:P(A;;FA;;;<SID>)` (inheritance off, one rule, full control), and the check
+      reads them back from that same open file (`GetSecurityInfo`), before the key goes
+      in: a DACL present (a NULL one lets everyone in), protected, exactly one allow
+      rule, full control, its SID `EqualSid` to the user's. A disk that keeps no rights
+      (FAT, exFAT, some network drives) may take a rule and drop it; only that check
+      catches it, and refuses. One function, `is_private`, checks a new file and a key
+      kept from before: at a start, a kept key that others may read is never used, and
+      a new key is made and said. A file there already gets the
+      same rights with `SetNamedSecurityInfoW`, then the same check. No program runs
+      and no account name is read: an earlier version used `icacls` and `whoami`, and
+      broke twice on what text they gave. Names came out in the console's code page
+      (`NT-AUTORITÄT\SYSTEM` on a German Windows), and SDDL writes some SIDs short (CI
+      runs as the built-in administrator, `LA`), so a text compare took the user's own
+      rule for another's. Ids are compared as ids; a test gives a file the system's
+      rule (`SY`) alone and finds it by its id. A file an elevated program makes has
+      rules of its own for the system and administrators, which no inheritance brought;
+      replacing the whole list takes them away too. If any step fails, the file is
+      removed and the key is not kept. `instance.json`, which holds the key for `ctl`,
+      is created the same way while an address is set; if that fails it is written as
+      without one, the outside address stays off, and `ctl` works as today.
+      Administrators can still take any file; that is outside what a program can stop.
+    - **Never printed by itself:** what a terminal prints is mirrored into the views,
+      and agents run remora's commands, so what they print stays in their transcripts.
+      With an address set the key lives for months, so `remora serve` prints the
+      listener without the key; `remora outside` and `ctl new-key` print no link;
+      `ctl new` and `ctl worktree` print the id alone; `ctl list`, also as JSON, has no
+      links; and `remora login` says `remora ctl link N` instead. `remora ctl link` is
+      the one command that prints a link, `--outside` the outside one. Without an
+      address nothing changes.
+    - **Taking access away never stops halfway.** A request reads both counts (new keys,
+      changes of the address) before the address, the login and the key. The writer
+      changes those first and then the count, so a view let in under the old ones is
+      always cut off. A view also reads them again after each of its messages, before it
+      is acted on: a view that stopped reading holds remora in its write, and what it
+      sent meanwhile must not reach a terminal once its access is gone. A write to a
+      view waits 30 s at most. Whenever the outside door shuts, for whatever reason,
+      its views are cut off. `ctl new-key` changes the key and the counts before anything
+      that can fail. Then it deletes the kept key before it writes the new one; if the
+      old one cannot be deleted, the error says that it is valid again after a restart.
+    - **`remora outside` says what the running remora did**, not what the file says:
+      open, off and why, or no remora running. "No remora running" is said only when no remora
+      holds the state folder's lock: one that holds it but is not reached (its note
+      gone) may still have its door open, and the command fails and says so. A running remora that did not take a
+      change is a failure, which says that the old door may still be open. A shut
+      door also shows in the header: the window's user sees no error output.
+    - Not tried with Tailscale itself yet; that is the owner's step.
+    - Found on the way: an error the browser view caused ("nowhere to move it") was
+      written but not sent until the next change of the board. It is sent at once now.

@@ -18,8 +18,14 @@ shows it. remora has one maintainer, so an answer may take some days. A fix land
 
 remora is built to keep the rules below. A way to break one of them counts:
 
-- The listener binds 127.0.0.1 only and refuses any request without the key, or whose
-  Host (and, for the browser, Origin) header does not name it.
+- remora's listeners bind 127.0.0.1 only. Without the key they give out only the browser
+  view's own files, which hold nothing about the user, and take no input. remora's own
+  listener refuses a request whose Host (and, for the browser, Origin) header does not
+  name it; while an outside address is set, it also refuses any request that carries a
+  proxy's headers. The second listener, for requests from outside, is open only while an
+  address is set with `remora outside`. It refuses every request whose Host (and Origin)
+  is not that address, that lacks the login set for it, or that is marked as public, and
+  it never takes `remora ctl`.
 - remora never sends keys to a terminal on its own; input comes from the user's keys.
 - Output from a program, a hook or a team program must not make remora run a command,
   write a file outside its data folder, or show a secret it was handed.

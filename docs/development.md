@@ -58,6 +58,10 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
   on a refusal, a reload for another build. Pure; `web.rs` holds the socket and timers.
 - `server.rs`: the local listener: the browser view's files and WebSocket, and the `ctl`
   endpoint. Every request needs the key, and the Host (and Origin) must name the listener.
+  While an outside address is set, a second listener on 127.0.0.1 is the door for
+  requests from outside; `handle` is told which door a request came in by (`Door`).
+- `outside.rs`: that address (`remora outside`), the key kept while it is set, and files
+  only the user can read.
 
 ## Working as several sessions
 

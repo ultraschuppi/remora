@@ -62,8 +62,11 @@ pub enum Next {
 
 /// What the veil says while the board is not live.
 pub const OFFLINE: &str = "no connection to remora: trying again by itself. Keys are not sent.";
+/// Not why: remora does not say, so the key, the address or the login may be what it
+/// did not take.
 pub const REFUSED: &str =
-    "remora refused this link: its key is old or wrong. Open a new one (remora ctl link).";
+    "remora refused this view: an old link, or not the address and login it lets in. \
+     A new link: remora ctl link (--outside).";
 
 #[derive(Debug)]
 pub struct Linker {
@@ -264,6 +267,64 @@ pub fn without_session(hash: &str) -> String {
 pub const STILL_OTHER: &str =
     "this page is of another build than remora, and a reload did not change that";
 
+/// What a page leaves in its tab when it reloads itself for another build: the page
+/// after it starts hushed at its first board (`Hush::reloaded`).
+pub const RELOAD_NOTE: &str = "remora-hush-after-reload";
+
+/// How long no key must come after remora started again before keys count again.
+pub const QUIET_MS: f64 = 1000.0;
+
+/// Input dropped after a new run of remora (#163). The board is another one now: someone
+/// who typed straight through the restart would otherwise go on typing into it, where
+/// a space opens the first tile and the rest lands in that terminal. So keys, pastes and
+/// dictated words are dropped until none has come for `QUIET_MS`; a click ends that at
+/// once, as the user then points at what they mean.
+#[derive(Debug, Default)]
+pub struct Hush {
+    /// While input is dropped: when the last of it came (or remora started again).
+    since: Option<f64>,
+}
+
+impl Hush {
+    pub fn restarted(&mut self, now: f64) {
+        self.since = Some(now);
+    }
+
+    /// Input at `now`: whether it goes on. Dropped input pushes the quiet out further.
+    pub fn input(&mut self, now: f64) -> bool {
+        match self.since {
+            Some(at) if now - at < QUIET_MS => {
+                self.since = Some(now);
+                false
+            }
+            _ => {
+                self.since = None;
+                true
+            }
+        }
+    }
+
+    /// A page that reloaded itself for another build of remora: the board it meets
+    /// first is a new one, and keys typed straight through the reload are dropped as
+    /// after a restart. `note` is what the page before left in the tab (`RELOAD_NOTE`);
+    /// says whether it starts hushed.
+    pub fn reloaded(&mut self, note: Option<&str>, now: f64) -> bool {
+        if note.is_some() {
+            self.restarted(now);
+        }
+        note.is_some()
+    }
+
+    pub fn click(&mut self) {
+        self.since = None;
+    }
+
+    /// Whether input is being dropped now.
+    pub fn on(&self, now: f64) -> bool {
+        self.since.is_some_and(|at| now - at < QUIET_MS)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +519,39 @@ mod tests {
         // A later remora gets one reload of its own.
         assert!(reload("1 a false", "1 c false", Some("1 b false")));
         assert!(!BUILD.is_empty());
+    }
+
+    #[test]
+    fn a_page_reloaded_for_another_build_starts_hushed_at_its_first_board() {
+        let mut h = Hush::default();
+        assert!(!h.reloaded(None, 0.0));
+        assert!(h.input(10.0));
+        assert!(h.reloaded(Some("1"), 1000.0));
+        assert!(!h.input(1200.0));
+        assert!(h.input(2300.0));
+    }
+
+    #[test]
+    fn after_a_restart_keys_count_again_only_after_a_quiet_second_or_a_click() {
+        let mut h = Hush::default();
+        assert!(h.input(0.0));
+        h.restarted(10_000.0);
+        assert!(h.on(10_000.0));
+        // Typing straight on: every key dropped, and each one pushes the end out.
+        for t in [10_200.0, 10_900.0, 11_800.0, 12_700.0] {
+            assert!(!h.input(t), "{t}");
+        }
+        assert!(h.on(13_600.0));
+        // A second without a key: the next one counts, and so do those after it.
+        assert!(!h.on(13_701.0));
+        assert!(h.input(13_701.0));
+        assert!(h.input(13_750.0));
+        // A click ends it at once.
+        h.restarted(20_000.0);
+        assert!(!h.input(20_100.0));
+        h.click();
+        assert!(!h.on(20_150.0));
+        assert!(h.input(20_150.0));
     }
 
     #[test]

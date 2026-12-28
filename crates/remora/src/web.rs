@@ -24,7 +24,7 @@ use crate::board::{
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
-use crate::link::{Hung, Linker, Next, BUILD};
+use crate::link::{Hung, Hush, Linker, Next, BUILD};
 use crate::ui::{Mode, Typed, Ui, BACKDROP};
 
 // The kinds of binary message, as in `server.rs`.
@@ -518,6 +518,10 @@ struct Conn {
     /// The handlers of the socket now, kept until the next socket replaces them: never
     /// dropped while one of them runs.
     handlers: Option<Handlers>,
+    /// The page reloads itself for another build: `location.reload()` returns before
+    /// it is gone, and until then this page sends nothing and acts on nothing, so the
+    /// next page gets the keys typed through, and the note it is to find.
+    leaving: bool,
 }
 
 struct Handlers {
@@ -631,15 +635,18 @@ impl Net {
     fn probe(&self, generation: u32) {
         let net = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
+            // remora itself answered: its page, or its own marked refusal (a login or an
+            // address it does not let in). A proxy's error, its remora gone, is neither.
             let answered = match web_sys::window().map(|w| w.fetch_with_str("/")) {
-                Some(promise) => {
-                    wasm_bindgen_futures::JsFuture::from(promise)
-                        .await
-                        .ok()
-                        .and_then(|r| js_sys::Reflect::get(&r, &"status".into()).ok())
-                        .and_then(|s| s.as_f64())
-                        == Some(200.0)
-                }
+                Some(promise) => wasm_bindgen_futures::JsFuture::from(promise)
+                    .await
+                    .ok()
+                    .and_then(|r| r.dyn_into::<web_sys::Response>().ok())
+                    .is_some_and(|r| {
+                        r.status() == 200
+                            || r.headers().get("x-remora").ok().flatten().as_deref()
+                                == Some("refused")
+                    }),
                 None => false,
             };
             if !net.current(generation) {
@@ -731,6 +738,7 @@ impl Net {
     fn send_bytes(&self, bytes: &[u8]) -> bool {
         let c = self.conn.borrow();
         c.linker.may_send()
+            && !c.leaving
             && c.ws
                 .as_ref()
                 .is_some_and(|ws| ws.send_with_u8_array(bytes).is_ok())
@@ -739,6 +747,7 @@ impl Net {
     fn send_str(&self, text: &str) -> bool {
         let c = self.conn.borrow();
         c.linker.may_send()
+            && !c.leaving
             && c.ws
                 .as_ref()
                 .is_some_and(|ws| ws.send_with_str(text).is_ok())
@@ -759,11 +768,23 @@ fn reload_for(host: &str) -> bool {
     if !crate::link::reload(BUILD, host, before.as_deref()) {
         return false;
     }
+    // The page after this one meets another run of remora: it starts hushed.
+    let _ = storage.set_item(crate::link::RELOAD_NOTE, "1");
     storage.set_item(NOTE, host).is_ok() && window.location().reload().is_ok()
+}
+
+/// The note the page before left when it reloaded this one, taken away as it is read.
+fn take_reload_note() -> Option<String> {
+    let storage = web_sys::window()?.session_storage().ok().flatten()?;
+    let note = storage.get_item(crate::link::RELOAD_NOTE).ok().flatten();
+    let _ = storage.remove_item(crate::link::RELOAD_NOTE);
+    note
 }
 
 struct App {
     board: Rc<RefCell<Board>>,
+    /// Input dropped for a moment after remora started again (`link::Hush`).
+    hush: Hush,
     ui: Ui,
     gpu: Rc<RefCell<Option<WindowGpu>>>,
     net: Net,
@@ -851,6 +872,10 @@ impl App {
         self.net.send_str(text)
     }
 
+    fn leaving(&self) -> bool {
+        self.net.conn.borrow().leaving
+    }
+
     /// `Ctrl+;`: the hidden field takes the keys, for the system's dictation (#144). Its
     /// words go where a typed key would: a terminal in focus, or an open line.
     fn dictate(&mut self) {
@@ -911,8 +936,15 @@ impl App {
         if heard.is_empty() {
             return;
         }
+        if self.leaving() {
+            return;
+        }
         // Without a connection words are dropped, as keys are: none waits in a hidden line.
         if self.ui.offline.is_some() {
+            return;
+        }
+        // Right after a restart too, as keys are.
+        if !self.hush.input(js_sys::Date::now()) {
             return;
         }
         for h in heard {
@@ -941,6 +973,10 @@ impl App {
 
     /// Brings the view in line with the host's list and tells the host what is watched.
     fn reconcile(&mut self) {
+        // Going: the page after this one takes over (`Conn::leaving`).
+        if self.leaving() {
+            return;
+        }
         // Dictation only goes where a key would be typed.
         if self.ui.dictating && !(self.ui.mode == Mode::Focus || self.ui.input.is_some()) {
             self.stop_dictating();
@@ -953,6 +989,7 @@ impl App {
             board.build.clone().filter(|_| news)
         };
         if build.as_deref().is_some_and(reload_for) {
+            self.net.conn.borrow_mut().leaving = true;
             return;
         }
         // Still another build after its one reload: said, not hidden.
@@ -970,9 +1007,9 @@ impl App {
             self.ui.input = None;
             self.ui.go(Mode::Overview, 0, now);
             self.ui.message = Some("remora started again: this is its board now".into());
-        }
-        if still_other {
-            self.ui.message = Some(crate::link::STILL_OTHER.into());
+            // Keys typed straight through would land on the new board: dropped until a
+            // quiet second, or a click.
+            self.hush.restarted(js_sys::Date::now());
         }
         // The first list of a new connection is in, and a new run dealt with just now:
         // live from here, and the host learns what this view looks at.
@@ -985,6 +1022,19 @@ impl App {
             }
             (c.linker.veil(), fresh)
         };
+        // This page was reloaded for another build: what was typed through that goes
+        // nowhere either (`Hush::reloaded`).
+        if fresh
+            && self
+                .hush
+                .reloaded(take_reload_note().as_deref(), js_sys::Date::now())
+        {
+            self.ui.message = Some("remora started again: this is its board now".into());
+        }
+        // Said last, so that nothing above hides it.
+        if still_other {
+            self.ui.message = Some(crate::link::STILL_OTHER.into());
+        }
         self.ui.offline = veil;
         if fresh {
             self.watching = 0;
@@ -1247,7 +1297,8 @@ impl ApplicationHandler<()> for App {
         self.heard();
         let pasted = self.pasted.borrow_mut().take();
         // Without a connection a paste goes nowhere, as a key does.
-        let pasted = pasted.filter(|_| self.ui.offline.is_none());
+        let pasted = pasted.filter(|_| self.ui.offline.is_none() && !self.leaving());
+        let pasted = pasted.filter(|_| self.hush.input(js_sys::Date::now()));
         // An open line takes the paste: a link for `l`, say.
         let pasted = pasted.filter(|text| !self.ui.paste(text));
         if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
@@ -1267,8 +1318,22 @@ impl ApplicationHandler<()> for App {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
         );
-        if input && self.ui.offline.is_some() {
+        if input && (self.ui.offline.is_some() || self.leaving()) {
             return;
+        }
+        // Right after remora started again a key is dropped until a quiet second; a click
+        // ends that, and counts.
+        match &event {
+            WindowEvent::KeyboardInput { event: key, .. }
+                if key.state == ElementState::Pressed && !self.hush.input(js_sys::Date::now()) =>
+            {
+                return;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => self.hush.click(),
+            _ => {}
         }
         match event {
             WindowEvent::Resized(size) => {
@@ -1448,6 +1513,7 @@ pub fn start() -> Result<(), JsValue> {
             heard: js_sys::Date::now(),
             timer: None,
             handlers: None,
+            leaving: false,
         })),
         board: board.clone(),
         proxy: proxy.clone(),
@@ -1568,6 +1634,7 @@ pub fn start() -> Result<(), JsValue> {
         .ok();
     event_loop.spawn_app(App {
         board,
+        hush: Hush::default(),
         ui,
         gpu: Rc::new(RefCell::new(None)),
         net,
