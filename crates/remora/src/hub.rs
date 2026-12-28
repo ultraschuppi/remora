@@ -74,8 +74,9 @@ pub struct Hub {
     /// Where `choices` is kept between runs.
     choices_file: Mutex<Option<PathBuf>>,
     /// The order of the worktree bands as the user arranged them (`move_band`), by
-    /// group key: the board as it was after the last move. Until the first move it is
-    /// empty, and the bands keep the order they came in.
+    /// group key: the board as it was after the last move, with the bands that were not
+    /// on it then kept in their places (`merged`). Until the first move it is empty, and
+    /// the bands keep the order they came in.
     order: Mutex<Vec<String>>,
     /// Where `order` is kept between runs.
     order_file: Mutex<Option<PathBuf>>,
@@ -927,7 +928,9 @@ impl Hub {
         let Some(moved) = crate::board::band_moved(&order, key, step) else {
             return false;
         };
-        *self.order.lock().unwrap() = moved;
+        let mut arranged = self.order.lock().unwrap();
+        *arranged = merged(&arranged, moved);
+        drop(arranged);
         self.save_order();
         self.regroup();
         self.wake();
@@ -2464,6 +2467,24 @@ pub fn tree(
     order.into_iter().map(|(k, d)| (k.clone(), d)).collect()
 }
 
+/// The order of the bands after a move: `board`, the bands on the board in their new
+/// order, with each band of `old` that is not on the board now kept right behind the one
+/// it followed in `old` (at the front when it came first). So a move made while some
+/// worktrees have not come back yet (right after a start, with `--fresh`) does not lose
+/// their places.
+fn merged(old: &[String], board: Vec<String>) -> Vec<String> {
+    let mut order = board.clone();
+    let mut before: Option<&String> = None;
+    for key in old {
+        if !board.contains(key) {
+            let at = before.and_then(|b| order.iter().position(|k| k == b));
+            order.insert(at.map_or(0, |at| at + 1), key.clone());
+        }
+        before = Some(key);
+    }
+    order
+}
+
 /// The groups that stand under `key`, however deep, in an order made by `tree`.
 pub fn below(order: &[(String, u8)], key: &str) -> Vec<String> {
     let Some(at) = order.iter().position(|(k, _)| k == key) else {
@@ -3041,7 +3062,7 @@ pub(crate) mod tests {
             "billing billing-fix docs shop shop-auth"
         );
 
-        // A worktree whose folder is gone drops out of the file.
+        // A worktree whose folder is gone drops out of the order.
         std::fs::remove_dir_all(&docs).unwrap();
         let hub = Hub::new(Clock::fixed(), || {});
         hub.load_order(file.clone());
@@ -3068,6 +3089,46 @@ pub(crate) mod tests {
         std::fs::write(&file, "[ broken").unwrap();
         let hub = again();
         assert_eq!(band_names(&hub), "shop shop-auth docs billing billing-fix");
+    }
+
+    #[test]
+    fn a_move_keeps_the_places_of_worktrees_not_on_the_board_yet() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-band-merge");
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs: Vec<PathBuf> = ["eel", "ant", "bee", "cat", "dog"]
+            .iter()
+            .map(|n| {
+                let d = root.join(n);
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            })
+            .collect();
+        let file = root.join("board-order.json");
+        let keys: Vec<String> = dirs.iter().map(|d| group_key(d)).collect();
+        std::fs::write(&file, json!(keys).to_string()).unwrap();
+        // Right after a start only ant and bee are back; bee moves up past ant.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_order(file.clone());
+        hub.add_dormant(&dirs[1], None);
+        hub.add_dormant(&dirs[2], None);
+        assert_eq!(band_names(&hub), "ant bee");
+        assert!(hub.move_band(&keys[2], -1));
+        assert_eq!(band_names(&hub), "bee ant");
+        // The others come back to the places they had: eel first, cat and dog behind
+        // bee, which they followed.
+        for d in [&dirs[4], &dirs[0], &dirs[3]] {
+            hub.add_dormant(d, None);
+        }
+        assert_eq!(band_names(&hub), "eel bee cat dog ant");
+        // And so after the next start.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_order(file);
+        for d in &dirs {
+            hub.add_dormant(d, None);
+        }
+        assert_eq!(band_names(&hub), "eel bee cat dog ant");
     }
 
     #[test]

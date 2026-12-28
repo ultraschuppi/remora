@@ -831,16 +831,16 @@ impl Control {
                 }
                 Err(e) => self.ui.message = Some(e),
             },
+            // The list changes order: every view stays on its terminal, not on its place,
+            // or another view's keys go to another terminal.
             Effect::Move(i, step) => {
-                self.hub.move_session(list[i].id, step);
+                if self.hub.move_session(list[i].id, step) {
+                    self.follow();
+                }
             }
             Effect::MoveBand(i, step) => {
-                let id = list[i].id;
                 if self.hub.move_band(&list[i].group().key, step) {
-                    // The selection stays on the same tile, wherever its band went.
-                    if let Some(at) = self.hub.list().iter().position(|s| s.id == id) {
-                        self.ui.cursor = at;
-                    }
+                    self.follow();
                 }
             }
             Effect::Parent(i) => {
@@ -848,6 +848,8 @@ impl Control {
                 if let (Some(key), Some(choice)) = (key, self.ui.chosen_parent.take()) {
                     if let Err(e) = self.hub.choose_parent(&key, choice) {
                         self.ui.message = Some(e);
+                    } else {
+                        self.follow();
                     }
                 }
             }
@@ -1767,6 +1769,37 @@ worktree spare spike/search
         run(&mut ctl, "alone");
         assert_eq!((ctl.views(), ctl.at, ctl.ui.views), (1, 0, 1));
         assert!(ctl.ui.keys_here && ctl.ui.taken.is_empty());
+    }
+
+    #[test]
+    fn a_change_of_order_in_one_view_leaves_the_other_on_its_terminal() {
+        let mut ctl = work();
+        // The left view in focus on billing-agent, the right one on the board.
+        run(&mut ctl, "jump:2 split");
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        let select = |ctl: &mut Control, name: &str| {
+            let list = ctl.hub.list();
+            let i = list.iter().position(|s| s.name == name).unwrap();
+            ctl.ui.cursor = i;
+            ctl.current = Some(list[i].id);
+        };
+        // A band moves up past billing's.
+        select(&mut ctl, "spare");
+        run(&mut ctl, "band:-1");
+        assert_eq!(at(&ctl), "spare");
+        assert_eq!(names(&ctl)[1], "spare", "{:?}", names(&ctl));
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        // A terminal moves past the one the left view has open.
+        select(&mut ctl, "billing-tests");
+        run(&mut ctl, "move:-1");
+        assert_eq!(at(&ctl), "billing-tests");
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        // spare goes under invoices: from before billing to the end of the list.
+        select(&mut ctl, "spare");
+        run(&mut ctl, "parent type:invo open");
+        assert_eq!(names(&ctl).last().map(String::as_str), Some("spare"));
+        assert_eq!(at(&ctl), "spare");
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
     }
 
     #[test]

@@ -786,9 +786,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - Kept in `board-order.json` in the state folder, a JSON list of group keys, written
       only when the user moves a band. Keys it does not name come after, in the order
       they came, and one under a parent after its parent: a new worktree enters where it
-      did before. A key whose folder is gone drops out when read; a worktree taken off
-      the board for good drops out at once. A missing or broken file is the order they
-      came in, with no error.
+      did before. A move writes the board's new order merged with the old one: a band
+      not on the board at that moment (right after a start, with `--fresh` or
+      `-- COMMAND`) keeps its place right behind the band it followed. A key whose
+      folder is gone drops out when read; a worktree taken off the board for good drops
+      out at once. A missing or broken file is the order they came in, with no error.
+    - Known limit: after a restart, worktrees without a terminal that nobody placed by
+      hand come after those with one, as before this change.
+    - In a split window every view stays on its terminal when the order changes (a band
+      or a terminal moved, a parent chosen); before, the other view stayed on its place
+      and the keys went to another terminal there.
     - The colour strip follows the board order, so a worktree's colour can change after
       a move. Pins, folds, groups and sort modes were proposed in #159 and left out.
     Not verified: real key events in the window.
