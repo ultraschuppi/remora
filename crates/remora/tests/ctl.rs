@@ -399,6 +399,56 @@ fn the_browser_view_finds_worktrees_off_the_board_and_brings_one_in() {
     assert_eq!(hub.list().len(), 3);
 }
 
+/// A browser view's socket to this listener, as the page opens it.
+fn view(web: &remora_ui::server::Web) -> tungstenite::WebSocket<TcpStream> {
+    use tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://127.0.0.1:{}/ws", web.port)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    let here = format!("http://127.0.0.1:{}", web.port);
+    headers.insert("Origin", here.parse().unwrap());
+    headers.insert("Sec-WebSocket-Protocol", web.key().parse().unwrap());
+    let stream = TcpStream::connect(("127.0.0.1", web.port)).unwrap();
+    tungstenite::client(request, stream).unwrap().0
+}
+
+#[test]
+fn a_view_that_comes_back_learns_whether_it_is_the_same_remora_and_build() {
+    let (hub, web) = board();
+    let first = next_list(&mut view(&web), |_| true);
+    let again = next_list(&mut view(&web), |_| true);
+    // The same run: the page keeps its place; the same build: no reload.
+    assert_eq!(first["build"], remora_ui::link::BUILD);
+    assert!(first["instance"].as_str().is_some_and(|i| i.len() == 32));
+    assert_eq!(first["instance"], again["instance"]);
+    // Another run (after a restart) is told apart, whatever its session numbers.
+    let other = remora_ui::server::start(hub, 0).unwrap();
+    let after = next_list(&mut view(&other), |_| true);
+    assert_ne!(after["instance"], first["instance"]);
+}
+
+#[test]
+fn a_quiet_view_still_hears_from_remora_so_it_can_tell_a_dead_connection() {
+    let (_hub, web) = board();
+    let mut ws = view(&web);
+    next_list(&mut ws, |_| true);
+    // Nothing changes on this board: what comes now is the heartbeat, an empty object.
+    let wait = remora_ui::link::HEARTBEAT_MS;
+    ws.get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_millis(wait + 5000)))
+        .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        let message = ws.read().expect("a word within the heartbeat");
+        if message.to_text().ok() == Some("{}") {
+            break;
+        }
+        assert!(start.elapsed().as_millis() < u128::from(wait) + 5000);
+    }
+    assert!(start.elapsed().as_millis() >= u128::from(wait) - 1000);
+}
+
 /// The next list of sessions the browser view gets that `wanted` accepts.
 fn next_list(ws: &mut tungstenite::WebSocket<TcpStream>, wanted: impl Fn(&Value) -> bool) -> Value {
     loop {

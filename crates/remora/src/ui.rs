@@ -844,6 +844,9 @@ pub struct Ui {
     pub taken: Vec<usize>,
     /// Every terminal another view of the window has open, for the marks under the lights.
     pub elsewhere: Vec<usize>,
+    /// The browser view without a live connection to remora (#163): the board is hidden,
+    /// since its lights may no longer hold, and this says why.
+    pub offline: Option<&'static str>,
 }
 
 impl Ui {
@@ -883,6 +886,7 @@ impl Ui {
             keys_here: true,
             taken: Vec::new(),
             elsewhere: Vec::new(),
+            offline: None,
         }
     }
 
@@ -1923,6 +1927,7 @@ impl Ui {
             if let Some(input) = &self.input {
                 self.line(r, input, sessions, &list);
             }
+            self.draw_offline(r);
             return;
         }
         self.cursor = self.cursor.min(sessions.len() - 1);
@@ -2054,6 +2059,7 @@ impl Ui {
         if let Some(input) = &self.input {
             self.line(r, input, sessions, &list);
         }
+        self.draw_offline(r);
     }
 
     /// The band over the terminals in focus: each pinned item of the worktree with its
@@ -2092,6 +2098,31 @@ impl Ui {
         if more > 0 {
             r.text(pad, y, px, DIM, &format!("+{more} more"));
         }
+    }
+
+    /// The browser view without a connection: nothing of the board shows, as none of it may
+    /// hold any more, not a light, not a count; a line in the middle says why (#163).
+    fn draw_offline(&self, r: &mut Renderer) {
+        let Some(text) = self.offline else {
+            return;
+        };
+        let (w, h) = r.size();
+        r.rect(0.0, 0.0, w, h, BACKDROP, 1.0);
+        let px = (14.0 * self.scale).round();
+        let m = r.metrics(px);
+        let text = clip(text, ((w / m.cw) as usize).saturating_sub(4));
+        let tw = r.text_width(px, text.chars().count());
+        let pad = (12.0 * self.scale).round();
+        let (x, y) = (((w - tw) / 2.0).max(0.0), ((h - m.ch) / 2.0).round());
+        r.rect(
+            x - pad,
+            y - pad,
+            tw + 2.0 * pad,
+            m.ch + 2.0 * pad,
+            PREEDIT_BG,
+            1.0,
+        );
+        r.text(x, y, px, TEXT, &text);
     }
 
     /// In a split window, which view takes the keys: that one has a bright line along its
