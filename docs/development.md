@@ -55,8 +55,9 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
 - `keys.rs`: which key means which command, and keys encoded for the terminal.
 - `app.rs`: the native window and its events. `web.rs`: the browser build.
 - `server.rs`: the local listener: the browser view's files and WebSocket, and the `ctl`
-  endpoint. Every request needs the key, and the Host (and Origin) must name the listener,
-  or the one outside address of `outside.rs`, which adds the login and never takes `ctl`.
+  endpoint. Every request needs the key, and the Host (and Origin) must name the listener.
+  While an outside address is set, a second listener on 127.0.0.1 is the door for
+  requests from outside; `handle` is told which door a request came in by (`Door`).
 - `outside.rs`: that address (`remora outside`), the key kept while it is set, and files
   only the user can read.
 

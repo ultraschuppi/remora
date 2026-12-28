@@ -12,37 +12,54 @@ with [Tailscale](https://tailscale.com). Any HTTPS proxy on the box that only yo
 machines can reach works the same way. Only the refusal of public requests is made for
 Tailscale.
 
-remora's listener still binds 127.0.0.1 only. No port of remora's is open to the network:
-the proxy on the box takes the requests and hands them on.
+remora still listens on 127.0.0.1 only. No port of remora's is open to the network: the
+proxy on the box takes the requests and hands them on. With an outside address set,
+remora opens a second door for them, also on 127.0.0.1, on a port of its own (47392).
+Whatever comes in there is from outside, whatever the request says about itself.
 
 ## Setting it up
 
 On the box, with Tailscale signed in to your network and HTTPS certificates turned on
-for it (in Tailscale's admin console, under DNS):
-
-    tailscale serve --bg 47391
-
-`47391` is remora's port; `remora ctl link` shows the one it uses. Tailscale now serves
-remora at `https://box.<your-network>.ts.net`, with a real certificate, to the devices in
-your network only. Then tell remora that address and the one login that may use it, the
-login Tailscale shows for you, usually your email address:
+for it (in Tailscale's admin console, under DNS), tell remora the address and the one
+login that may use it, the login Tailscale shows for you, usually your email address:
 
     remora outside https://box.example.ts.net --login me@example.com
+
+Then point Tailscale Serve at remora's outside door, as an HTTPS proxy:
+
+    tailscale serve --bg 47392
+
+Tailscale now serves remora at `https://box.<your-network>.ts.net`, with a real
+certificate, to the devices in your network only. `remora outside` shows the door's
+port; `--port PORT` picks another one, if 47392 is taken. remora never moves to another
+port by itself, since Serve points at exactly this one: if the port is taken, the outside
+address is off and remora says so, while everything on the box itself goes on working.
+
     remora ctl link --outside
 
-The second command prints the link to open on your other machine. That machine needs
-Tailscale and a browser, but not remora. Keep the link private. It holds the key, and
-whoever has it and is in your network as that login can type into your terminals.
+prints the link to open on your other machine. That machine needs Tailscale and a
+browser, but not remora. Keep the link private. It holds the key, and whoever has it and
+is in your network as that login can type into your terminals.
 
-Through that address remora also:
+Use only Serve's HTTPS proxy, as above. Its plain TCP forwarding (`--tcp`,
+`--tls-terminated-tcp`), or any other raw tunnel to the outside door, hands on whatever
+the client sends, the login header included: then only the key protects. Point Serve at
+the outside door, not at remora's own port (47391): there, requests that carry a
+proxy's headers are refused while an address is set.
+
+At the outside door remora:
 
 - needs the key, as it always does. The login is an extra check on top of the key, never
   a replacement for it: a program on the box could send the login header too.
-- lets in only requests that Tailscale marks with that login, so a person the box was
-  shared with is kept out even if they have the link.
+- lets in only requests that Tailscale marks with that login, exactly once, so a person
+  the box was shared with is kept out even if they have the link.
+- needs the address as the request's host, and as the browser page's origin.
 - refuses anything Tailscale marks as from the open internet (Funnel), whatever the mark
   says.
 - refuses `remora ctl`, which works on the box itself only.
+
+An `ssh -L` to remora's own port, from a machine you can sign in to the box from, works
+as before: it needs the key and nothing else.
 
 While an address is set, the key stays the same across restarts, so a bookmark keeps
 working. The view reconnects by itself after the laptop sleeps, after a change of network
@@ -50,14 +67,18 @@ and after remora restarts.
 
 - `remora ctl new-key` makes a new key. Every view open now is cut off, and the old link
   is refused from then on. Use it when a link may have got out.
-- `remora outside off` takes the address away, and the kept key with it. A new key cuts
-  off every view at once. `remora outside` shows what is set.
+- A changed address or login cuts off the views that came in by the old one.
+- `remora outside off` takes the address away, closes the outside door and drops the kept
+  key. A new key cuts off every view at once. `remora outside` shows what is set.
 
 remora keeps the address in `outside.json` in its state folder. It keeps the key in
 `web-key` next to it, readable by your user alone: mode 600 on macOS and Linux. On Windows
-the file has one access rule, your user's, and none inherited from the folder. With an
-address set, `remora serve` no longer prints the link with its key, in case its output
-ends up in a log. `remora ctl link` prints it.
+the file has one access rule, your user's, and none inherited from the folder. It is
+made empty, restricted and checked before the key goes in. While an address is set,
+`instance.json`, which holds the key for `remora ctl`, is made yours alone the same way;
+if that fails, the outside address stays off. remora never prints the link by itself
+with an address set: not `remora serve`, not `remora outside`, not `remora ctl new-key`,
+since what a terminal prints shows in the views. `remora ctl link --outside` prints it.
 
 ## The box itself
 
@@ -84,6 +105,7 @@ ends up in a log. `remora ctl link` prints it.
 ## Names become public
 
 A certificate for `box.<your-network>.ts.net` puts that name into a public log of
-certificates ([Tailscale's note](https://tailscale.com/docs/how-to/set-up-https-certificates)). Anyone
+certificates
+([Tailscale's note](https://tailscale.com/docs/how-to/set-up-https-certificates)). Anyone
 can read there that a machine of that name exists in a network of that name. Pick names
 that you do not mind being seen.

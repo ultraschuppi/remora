@@ -1,7 +1,8 @@
-//! The outside address (#163) through the real listener: what gets in through it, what
-//! is refused, and that without it the checks are what they always were. A small proxy
-//! here stands in for Tailscale Serve: it keeps the Host, drops any `Tailscale-*`
-//! header the client sent and sets its own, as Serve does.
+//! The outside address (#163) through the real listeners: what gets in by the outside
+//! door, what is refused at either door, and that without an address the checks are
+//! what they always were. A small proxy here stands in for Tailscale Serve: it keeps
+//! the Host, drops any `Tailscale-*` header the client sent and sets its own, as Serve
+//! does.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -28,9 +29,27 @@ fn state(name: &str) -> PathBuf {
     dir
 }
 
-fn set(dir: &Path) {
-    let o = Outside::parse(ORIGIN, Some(LOGIN)).unwrap();
+/// A port nothing listens on just now.
+fn free_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Sets the address, with its door on a port of its own for this test.
+fn set(dir: &Path) -> u16 {
+    set_as(dir, ORIGIN, LOGIN, free_port())
+}
+
+fn set_as(dir: &Path, address: &str, login: &str, port: u16) -> u16 {
+    let o = Outside::parse(address, Some(login))
+        .unwrap()
+        .on_port(&port.to_string())
+        .unwrap();
     outside::save(dir, &o).unwrap();
+    port
 }
 
 fn listen(dir: Option<&Path>) -> Arc<Web> {
@@ -38,8 +57,8 @@ fn listen(dir: Option<&Path>) -> Arc<Web> {
     server::start_in(hub, 0, dir).unwrap()
 }
 
-/// The status line of the answer to one raw request.
-fn raw(port: u16, request: &str) -> String {
+/// The whole answer to one raw request, or its status line once it upgraded.
+fn answer(port: u16, request: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -47,13 +66,19 @@ fn raw(port: u16, request: &str) -> String {
     stream.write_all(request.as_bytes()).unwrap();
     let mut answer = Vec::new();
     let mut byte = [0u8; 1];
-    while !answer.ends_with(b"\r\n") {
-        match stream.read(&mut byte) {
-            Ok(1) => answer.push(byte[0]),
-            _ => break,
+    while let Ok(1) = stream.read(&mut byte) {
+        answer.push(byte[0]);
+        if answer.starts_with(b"HTTP/1.1 101") && answer.ends_with(b"\r\n") {
+            break;
         }
     }
-    String::from_utf8_lossy(&answer).trim().to_string()
+    String::from_utf8_lossy(&answer).to_string()
+}
+
+/// The status line of the answer.
+fn raw(port: u16, request: &str) -> String {
+    let answer = answer(port, request);
+    answer.lines().next().unwrap_or("").to_string()
 }
 
 /// A request with these header lines (each ending in \r\n).
@@ -79,8 +104,8 @@ const OK: &str = "HTTP/1.1 200 OK";
 const UP: &str = "HTTP/1.1 101 Switching Protocols";
 const NO: &str = "HTTP/1.1 403 Forbidden";
 
-/// What the listener answers on its own names, today and with any setting: a table of
-/// requests, each with the answer it always got.
+/// What remora's own door answers, today and with any setting: a table of requests,
+/// each with the answer it always got.
 fn local_table(web: &Web) -> Vec<(String, &'static str)> {
     let (port, key) = (web.port, web.key());
     let here = format!("127.0.0.1:{port}");
@@ -140,41 +165,85 @@ fn without_an_address_the_checks_are_what_they_always_were() {
     // No state folder (a scenario, a test) and a state folder without the setting.
     let bare = listen(None);
     check(&bare, &local_table(&bare));
+    assert_eq!(bare.outside_port(), None);
     let dir = state("none");
     let web = listen(Some(&dir));
     check(&web, &local_table(&web));
-    // Everything the outside address would bring is a wrong host.
+    // No second door, and no key kept.
+    assert_eq!(web.outside_port(), None);
+    assert_eq!(outside::kept_key(&dir), None);
+    // Everything the outside address would bring is a wrong host, as ever.
     let through = format!(
         "Host: {HOST}\r\nOrigin: {ORIGIN}\r\nTailscale-User-Login: {LOGIN}\r\n{}",
         ws_headers(&web.key())
     );
     assert_eq!(raw(web.port, &get("/ws", &through)), NO);
     assert_eq!(raw(web.port, &get("/", &through)), NO);
-    // And no key is kept.
-    assert_eq!(outside::kept_key(&dir), None);
+    // A proxy's headers on a request to the listener's own name: no matter, as today.
+    let here = format!("Host: 127.0.0.1:{}\r\n", web.port);
+    let forwarded = format!("{here}X-Forwarded-Host: {HOST}\r\nX-Forwarded-For: 10.0.0.9\r\n");
+    assert_eq!(raw(web.port, &get("/", &forwarded)), OK);
+    let wrong = answer(web.port, &get("/", "Host: evil.example\r\n"));
+    assert!(wrong.ends_with("wrong host") && !wrong.contains("X-Remora"));
 }
 
 #[test]
-fn with_an_address_the_listeners_own_names_answer_as_before() {
+fn with_an_address_remoras_own_door_answers_as_before() {
     let dir = state("local-same");
     set(&dir);
     let web = listen(Some(&dir));
     check(&web, &local_table(&web));
 }
 
-/// The headers of a request that comes through the outside address, as Serve sends it.
+/// The headers only a proxy sets, each alone.
+const PROXY: [&str; 5] = [
+    "Tailscale-User-Login: me@example.com",
+    "Tailscale-Funnel-Request: ?1",
+    "X-Forwarded-For: 10.0.0.9",
+    "X-Forwarded-Host: box.example.ts.net",
+    "X-Forwarded-Proto: https",
+];
+
+#[test]
+fn with_an_address_a_proxys_header_at_remoras_own_door_is_refused() {
+    // A Serve pointed at the wrong port: what it hands on carries its headers.
+    let dir = state("local-proxy");
+    set(&dir);
+    let web = listen(Some(&dir));
+    let key = web.key();
+    let here = format!("127.0.0.1:{}", web.port);
+    let origin = format!("Origin: http://{here}\r\n");
+    for header in PROXY {
+        let h = format!("{header}\r\n");
+        let page = get("/", &format!("Host: {here}\r\n{h}"));
+        assert_eq!(raw(web.port, &page), NO, "{header}");
+        let ws = get(
+            "/ws",
+            &format!("Host: {here}\r\n{origin}{h}{}", ws_headers(&key)),
+        );
+        assert_eq!(raw(web.port, &ws), NO, "{header}");
+        assert_eq!(raw(web.port, &ctl_post(&here, &key, &h)), NO, "{header}");
+        // Refused as from outside: marked, and saying nothing of why.
+        let refused = answer(web.port, &page);
+        assert!(refused.contains("X-Remora: refused"), "{refused}");
+        assert!(refused.ends_with("\r\n\r\nrefused"), "{refused}");
+    }
+}
+
+/// The headers of a request that comes by the outside door, as Serve sends it.
 fn through(login: &str) -> String {
     format!("Host: {HOST}\r\nTailscale-User-Login: {login}\r\n")
 }
 
 #[test]
-fn through_the_address_only_its_origin_its_login_and_the_key_get_in() {
+fn by_the_outside_door_only_its_host_origin_login_and_the_key_get_in() {
     let dir = state("through");
-    set(&dir);
+    let door = set(&dir);
     let web = listen(Some(&dir));
+    assert_eq!(web.outside_port(), Some(door));
     let key = web.key();
-    let ws = |headers: String| raw(web.port, &get("/ws", &headers));
-    let page = |headers: String| raw(web.port, &get("/", &headers));
+    let ws = |headers: String| raw(door, &get("/ws", &headers));
+    let page = |headers: String| raw(door, &get("/", &headers));
     let origin = format!("Origin: {ORIGIN}\r\n");
     // The way in: the page, and the view with its key.
     assert_eq!(page(through(LOGIN)), OK);
@@ -182,6 +251,11 @@ fn through_the_address_only_its_origin_its_login_and_the_key_get_in() {
         ws(format!("{}{origin}{}", through(LOGIN), ws_headers(&key))),
         UP
     );
+    // The name in any case, with https's own port or without.
+    for host in ["BOX.Example.ts.net", "box.example.ts.net:443"] {
+        let h = format!("Host: {host}\r\nTailscale-User-Login: {LOGIN}\r\n");
+        assert_eq!(page(h), OK, "{host}");
+    }
     // A missing or old key.
     let no_key = "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
     assert_eq!(ws(format!("{}{origin}{no_key}", through(LOGIN))), NO);
@@ -193,7 +267,7 @@ fn through_the_address_only_its_origin_its_login_and_the_key_get_in() {
         )),
         NO
     );
-    // A foreign Origin, the listener's own, none, or two.
+    // A foreign Origin, the listener's own, plain http, a lookalike, none, or two.
     for other in [
         "Origin: https://evil.example\r\n".to_string(),
         format!("Origin: http://127.0.0.1:{}\r\n", web.port),
@@ -227,7 +301,7 @@ fn through_the_address_only_its_origin_its_login_and_the_key_get_in() {
             "{headers}"
         );
     }
-    // A foreign Host, or the address said twice.
+    // A foreign Host, the address said twice, or none.
     assert_eq!(
         page(format!(
             "Host: evil.example\r\nTailscale-User-Login: {LOGIN}\r\n"
@@ -235,40 +309,66 @@ fn through_the_address_only_its_origin_its_login_and_the_key_get_in() {
         NO
     );
     assert_eq!(page(format!("{}Host: {HOST}\r\n", through(LOGIN))), NO);
+    assert_eq!(page(format!("Tailscale-User-Login: {LOGIN}\r\n")), NO);
+    // Every refusal is marked and says nothing of why.
+    let refused = answer(door, &get("/", &through("you@example.com")));
+    assert!(refused.contains("X-Remora: refused"), "{refused}");
+    assert!(refused.ends_with("\r\n\r\nrefused"), "{refused}");
+}
+
+#[test]
+fn by_the_outside_door_a_local_host_gets_nothing_even_with_the_key() {
+    // A client may send any Host through Serve: the door decides, not the Host.
+    let dir = state("local-host");
+    let door = set(&dir);
+    let web = listen(Some(&dir));
+    let key = web.key();
+    for here in [
+        format!("127.0.0.1:{}", web.port),
+        format!("localhost:{}", web.port),
+    ] {
+        let with = format!("Host: {here}\r\nTailscale-User-Login: {LOGIN}\r\n");
+        assert_eq!(raw(door, &get("/", &with)), NO, "{here}");
+        let ws = format!("{with}Origin: http://{here}\r\n{}", ws_headers(&key));
+        assert_eq!(raw(door, &get("/ws", &ws)), NO, "{here}");
+        let login = format!("Tailscale-User-Login: {LOGIN}\r\n");
+        assert_eq!(raw(door, &ctl_post(&here, &key, &login)), NO, "{here}");
+        assert_eq!(raw(door, &ctl_post(&here, &key, "")), NO, "{here}");
+    }
 }
 
 #[test]
 fn a_request_marked_as_public_is_refused_whatever_the_mark_says() {
     let dir = state("funnel");
-    set(&dir);
+    let door = set(&dir);
     let web = listen(Some(&dir));
     let key = web.key();
     for mark in ["?1", "?0", "0", "false", ""] {
         let marked = format!("{}Tailscale-Funnel-Request: {mark}\r\n", through(LOGIN));
-        assert_eq!(raw(web.port, &get("/", &marked)), NO, "{mark}");
+        assert_eq!(raw(door, &get("/", &marked)), NO, "{mark}");
         let ws = format!("{marked}Origin: {ORIGIN}\r\n{}", ws_headers(&key));
-        assert_eq!(raw(web.port, &get("/ws", &ws)), NO, "{mark}");
+        assert_eq!(raw(door, &get("/ws", &ws)), NO, "{mark}");
     }
 }
 
 #[test]
-fn ctl_is_refused_through_the_address_even_with_the_key() {
+fn ctl_is_refused_by_the_outside_door_even_with_the_key() {
     let dir = state("ctl");
-    set(&dir);
+    let door = set(&dir);
     let web = listen(Some(&dir));
     let key = web.key();
     let with_login = format!("Tailscale-User-Login: {LOGIN}\r\n");
-    assert_eq!(raw(web.port, &ctl_post(HOST, &key, &with_login)), NO);
-    assert_eq!(raw(web.port, &ctl_post(HOST, &key, "")), NO);
-    // Here it still works.
+    assert_eq!(raw(door, &ctl_post(HOST, &key, &with_login)), NO);
+    assert_eq!(raw(door, &ctl_post(HOST, &key, "")), NO);
+    // At remora's own door it still works.
     let here = format!("127.0.0.1:{}", web.port);
     assert_eq!(raw(web.port, &ctl_post(&here, &key, "")), OK);
 }
 
 #[test]
-fn forwarded_headers_decide_nothing() {
+fn forwarded_headers_decide_nothing_by_the_outside_door() {
     let dir = state("forwarded");
-    set(&dir);
+    let door = set(&dir);
     let web = listen(Some(&dir));
     let key = web.key();
     let forwarded = format!(
@@ -276,34 +376,31 @@ fn forwarded_headers_decide_nothing() {
     );
     // They do not make a foreign Host the address.
     let foreign = format!("Host: evil.example\r\nTailscale-User-Login: {LOGIN}\r\n{forwarded}");
-    assert_eq!(raw(web.port, &get("/", &foreign)), NO);
-    // Nor the address local, for ctl.
-    let local = format!(
-        "X-Forwarded-Host: 127.0.0.1:{}\r\nTailscale-User-Login: {LOGIN}\r\n",
-        web.port
-    );
-    assert_eq!(raw(web.port, &ctl_post(HOST, &key, &local)), NO);
-    // Nor do they stand in for the Origin.
+    assert_eq!(raw(door, &get("/", &foreign)), NO);
+    // Nor stand in for the Origin.
     let ws = format!(
         "{}X-Forwarded-Host: {HOST}\r\n{}",
         through(LOGIN),
         ws_headers(&key)
     );
-    assert_eq!(raw(web.port, &get("/ws", &ws)), NO);
+    assert_eq!(raw(door, &get("/ws", &ws)), NO);
+    // Serve's own X-Forwarded-For takes nothing away either.
+    let served = format!("{}X-Forwarded-For: 10.0.0.9\r\n", through(LOGIN));
+    assert_eq!(raw(door, &get("/", &served)), OK);
 }
 
 #[test]
 fn the_login_is_on_top_of_the_key_never_instead() {
     // A program on this machine can send the login header itself.
     let dir = state("forged");
-    set(&dir);
-    let web = listen(Some(&dir));
+    let door = set(&dir);
+    let _web = listen(Some(&dir));
     let forged = format!(
         "{}Origin: {ORIGIN}\r\n{}",
         through(LOGIN),
         ws_headers("forged")
     );
-    assert_eq!(raw(web.port, &get("/ws", &forged)), NO);
+    assert_eq!(raw(door, &get("/ws", &forged)), NO);
 }
 
 #[test]
@@ -312,6 +409,7 @@ fn the_key_is_kept_while_an_address_is_set_and_goes_with_it() {
     set(&dir);
     let first = listen(Some(&dir)).key();
     // Another run with the setting: the same key, so a bookmark goes on working.
+    set(&dir);
     assert_eq!(listen(Some(&dir)).key(), first);
     assert_eq!(outside::kept_key(&dir).as_deref(), Some(first.as_str()));
     // The setting taken away: the key goes with it, and the next run makes a new one.
@@ -322,11 +420,38 @@ fn the_key_is_kept_while_an_address_is_set_and_goes_with_it() {
     // Set again: the key of that run is kept from then on.
     set(&dir);
     let again = listen(Some(&dir)).key();
+    set(&dir);
     assert_eq!(listen(Some(&dir)).key(), again);
 }
 
-/// A browser view's socket, opened through `port` (the listener or the proxy) with this
-/// Host, Origin and key.
+#[test]
+fn a_taken_outside_port_leaves_the_address_off_and_all_here_working() {
+    let dir = state("taken");
+    let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    set_as(&dir, ORIGIN, LOGIN, port);
+    let web = listen(Some(&dir));
+    assert_eq!(web.outside_port(), None);
+    let why = web.shut().expect("said why");
+    assert!(why.contains(&port.to_string()), "{why}");
+    // Here, all works.
+    check(&web, &local_table(&web));
+    let key = web.key();
+    let off = server::ctl_request(web.port, &key, &json!({"cmd": "link", "outside": true}));
+    assert!(off.unwrap_err().contains("off"));
+    let said = server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
+    assert!(said["said"].as_str().unwrap().contains("off"), "{said}");
+    // Free again: the next try opens it, on that port and no other.
+    drop(taken);
+    let said = server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
+    assert!(said["said"].as_str().unwrap().contains(LOGIN), "{said}");
+    assert!(!said["said"].as_str().unwrap().contains("#k="), "{said}");
+    assert_eq!(web.outside_port(), Some(port));
+    assert_eq!(raw(port, &get("/", &through(LOGIN))), OK);
+}
+
+/// A browser view's socket, opened by `port` (a door or the proxy) with this Host,
+/// Origin and key.
 fn view(
     port: u16,
     host: &str,
@@ -361,47 +486,105 @@ fn board(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<serde_json::Value
     }
 }
 
-/// Whether the connection ends (remora closed it) within a few seconds.
+/// Whether the connection ends (remora closed it) within a few seconds. A read that
+/// only times out is a connection that holds.
 fn cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
+    use tungstenite::Error;
+    let _ = ws
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(300)));
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         match ws.read() {
-            Ok(tungstenite::Message::Close(_)) | Err(_) => return true,
+            Ok(tungstenite::Message::Close(_)) => return true,
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return true,
             Ok(_) => {}
         }
     }
     false
 }
 
+/// A view at remora's own door.
+fn local_view(web: &Web, key: &str) -> Result<tungstenite::WebSocket<TcpStream>, String> {
+    let here = format!("127.0.0.1:{}", web.port);
+    view(web.port, &here, &format!("http://{here}"), key)
+}
+
+/// A view by the outside door, through a proxy that sets the login.
+fn outside_view(door: u16, key: &str) -> tungstenite::WebSocket<TcpStream> {
+    let serve = proxy(door, "Tailscale-User-Login: me@example.com\r\n");
+    view(serve, HOST, ORIGIN, key).unwrap()
+}
+
 #[test]
 fn a_new_key_cuts_off_the_views_open_now_and_refuses_the_old_link() {
     let dir = state("new-key");
-    set(&dir);
+    let door = set(&dir);
     let web = listen(Some(&dir));
     let old = web.key();
-    let here = format!("127.0.0.1:{}", web.port);
-    let mut open = view(web.port, &here, &format!("http://{here}"), &old).unwrap();
-    assert!(board(&mut open).is_some());
+    let mut here = local_view(&web, &old).unwrap();
+    let mut there = outside_view(door, &old);
+    assert!(board(&mut here).is_some() && board(&mut there).is_some());
     let said = server::ctl_request(web.port, &old, &json!({"cmd": "new-key"})).unwrap();
-    assert!(said["said"].as_str().unwrap().contains("cut off"), "{said}");
-    assert!(cut_off(&mut open));
+    let said = said["said"].as_str().unwrap().to_string();
+    assert!(said.contains("cut off") && !said.contains("#k="), "{said}");
+    assert!(cut_off(&mut here) && cut_off(&mut there));
     let new = web.key();
     assert_ne!(new, old);
-    assert!(view(web.port, &here, &format!("http://{here}"), &old).is_err());
-    assert!(view(web.port, &here, &format!("http://{here}"), &new).is_ok());
+    assert!(local_view(&web, &old).is_err());
+    assert!(local_view(&web, &new).is_ok());
     // Kept, so the next run has it.
     assert_eq!(outside::kept_key(&dir), Some(new));
 }
 
 #[test]
-fn taking_the_address_away_cuts_every_view_off_at_once() {
-    let dir = state("taken-away");
-    set(&dir);
+fn a_changed_address_or_login_cuts_off_the_views_that_came_in_by_it() {
+    let dir = state("changed");
+    let door = set(&dir);
     let web = listen(Some(&dir));
     let key = web.key();
-    let here = format!("127.0.0.1:{}", web.port);
-    let mut open = view(web.port, &here, &format!("http://{here}"), &key).unwrap();
-    assert!(board(&mut open).is_some());
+    let mut here = local_view(&web, &key).unwrap();
+    assert!(board(&mut here).is_some());
+    // Another login on the same address and door.
+    let mut there = outside_view(door, &key);
+    assert!(board(&mut there).is_some());
+    set_as(&dir, ORIGIN, "you@example.com", door);
+    server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
+    assert!(cut_off(&mut there));
+    // The old login gets in no more; the key is the same.
+    let serve = proxy(door, "Tailscale-User-Login: me@example.com\r\n");
+    assert!(view(serve, HOST, ORIGIN, &key).is_err());
+    assert_eq!(web.key(), key);
+    // Another address.
+    let other = proxy(door, "Tailscale-User-Login: you@example.com\r\n");
+    let mut again = view(other, HOST, ORIGIN, &key).unwrap();
+    assert!(board(&mut again).is_some());
+    set_as(
+        &dir,
+        "https://other.example.ts.net",
+        "you@example.com",
+        door,
+    );
+    server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
+    assert!(cut_off(&mut again));
+    // The view here goes on: it did not come in by that door.
+    assert!(!cut_off(&mut here));
+}
+
+#[test]
+fn taking_the_address_away_shuts_the_door_and_cuts_every_view_off() {
+    let dir = state("taken-away");
+    let door = set(&dir);
+    let web = listen(Some(&dir));
+    let key = web.key();
+    let mut here = local_view(&web, &key).unwrap();
+    let mut there = outside_view(door, &key);
+    assert!(board(&mut here).is_some() && board(&mut there).is_some());
     outside::remove(&dir).unwrap();
     let said = server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
     assert!(
@@ -411,17 +594,19 @@ fn taking_the_address_away_cuts_every_view_off_at_once() {
             .contains("no outside address"),
         "{said}"
     );
-    assert!(cut_off(&mut open));
+    assert!(cut_off(&mut here) && cut_off(&mut there));
     assert_ne!(web.key(), key);
     assert_eq!(outside::kept_key(&dir), None);
     assert_eq!(web.outside(), None);
-    let page = through(LOGIN);
-    assert_eq!(raw(web.port, &get("/", &page)), "HTTP/1.1 403 Forbidden");
+    assert_eq!(web.outside_port(), None);
+    // The door's port is free again: nothing of remora's listens there.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(TcpListener::bind(("127.0.0.1", door)).is_ok());
 }
 
-/// A stand-in for Tailscale Serve on its own port: each connection is handed on to the
-/// listener with the client's Host kept, any `Tailscale-*` header of the client dropped
-/// and its own added, then bytes both ways.
+/// A stand-in for Tailscale Serve on its own port: each connection is handed on to
+/// `to` with the client's Host kept, any `Tailscale-*` header of the client dropped and
+/// its own added, then bytes both ways.
 fn proxy(to: u16, add: &'static str) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -444,8 +629,11 @@ fn proxy(to: u16, add: &'static str) -> u16 {
                     .filter(|l| !l.is_empty())
                     .collect();
                 lines.extend(add.split("\r\n").filter(|l| !l.is_empty()));
+                lines.push("X-Forwarded-For: 10.0.0.9");
                 let head = format!("{}\r\n\r\n", lines.join("\r\n"));
-                let mut remora = TcpStream::connect(("127.0.0.1", to)).unwrap();
+                let Ok(mut remora) = TcpStream::connect(("127.0.0.1", to)) else {
+                    return;
+                };
                 remora.write_all(head.as_bytes()).unwrap();
                 let (mut up_from, mut up_to) =
                     (client.try_clone().unwrap(), remora.try_clone().unwrap());
@@ -462,10 +650,10 @@ fn proxy(to: u16, add: &'static str) -> u16 {
 #[test]
 fn a_view_through_a_proxy_like_tailscale_serve_gets_the_board() {
     let dir = state("proxy");
-    set(&dir);
+    let door = set(&dir);
     let web = listen(Some(&dir));
     let key = web.key();
-    let serve = proxy(web.port, "Tailscale-User-Login: me@example.com\r\n");
+    let serve = proxy(door, "Tailscale-User-Login: me@example.com\r\n");
     let mut ws = view(serve, HOST, ORIGIN, &key).unwrap();
     let list = board(&mut ws).expect("the board through the proxy");
     assert!(list["sessions"].is_array());
@@ -480,16 +668,22 @@ fn a_view_through_a_proxy_like_tailscale_serve_gets_the_board() {
     };
     assert!(answer.contains("nowhere to move it"), "{answer}");
     // Another login, a public request or another page: refused through the same proxy.
-    let other = proxy(web.port, "Tailscale-User-Login: you@example.com\r\n");
+    let other = proxy(door, "Tailscale-User-Login: you@example.com\r\n");
     assert!(view(other, HOST, ORIGIN, &key).is_err());
     let funnel = proxy(
-        web.port,
+        door,
         "Tailscale-User-Login: me@example.com\r\nTailscale-Funnel-Request: ?1\r\n",
     );
     assert!(view(funnel, HOST, ORIGIN, &key).is_err());
     assert!(view(serve, HOST, "https://evil.example", &key).is_err());
     assert!(view(serve, HOST, ORIGIN, "old").is_err());
+    // A local Host through the proxy, as a client may send: refused.
+    let here = format!("127.0.0.1:{}", web.port);
+    assert!(view(serve, &here, &format!("http://{here}"), &key).is_err());
     // A proxy that names no login: refused.
-    let bare = proxy(web.port, "");
+    let bare = proxy(door, "");
     assert!(view(bare, HOST, ORIGIN, &key).is_err());
+    // The same proxy pointed at remora's own door by mistake: refused, for its headers.
+    let wrong = proxy(web.port, "Tailscale-User-Login: me@example.com\r\n");
+    assert!(view(wrong, &here, &format!("http://{here}"), &key).is_err());
 }

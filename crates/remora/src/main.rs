@@ -96,14 +96,15 @@ remora costs on | off        show on each agent's tile an estimate of what its
                              conversation cost so far, at list prices (~$1.42; off
                              unless turned on)
 
-remora outside [ADDRESS [--login LOGIN] | off]
+remora outside [ADDRESS [--login LOGIN] [--port PORT] | off]
     The browser view from another machine, through an HTTPS proxy on this one such as
     Tailscale Serve (docs/box.md). ADDRESS is the one outside address, such as
     https://box.example.ts.net, and LOGIN the one login let in (needed for a .ts.net
-    address). The listener still binds 127.0.0.1 only; through the address it also
-    needs the key, refuses requests marked as public and refuses `remora ctl`. While an
-    address is set the key is kept across restarts. `off` takes the address and the
-    kept key away; with nothing, it shows what is set.
+    address). Requests from outside come in by a door of their own: a second listener,
+    on 127.0.0.1 too, at PORT (47392 unless set), where the proxy hands them on. There
+    they also need the key, the address and the login; requests marked as public and
+    `remora ctl` are refused. While an address is set the key is kept across restarts.
+    `off` takes the address and the kept key away; with nothing, it shows what is set.
 
 remora login ID              a team program's login (docs/team-programs.md): runs it in a
                              new terminal of the running remora, where a device code or
@@ -522,34 +523,43 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
 fn outside_command(args: &[String]) -> Result<(), String> {
     use remora_ui::outside;
     let dir = server::state_dir()?;
-    // The running remora, if there is one: it takes the change now and knows the link.
+    // The running remora, if there is one: it takes the change now.
     let tell = |cmd: serde_json::Value| {
         server::registered()
             .ok()
             .and_then(|(port, key)| server::ctl_request(port, &key, &cmd).ok())
     };
+    let usage = "remora outside ADDRESS [--login LOGIN] [--port PORT]";
     match args.first().map(String::as_str) {
+        // What is set, never the link: what a terminal prints is mirrored into the views.
         None => {
             match outside::load(&dir)? {
                 None => println!("no outside address"),
                 Some(o) => {
                     let login = o.login.as_deref().unwrap_or("anyone with the link");
-                    println!("{} lets {login} in", o.origin);
-                    if let Some(link) = tell(json!({"cmd": "link", "outside": true})) {
-                        println!("{}", link["link"].as_str().unwrap_or(""));
-                    }
+                    println!("{} lets {login} in, by 127.0.0.1:{}", o.origin, o.port);
+                    println!("remora ctl link --outside prints the link");
                 }
             }
             return Ok(());
         }
         Some("off") if args.len() == 1 => outside::remove(&dir)?,
         Some(address) => {
-            let login = match args.get(1..).unwrap_or(&[]) {
-                [] => None,
-                [flag, login] if flag == "--login" => Some(login.as_str()),
-                _ => return Err("remora outside ADDRESS [--login LOGIN]".into()),
-            };
-            outside::save(&dir, &outside::Outside::parse(address, login)?)?;
+            let (mut login, mut port) = (None, None);
+            let mut rest = args[1..].iter();
+            while let Some(flag) = rest.next() {
+                let value = rest.next().ok_or(usage)?;
+                match flag.as_str() {
+                    "--login" if login.is_none() => login = Some(value.as_str()),
+                    "--port" if port.is_none() => port = Some(value.as_str()),
+                    _ => return Err(usage.into()),
+                }
+            }
+            let mut o = outside::Outside::parse(address, login)?;
+            if let Some(port) = port {
+                o = o.on_port(port)?;
+            }
+            outside::save(&dir, &o)?;
         }
     }
     match tell(json!({"cmd": "outside"})) {

@@ -2,20 +2,23 @@
 //! over a WebSocket, and takes commands from `remora ctl`.
 //!
 //! Both can act on terminals, so the listener is fenced: it binds 127.0.0.1 only, the Host
-//! header must name it (or the one outside address, `outside.rs`, which adds its own
-//! checks and never takes `ctl`), and every request must carry the key. A browser gets the
-//! key in the link's fragment and sends it as the WebSocket subprotocol, with an Origin
-//! that names the listener. The command line reads the key from a file only this user can
-//! read and sends it in a header; a request with any Origin is refused there, so no web
-//! page can use it.
+//! header must name it, and every request must carry the key. A browser gets the key in
+//! the link's fragment and sends it as the WebSocket subprotocol, with an Origin that
+//! names the listener. The command line reads the key from a file only this user can read
+//! and sends it in a header; a request with any Origin is refused there, so no web page
+//! can use it.
+//!
+//! While an outside address is set (`outside.rs`), a second listener, on 127.0.0.1 too,
+//! is the door for requests from outside, with checks of its own and no `ctl`. Which
+//! door a request came in by is the listener's to say (`Door`), never the request's.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tungstenite::protocol::Role;
@@ -57,18 +60,42 @@ fn new_key() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Which listener a request came in by. The listener says so; the request never does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    /// remora's own port: the browser view here, `remora ctl`, an `ssh -L` to it.
+    Local,
+    /// The outside door (`outside.rs`): whatever comes in there came from outside.
+    Outside,
+}
+
+/// The outside door while it is open.
+struct OpenDoor {
+    /// The port the setting asked for, which it listens on.
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
 /// The running listener: where it is and the key its links carry.
 pub struct Web {
     pub port: u16,
     key: Mutex<String>,
-    /// Counts new keys and changes of the outside address: a view opened before the last
-    /// one is cut off (#163).
+    /// Counts new keys: a view opened before the last one is cut off (#163).
     generation: AtomicU64,
-    /// The one outside address it also answers, if one is set (`outside.rs`).
+    /// Counts changes of the outside address: a view that came in by the outside door
+    /// before the last one is cut off.
+    outside_generation: AtomicU64,
+    /// The one outside address, if one is set (`outside.rs`).
     outside: Mutex<Option<Outside>>,
+    /// The outside door, open while an address is set and nothing stood in its way.
+    door: Mutex<Option<OpenDoor>>,
+    /// Why the outside door is shut although an address is set.
+    shut: Mutex<Option<String>>,
     /// The state folder the setting and the kept key are in; none for a scenario or a
     /// test, which never read the user's.
     state: Option<PathBuf>,
+    hub: Arc<Hub>,
+    me: Weak<Web>,
 }
 
 impl Web {
@@ -82,8 +109,9 @@ impl Web {
         format!("http://127.0.0.1:{}/#k={}", self.port, self.key())
     }
 
-    /// The link through the outside address, when one is set.
+    /// The link through the outside address, while its door is open.
     pub fn outside_link(&self) -> Option<String> {
+        self.outside_port()?;
         self.outside().map(|o| o.link(&self.key()))
     }
 
@@ -100,8 +128,22 @@ impl Web {
         self.outside.lock().unwrap().clone()
     }
 
+    /// The port of the outside door, while it is open.
+    pub fn outside_port(&self) -> Option<u16> {
+        self.door.lock().unwrap().as_ref().map(|d| d.port)
+    }
+
+    /// Why the outside door is shut although an address is set.
+    pub fn shut(&self) -> Option<String> {
+        self.shut.lock().unwrap().clone()
+    }
+
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    fn outside_generation(&self) -> u64 {
+        self.outside_generation.load(Ordering::SeqCst)
     }
 
     /// A new key in place of the old one (`remora ctl new-key`): every view open now is
@@ -123,30 +165,103 @@ impl Web {
     }
 
     /// Takes the outside setting from the state folder again (`remora outside`). Taken
-    /// away, the kept key goes and a new key cuts off every view; changed, the views open
-    /// now are cut off.
+    /// away, the door shuts, the kept key goes and a new key cuts off every view.
+    /// Changed, the views that came in by the outside door are cut off.
     pub fn reload_outside(&self) -> Result<Option<Outside>, String> {
         let dir = self
             .state
             .as_ref()
             .ok_or("this remora has no outside address")?;
         let now = crate::outside::load(dir)?;
-        let before = self.outside();
-        if now == before {
-            return Ok(now);
+        if now != self.outside() {
+            *self.outside.lock().unwrap() = now.clone();
+            match &now {
+                None => {
+                    self.shut_door(None);
+                    crate::outside::forget_key(dir);
+                    self.renew_key()?;
+                }
+                Some(_) => {
+                    self.outside_generation.fetch_add(1, Ordering::SeqCst);
+                    crate::outside::keep_key(dir, &self.key())?;
+                }
+            }
         }
-        *self.outside.lock().unwrap() = now.clone();
-        match &now {
-            None => {
-                crate::outside::forget_key(dir);
-                self.renew_key()?;
-            }
-            Some(_) => {
-                self.generation.fetch_add(1, Ordering::SeqCst);
-                crate::outside::keep_key(dir, &self.key())?;
-            }
+        // Open, moved to another port, or tried again after it could not open.
+        if now.is_some() {
+            self.open_door();
         }
         Ok(now)
+    }
+
+    /// Opens the outside door on the port the setting names, if it is not open there
+    /// yet. Never on another port: the proxy in front is pointed at exactly this one. If
+    /// it cannot open, the address is off and remora says why; here, all goes on.
+    fn open_door(&self) {
+        let Some(outside) = self.outside() else {
+            return;
+        };
+        if self.outside_port() == Some(outside.port) {
+            return;
+        }
+        self.shut_door(None);
+        // `instance.json` holds the key too: this user's alone while the door is open.
+        if registered().is_ok_and(|r| r == (self.port, self.key())) {
+            if let Err(e) = instance_file().and_then(|f| crate::outside::restrict(&f)) {
+                return self.shut_door(Some(format!("the key for ctl is not yours alone: {e}")));
+            }
+        }
+        let listener = match TcpListener::bind(("127.0.0.1", outside.port)) {
+            Ok(listener) => listener,
+            Err(e) => {
+                let why = format!("cannot listen on 127.0.0.1:{}: {e}", outside.port);
+                return self.shut_door(Some(why));
+            }
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (me, until) = (self.me.clone(), stop.clone());
+        std::thread::spawn(move || door_loop(listener, me, until));
+        *self.door.lock().unwrap() = Some(OpenDoor {
+            port: outside.port,
+            stop,
+        });
+    }
+
+    /// Shuts the outside door, if it is open. With a reason, the address is still set
+    /// but off, and remora says so.
+    fn shut_door(&self, why: Option<String>) {
+        if let Some(door) = self.door.lock().unwrap().take() {
+            door.stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(why) = &why {
+            eprintln!("remora: the outside address is off: {why}");
+        }
+        *self.shut.lock().unwrap() = why;
+    }
+}
+
+/// The outside door's listener: until it is shut, every connection is handled as one
+/// from outside. It polls, so that shutting it frees the port at once.
+fn door_loop(listener: TcpListener, web: Weak<Web>, stop: Arc<AtomicBool>) {
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let Some(web) = web.upgrade() else {
+                    return;
+                };
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                std::thread::spawn(move || {
+                    let hub = web.hub.clone();
+                    let _ = handle(stream, &web, &hub, Door::Outside);
+                });
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+        }
     }
 }
 
@@ -216,12 +331,17 @@ pub fn start_in(
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let (outside, key) = outside_and_key(state)?;
-    let web = Arc::new(Web {
+    let web = Arc::new_cyclic(|me| Web {
         port,
         key: Mutex::new(key),
         generation: AtomicU64::new(0),
+        outside_generation: AtomicU64::new(0),
         outside: Mutex::new(outside),
+        door: Mutex::new(None),
+        shut: Mutex::new(None),
         state: state.map(PathBuf::from),
+        hub: hub.clone(),
+        me: me.clone(),
     });
     let shared = web.clone();
     std::thread::spawn(move || {
@@ -229,10 +349,12 @@ pub fn start_in(
             let hub = hub.clone();
             let web = shared.clone();
             std::thread::spawn(move || {
-                let _ = handle(stream, &web, &hub);
+                let _ = handle(stream, &web, &hub, Door::Local);
             });
         }
     });
+    // With an address set, its door too; if it cannot open, all here still works.
+    web.open_door();
     Ok(web)
 }
 
@@ -335,51 +457,72 @@ fn only<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
-/// Why a request through the outside address is refused, if it is (#163). It must name
+/// Whether a request that came in by the outside door may go on (#163). It must name
 /// the address as its Host, once; it must not be marked as come from the open internet
 /// (Tailscale Funnel), whatever the mark says; and it must carry the one login let in,
 /// once. The login comes on top of the key, never instead: a program on this machine
 /// can send it too. `X-Forwarded-*` is never read.
-fn outside_refusal(req: &Request, outside: &Outside) -> Option<&'static [u8]> {
-    if !only(req, "host").is_some_and(|h| h.eq_ignore_ascii_case(&outside.host)) {
-        return Some(b"wrong host");
-    }
-    if req.header("tailscale-funnel-request").is_some() {
-        return Some(b"refused: public");
-    }
-    if let Some(login) = &outside.login {
-        if only(req, "tailscale-user-login") != Some(login.as_str()) {
-            return Some(b"refused: login");
-        }
-    }
-    None
+fn outside_ok(req: &Request, outside: &Outside) -> bool {
+    only(req, "host").is_some_and(|h| outside.is_host(h))
+        && req.header("tailscale-funnel-request").is_none()
+        && outside
+            .login
+            .as_ref()
+            .is_none_or(|login| only(req, "tailscale-user-login") == Some(login.as_str()))
 }
 
-fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<()> {
+/// Headers only a proxy in front sets. At remora's own door, while an address is set,
+/// any one of them refuses the request: a proxy pointed at the wrong port. They are
+/// only ever a reason to refuse; nothing is granted for them.
+const PROXY_HEADERS: [&str; 5] = [
+    "tailscale-user-login",
+    "tailscale-funnel-request",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+];
+
+/// remora's own refusal of a request from outside: marked (`X-Remora: refused`), so the
+/// page can tell it from the error of a proxy whose remora is gone, and saying nothing
+/// of why.
+fn refuse(stream: &mut TcpStream) -> std::io::Result<()> {
+    stream.write_all(
+        b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 7\r\n\
+          Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Remora: refused\r\n\
+          Connection: close\r\n\r\nrefused",
+    )
+}
+
+fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>, door: Door) -> std::io::Result<()> {
     let Some(req) = read_request(&mut stream) else {
         return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request");
     };
     let port = web.port;
     let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    let host_ok = req
-        .header("host")
-        .is_some_and(|h| hosts.iter().any(|x| x == h));
-    // Not the listener's own name: the outside address, with all its checks, or nothing.
-    let outside = match host_ok {
-        true => None,
-        false => match web.outside() {
-            Some(o) => match outside_refusal(&req, &o) {
-                None => Some(o),
-                Some(why) => return respond(&mut stream, "403 Forbidden", "text/plain", why),
-            },
-            None => return respond(&mut stream, "403 Forbidden", "text/plain", b"wrong host"),
+    // The door decides where a request is from, never what it says about itself.
+    let outside = match door {
+        Door::Local => {
+            if web.outside().is_some() && PROXY_HEADERS.iter().any(|h| req.header(h).is_some()) {
+                return refuse(&mut stream);
+            }
+            let host_ok = req
+                .header("host")
+                .is_some_and(|h| hosts.iter().any(|x| x == h));
+            if !host_ok {
+                return respond(&mut stream, "403 Forbidden", "text/plain", b"wrong host");
+            }
+            None
+        }
+        Door::Outside => match web.outside() {
+            Some(o) if outside_ok(&req, &o) => Some(o),
+            _ => return refuse(&mut stream),
         },
     };
 
     if req.path == "/ctl" {
-        // Never through the outside address, whatever the key: `remora ctl` runs here.
+        // Never from outside, whatever the key: `remora ctl` runs here.
         if outside.is_some() {
-            return respond(&mut stream, "403 Forbidden", "text/plain", b"refused");
+            return refuse(&mut stream);
         }
         // The command line sends no Origin; a web page always does on a POST.
         let key_ok = req
@@ -416,6 +559,8 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<(
         };
         let key = web.key();
         let generation = web.generation();
+        let outside_generation = web.outside_generation();
+        let from_outside = outside.is_some();
         let key_ok = req
             .header("sec-websocket-protocol")
             .is_some_and(|p| same(p.trim(), &key));
@@ -433,7 +578,11 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>) -> std::io::Result<(
         stream.set_read_timeout(Some(Duration::from_millis(10)))?;
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
         let viewer = hub.new_viewer();
-        stream_board(ws, hub, viewer, || web.generation() == generation);
+        // Cut off by a new key, and from outside also by a change of the address.
+        stream_board(ws, hub, viewer, || {
+            web.generation() == generation
+                && (!from_outside || web.outside_generation() == outside_generation)
+        });
         // However it ended: a line open there no longer holds a restart up.
         hub.set_line_open(viewer, false);
         hub.drop_viewer(viewer);
@@ -948,9 +1097,10 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
         "overview" => ask(Ask::Overview),
         "next" => ask(Ask::Next),
         "link" if body.get("outside").and_then(Value::as_bool) == Some(true) => {
-            let link = web
-                .outside_link()
-                .ok_or("no outside address is set (remora outside ADDRESS --login LOGIN)")?;
+            let link = web.outside_link().ok_or_else(|| match web.shut() {
+                Some(why) => format!("the outside address is off: {why}"),
+                None => "no outside address is set (remora outside ADDRESS --login LOGIN)".into(),
+            })?;
             Ok(json!({ "link": link }))
         }
         "link" => Ok(match body.get("id") {
@@ -964,18 +1114,26 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
         // A new key: every view open now is cut off, old links are refused (#163).
         "new-key" => {
             web.renew_key()?;
-            let link = web.outside_link().unwrap_or_else(|| web.overview_link());
-            Ok(json!({ "said": format!(
-                "new key: views open with the old one are cut off; the link now: {link}"
-            ) }))
+            // No link here: what a terminal prints is mirrored into the views.
+            Ok(json!({ "said":
+                "new key: views open with the old one are cut off; remora ctl link prints the new link"
+            }))
         }
-        // `remora outside` changed the setting: take it now.
-        "outside" => Ok(json!({ "said": match web.reload_outside()? {
-            Some(o) => format!("{} lets {} in: {}", o.origin,
-                               o.login.as_deref().unwrap_or("anyone with the link"),
-                               o.link(&web.key())),
-            None => "no outside address: a new key cut off every view".to_string(),
-        } })),
+        // `remora outside` changed the setting: take it now. Says no link, as above.
+        "outside" => Ok(
+            json!({ "said": match (web.reload_outside()?, web.outside_port()) {
+            (Some(o), Some(port)) => format!(
+                "{} lets {} in, by 127.0.0.1:{port}; remora ctl link --outside prints the link",
+                o.origin,
+                o.login.as_deref().unwrap_or("anyone with the link"),
+            ),
+            (Some(_), None) => format!(
+                "the outside address is off: {}",
+                web.shut().unwrap_or_default()
+            ),
+            (None, _) => "no outside address: a new key cut off every view".to_string(),
+        } }),
+        ),
         other => Err(format!("unknown command {other:?}")),
     }
 }
@@ -1116,9 +1274,31 @@ impl Web {
     /// only this user may read it.
     pub fn register(&self) -> Result<(), String> {
         let file = instance_file()?;
+        let show = file.display().to_string();
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{show}: {e}"))?;
+        }
         let text = json!({ "port": self.port, "key": self.key(), "pid": std::process::id() });
-        // It holds the key: this user's alone (`outside::write_private`).
-        crate::outside::write_private(&file, text.to_string().as_bytes())
+        let _ = std::fs::remove_file(&file);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&file).map_err(|e| format!("{show}: {e}"))?;
+        f.write_all(text.to_string().as_bytes())
+            .map_err(|e| format!("{show}: {e}"))?;
+        drop(f);
+        // With an address set, made this user's alone on Windows too (`outside.rs`). If
+        // that cannot be done the outside address is off; `remora ctl` works as ever.
+        if self.outside().is_some() {
+            if let Err(e) = crate::outside::restrict(&file) {
+                self.shut_door(Some(format!("the key for ctl is not yours alone: {e}")));
+            }
+        }
+        Ok(())
     }
 
     /// Takes the note away again, unless another remora has replaced it since.
