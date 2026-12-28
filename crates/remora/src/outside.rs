@@ -10,6 +10,8 @@
 //! set, the key is kept too (`web-key`), so that a bookmark goes on working after a
 //! restart. Without it, nothing here applies and the listener checks what it always did.
 
+#[cfg(windows)]
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The outside door's port unless the setting names another: next to remora's own.
@@ -247,92 +249,120 @@ fn system32(program: &str) -> std::process::Command {
     command
 }
 
-/// The user remora runs as: its name and security id, from `whoami`.
+/// The security id of the user remora runs as, from `whoami`.
 #[cfg(windows)]
-fn this_user() -> Result<(String, String), String> {
+fn this_user() -> Result<String, String> {
     let out = system32("whoami.exe")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|e| format!("whoami: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let fields: Vec<&str> = text
+    // `"name","sid"`: the name may hold anything, the id is last.
+    let sid = text
         .trim()
-        .split("\",\"")
-        .map(|field| field.trim_matches('"'))
-        .collect();
-    match fields.as_slice() {
-        [name, sid]
-            if sid.starts_with("S-1-")
-                && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
-        {
-            Ok((name.to_string(), sid.to_string()))
-        }
-        _ => Err("whoami did not name this user".into()),
+        .rsplit(',')
+        .next()
+        .unwrap_or("")
+        .trim_matches('"');
+    match sid.starts_with("S-1-") && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        true => Ok(sid.to_string()),
+        false => Err("whoami did not name this user".into()),
     }
 }
 
-/// The access rules on a file as `icacls` lists them: who, and what (`(F)`, `(I)(RX)`).
+/// A file's rights as Windows itself writes them down (SDDL), read with `icacls /save`:
+/// the flags (`P`: none inherited) and each rule as `type;flags;rights;;;who`. Who is a
+/// security id or a short name for a well-known one (`SY`, `BA`), never an account
+/// name: those differ with the language of Windows and come out in the console's code
+/// page, so they are not used anywhere here.
 #[cfg(windows)]
-pub fn rules(path: &Path) -> Result<Vec<(String, String)>, String> {
-    let out = system32("icacls.exe")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("icacls: {e}"))?;
-    if !out.status.success() {
-        return Err("icacls could not read its rights".into());
-    }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    let shown = path.display().to_string();
-    let mut rules = Vec::new();
-    for (i, line) in text.lines().filter(|l| l.contains(":(")).enumerate() {
-        // The first rule follows the file's name on the same line.
-        let line = match i {
-            0 => line
-                .strip_prefix(shown.as_str())
-                .ok_or("icacls listed another file")?,
-            _ => line,
-        };
-        let at = line.rfind(":(").unwrap_or(0);
-        rules.push((
-            line[..at].trim().to_string(),
-            line[at + 1..].trim().to_string(),
-        ));
-    }
-    Ok(rules)
+pub fn rules(path: &Path) -> Result<(String, Vec<String>), String> {
+    let name = path.file_name().ok_or("no file name")?.to_string_lossy();
+    let saved = path.with_file_name(format!("{name}.rights"));
+    let run = icacls(path, &[OsStr::new("/save"), saved.as_os_str()]);
+    let read = std::fs::read(&saved);
+    let _ = std::fs::remove_file(&saved);
+    run?;
+    let bytes = read.map_err(|e| format!("icacls: {e}"))?;
+    // UTF-16, as icacls writes it: the file's name, then the rules.
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect();
+    let text = String::from_utf16_lossy(&units);
+    let dacl = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("D:"))
+        .ok_or("icacls listed no rights")?;
+    let (flags, aces) = dacl.split_at(dacl.find('(').unwrap_or(dacl.len()));
+    let aces = aces
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split(")(")
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok((flags.to_string(), aces))
 }
 
 /// Makes a file this user's alone: inherited rules gone, this user's own rule full
-/// control, and every other rule taken away. A file made by an elevated program, for
-/// example, starts with rules of its own for the system and administrators, which no
-/// inheritance brought. Then checked: exactly that one rule must be left.
+/// control, and every other rule taken away, by security id. A file made by an elevated
+/// program, for example, starts with rules of its own for the system and
+/// administrators, which no inheritance brought. Then checked: exactly that one rule
+/// must be left.
 #[cfg(windows)]
 fn only_this_user(path: &Path) -> Result<(), String> {
-    let (me, sid) = this_user()?;
-    let icacls = |args: &[&str]| -> Result<(), String> {
-        let out = system32("icacls.exe")
-            .arg(path)
-            .args(args)
-            .output()
-            .map_err(|e| format!("icacls: {e}"))?;
-        match out.status.success() {
-            true => Ok(()),
-            false => Err("icacls could not make it this user's alone".into()),
-        }
-    };
-    icacls(&["/inheritance:r", "/grant:r", &format!("*{sid}:F")])?;
-    for (who, _) in rules(path)? {
-        if !who.eq_ignore_ascii_case(&me) {
-            icacls(&["/remove", &who])?;
+    let me = this_user()?;
+    alone(path, &me, |who| {
+        icacls(
+            path,
+            &[OsStr::new("/remove"), OsStr::new(&format!("*{who}"))],
+        )
+    })
+}
+
+#[cfg(windows)]
+fn icacls(path: &Path, args: &[&OsStr]) -> Result<(), String> {
+    let out = system32("icacls.exe")
+        .arg(path)
+        .args(args)
+        .output()
+        .map_err(|e| format!("icacls: {e}"))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err("icacls could not make it this user's alone".into()),
+    }
+}
+
+/// `only_this_user` with the removal of a rule handed in, so a test can make it fail:
+/// whatever a removal does, only the check after it says yes.
+#[cfg(windows)]
+fn alone(path: &Path, me: &str, remove: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
+    let grant = format!("*{me}:F");
+    icacls(
+        path,
+        &[
+            OsStr::new("/inheritance:r"),
+            OsStr::new("/grant:r"),
+            OsStr::new(&grant),
+        ],
+    )?;
+    for ace in rules(path)?.1 {
+        let who = ace.rsplit(';').next().unwrap_or("");
+        if who != me {
+            remove(who)?;
         }
     }
     // Checked, not trusted.
-    let rules = rules(path)?;
-    match rules.as_slice() {
-        [(who, what)] if who.eq_ignore_ascii_case(&me) && what == "(F)" => Ok(()),
-        _ => {
-            let listed: Vec<String> = rules.iter().map(|(w, r)| format!("{w}:{r}")).collect();
-            Err(format!("others may still read it: {}", listed.join("; ")))
-        }
+    let (flags, aces) = rules(path)?;
+    match aces.as_slice() {
+        [one] if flags.contains('P') && *one == format!("A;;FA;;;{me}") => Ok(()),
+        _ => Err(format!(
+            "others may still read it: D:{flags}({})",
+            aces.join(")(")
+        )),
     }
 }
 
@@ -435,31 +465,40 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // One rule, for this user; none inherited from the folder.
-            let rules = rules(&file).unwrap();
-            assert_eq!(rules.len(), 1, "{rules:?}");
-            assert_eq!(rules[0].1, "(F)", "{rules:?}");
+            // One rule, for this user, and none inherited from the folder.
+            let me = super::this_user().unwrap();
+            let only = format!("A;;FA;;;{me}");
+            let (flags, aces) = rules(&file).unwrap();
+            assert!(flags.contains('P'), "{flags}");
+            assert_eq!(aces, std::slice::from_ref(&only));
             // A file with rules of its own for others, as an elevated program's files
-            // have: those go too. Here, the local group of all users may read it.
-            let shared = dir.join("shared");
-            std::fs::write(&shared, b"x").unwrap();
-            let granted = system32("icacls.exe")
-                .arg(&shared)
-                .args(["/grant", "*S-1-5-32-545:R"])
-                .output()
-                .unwrap();
-            assert!(granted.status.success());
-            let before = super::rules(&shared).unwrap();
-            assert!(before.iter().any(|(_, what)| what == "(R)"), "{before:?}");
+            // have: those go too. Here for the system, whose name differs by language
+            // (`NT-AUTORITÄT\SYSTEM`), and for the local group of all users.
+            let other = |name: &str| {
+                let file = dir.join(name);
+                std::fs::write(&file, b"x").unwrap();
+                for grant in ["*S-1-5-18:F", "*S-1-5-32-545:R"] {
+                    super::icacls(&file, &[OsStr::new("/grant"), OsStr::new(grant)]).unwrap();
+                }
+                file
+            };
+            let shared = other("shared");
+            assert!(rules(&shared).unwrap().1.len() >= 3);
             restrict(&shared).unwrap();
-            assert_eq!(super::rules(&shared).unwrap().len(), 1);
+            assert_eq!(rules(&shared).unwrap().1, [only]);
+            // A removal that fails, or does nothing (a rule it did not find): the check
+            // after it refuses, it never says yes.
+            let failed = super::alone(&other("failed"), &me, |_| Err("no".into()));
+            assert_eq!(failed, Err("no".into()));
+            let ignored = super::alone(&other("ignored"), &me, |_| Ok(()));
+            assert!(ignored.unwrap_err().starts_with("others may still read it"));
         }
         // A file written before, as `instance.json` is, made this user's alone after.
         let plain = dir.join("plain");
         std::fs::write(&plain, b"x").unwrap();
         restrict(&plain).unwrap();
         #[cfg(windows)]
-        assert_eq!(rules(&plain).unwrap().len(), 1);
+        assert_eq!(rules(&plain).unwrap().1.len(), 1);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -883,8 +883,18 @@ Calls made by agents while building remora, newest last. One short entry each: w
       the outside door, let a client write the header itself; then only the key
       protects. `docs/box.md` shows only Serve's HTTPS proxy form.
     - **A refusal at the outside door is marked** (`X-Remora: refused`) and says
-      nothing of why. The page's probe can then take a wrong login for a refusal, not
-      for a remora that is gone, and stop instead of trying forever.
+      nothing of why. The page's probe counts it as remora answering, as it counts
+      its page: so a wrong login or address ends in "refused", not in trying forever.
+      A proxy's own error page, its remora gone, is neither and is tried again. Since
+      the page cannot know which it was, the refusal names all three: an old link, or
+      not the address and login remora lets in. The veil wraps that text between
+      words rather than cut it, as its end says what to do.
+    - **Keys after a restart.** When remora started again the board is another one,
+      and keys typed straight through would go on into it: a space opens the first
+      tile, the rest lands in its terminal. So keys, pastes and dictated words are
+      dropped until none has come for 1 s, and "remora started again" stays up
+      meanwhile. A click ends it at once: the user then points at what they mean. The
+      rule is `link::Hush`.
     - **The kept key.** While an address is set the key is kept across restarts in
       `web-key`, so a bookmark goes on working. It is kept in no other case: at a start
       without the setting a kept key is deleted, and `remora outside off` deletes it,
@@ -895,10 +905,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
       only then given the key, so it is never readable by others, not even for a moment.
       On unix: mode 0600. On Windows, `icacls` drops the folder's inherited rights,
       grants the user's own SID (from `whoami /user`) full control, and removes every
-      other rule by name: a file an elevated program makes starts with rules of its own
-      for the system and administrators, which no inheritance brought (CI's runner
-      showed it). Then `icacls` lists the rules again, and anything but that one rule is
-      a failure. Both are run from System32 by full path, never through PATH. If any
+      other rule: a file an elevated program makes starts with rules of its own for the
+      system and administrators, which no inheritance brought (CI's runner showed it).
+      Then the rules are read again, and anything but that one rule is a failure. Rules
+      are read with `icacls /save`, which writes them as SDDL with SIDs, and removed by
+      SID. Account names are never used: they differ by the language of Windows and come
+      out in the console's code page (`NT-AUTORITÄT\SYSTEM` on a German one), so a name
+      read back may not match. Whatever a removal does, only that last check says yes; a
+      test makes removals fail and do nothing, and both refuse. (`icacls /restore`, which
+      would set the one rule directly, needs the restore privilege even on one's own
+      file.) Both are run from System32 by full path, never through PATH. If any
       step fails, the file is removed and the key is not kept. `instance.json`, which holds the key
       for `ctl`, is made the user's alone the same way while an address is set; if that
       fails the outside address stays off, and `ctl` works as today. Administrators can

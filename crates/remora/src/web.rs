@@ -24,7 +24,7 @@ use crate::board::{
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
-use crate::link::{Hung, Linker, Next, BUILD};
+use crate::link::{Hung, Hush, Linker, Next, BUILD};
 use crate::ui::{Mode, Typed, Ui, BACKDROP};
 
 // The kinds of binary message, as in `server.rs`.
@@ -631,15 +631,18 @@ impl Net {
     fn probe(&self, generation: u32) {
         let net = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
+            // remora itself answered: its page, or its own marked refusal (a login or an
+            // address it does not let in). A proxy's error, its remora gone, is neither.
             let answered = match web_sys::window().map(|w| w.fetch_with_str("/")) {
-                Some(promise) => {
-                    wasm_bindgen_futures::JsFuture::from(promise)
-                        .await
-                        .ok()
-                        .and_then(|r| js_sys::Reflect::get(&r, &"status".into()).ok())
-                        .and_then(|s| s.as_f64())
-                        == Some(200.0)
-                }
+                Some(promise) => wasm_bindgen_futures::JsFuture::from(promise)
+                    .await
+                    .ok()
+                    .and_then(|r| r.dyn_into::<web_sys::Response>().ok())
+                    .is_some_and(|r| {
+                        r.status() == 200
+                            || r.headers().get("x-remora").ok().flatten().as_deref()
+                                == Some("refused")
+                    }),
                 None => false,
             };
             if !net.current(generation) {
@@ -764,6 +767,8 @@ fn reload_for(host: &str) -> bool {
 
 struct App {
     board: Rc<RefCell<Board>>,
+    /// Input dropped for a moment after remora started again (`link::Hush`).
+    hush: Hush,
     ui: Ui,
     gpu: Rc<RefCell<Option<WindowGpu>>>,
     net: Net,
@@ -915,6 +920,10 @@ impl App {
         if self.ui.offline.is_some() {
             return;
         }
+        // Right after a restart too, as keys are.
+        if !self.hush.input(js_sys::Date::now()) {
+            return;
+        }
         for h in heard {
             match h {
                 Heard::Preedit(text) if self.ui.dictating => self.ui.ime_preedit(&text),
@@ -970,6 +979,9 @@ impl App {
             self.ui.input = None;
             self.ui.go(Mode::Overview, 0, now);
             self.ui.message = Some("remora started again: this is its board now".into());
+            // Keys typed straight through would land on the new board: dropped until a
+            // quiet second, or a click.
+            self.hush.restarted(js_sys::Date::now());
         }
         if still_other {
             self.ui.message = Some(crate::link::STILL_OTHER.into());
@@ -1248,6 +1260,7 @@ impl ApplicationHandler<()> for App {
         let pasted = self.pasted.borrow_mut().take();
         // Without a connection a paste goes nowhere, as a key does.
         let pasted = pasted.filter(|_| self.ui.offline.is_none());
+        let pasted = pasted.filter(|_| self.hush.input(js_sys::Date::now()));
         // An open line takes the paste: a link for `l`, say.
         let pasted = pasted.filter(|text| !self.ui.paste(text));
         if let (Some(text), Mode::Focus, Some(id)) = (pasted, self.ui.mode, self.selected) {
@@ -1269,6 +1282,20 @@ impl ApplicationHandler<()> for App {
         );
         if input && self.ui.offline.is_some() {
             return;
+        }
+        // Right after remora started again a key is dropped until a quiet second; a click
+        // ends that, and counts.
+        match &event {
+            WindowEvent::KeyboardInput { event: key, .. }
+                if key.state == ElementState::Pressed && !self.hush.input(js_sys::Date::now()) =>
+            {
+                return;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } => self.hush.click(),
+            _ => {}
         }
         match event {
             WindowEvent::Resized(size) => {
@@ -1568,6 +1595,7 @@ pub fn start() -> Result<(), JsValue> {
         .ok();
     event_loop.spawn_app(App {
         board,
+        hush: Hush::default(),
         ui,
         gpu: Rc::new(RefCell::new(None)),
         net,

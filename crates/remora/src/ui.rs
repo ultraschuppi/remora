@@ -2110,19 +2110,25 @@ impl Ui {
         r.rect(0.0, 0.0, w, h, BACKDROP, 1.0);
         let px = (14.0 * self.scale).round();
         let m = r.metrics(px);
-        let text = clip(text, ((w / m.cw) as usize).saturating_sub(4));
-        let tw = r.text_width(px, text.chars().count());
         let pad = (12.0 * self.scale).round();
-        let (x, y) = (((w - tw) / 2.0).max(0.0), ((h - m.ch) / 2.0).round());
+        // Wrapped, not cut: in a narrow window the end says what to do.
+        let cols = (((w - 4.0 * pad) / m.cw) as usize).max(8);
+        let lines = wrap_words(text, cols);
+        let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        let tw = r.text_width(px, longest);
+        let th = m.ch * lines.len() as f32;
+        let (x, y) = (((w - tw) / 2.0).max(pad), ((h - th) / 2.0).round());
         r.rect(
             x - pad,
             y - pad,
             tw + 2.0 * pad,
-            m.ch + 2.0 * pad,
+            th + 2.0 * pad,
             PREEDIT_BG,
             1.0,
         );
-        r.text(x, y, px, TEXT, &text);
+        for (i, line) in lines.iter().enumerate() {
+            r.text(x, y + m.ch * i as f32, px, TEXT, line);
+        }
     }
 
     /// In a split window, which view takes the keys: that one has a bright line along its
@@ -3141,6 +3147,33 @@ fn wrap_whole(text: &str, cols: usize) -> Vec<String> {
     out
 }
 
+/// A sentence in lines of at most `cols` characters, broken between words; a word
+/// longer than a line is cut.
+fn wrap_words(text: &str, cols: usize) -> Vec<String> {
+    let cols = cols.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let fits = line.chars().count() + 1 + word.chars().count() <= cols;
+        if !line.is_empty() && !fits {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+        while line.chars().count() > cols {
+            let rest: String = line.chars().skip(cols).collect();
+            out.push(line.chars().take(cols).collect());
+            line = rest;
+        }
+    }
+    if !line.is_empty() || out.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
 /// The group key of the item at `cursor`, whose repository's launchers count.
 fn here(items: &[Item], cursor: usize) -> Option<&str> {
     items.get(cursor).map(|i| i.group.key.as_str())
@@ -3150,6 +3183,17 @@ fn here(items: &[Item], cursor: usize) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::board::Group;
+
+    #[test]
+    fn a_sentence_wraps_between_words_and_keeps_every_word() {
+        let text = "remora refused this view: an old link, or not the address";
+        let lines = wrap_words(text, 20);
+        assert!(lines.iter().all(|l| l.chars().count() <= 20), "{lines:?}");
+        assert_eq!(lines.join(" "), text);
+        assert_eq!(lines[0], "remora refused this");
+        assert_eq!(wrap_words("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap_words("", 4), [""]);
+    }
 
     #[test]
     fn a_worktree_sums_its_agents_and_says_when_the_sum_is_a_floor() {
