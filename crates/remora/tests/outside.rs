@@ -502,7 +502,9 @@ fn cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
     }
 }
 
-/// How a view ended within 5 s, if it did: a close, or the error that ended it.
+/// How a view ended within 5 s, if it did: a close frame (remora cut it: `current()` said
+/// no), the stream ending without one (remora returned on an error), or the error this
+/// side saw.
 fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
     use tungstenite::Error;
     let _ = ws
@@ -511,13 +513,19 @@ fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         match ws.read() {
-            Ok(tungstenite::Message::Close(c)) => return Some(format!("closed {c:?}")),
+            Ok(tungstenite::Message::Close(c)) => return Some(format!("a close frame: {c:?}")),
             Err(Error::Io(e))
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
-            Err(e) => return Some(format!("{e:?}")),
+            Err(
+                e @ (Error::ConnectionClosed
+                | Error::Protocol(
+                    tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                )),
+            ) => return Some(format!("the stream ended without a close: {e:?}")),
+            Err(e) => return Some(format!("an error here: {e:?}")),
             Ok(_) => {}
         }
     }
@@ -586,6 +594,7 @@ fn a_changed_address_or_login_cuts_off_the_views_that_came_in_by_it() {
         door,
     );
     server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
+    assert_eq!(web.key(), key, "the key moved: renew_key ran");
     assert!(cut_off(&mut again));
     // The view here goes on: it did not come in by that door.
     let how = how_cut_off(&mut here);
