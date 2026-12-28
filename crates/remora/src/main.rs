@@ -536,9 +536,19 @@ fn outside_command(args: &[String]) -> Result<(), String> {
     let dir = server::state_dir()?;
     // The running remora, if there is one: it takes the change now, and its word is
     // what holds, not the file's.
-    let ask = |cmd: &str| match server::registered() {
-        Err(_) => Err(Unanswered::NotRunning),
-        Ok((port, key)) => server::ctl_reach(port, &key, &json!({ "cmd": cmd })),
+    // "Not running" only when no remora holds the state folder: one that holds it but
+    // was not reached (its note gone, or another port) may still have its door open.
+    let ask = |cmd: &str| {
+        let answer = match server::registered() {
+            Err(_) => Err(Unanswered::NotRunning),
+            Ok((port, key)) => server::ctl_reach(port, &key, &json!({ "cmd": cmd })),
+        };
+        match answer {
+            Err(Unanswered::NotRunning) if server::state_locked(&dir) => Err(Unanswered::Failed(
+                "a remora is running with this state folder, but could not be reached".into(),
+            )),
+            other => other,
+        }
     };
     let usage = "remora outside ADDRESS [--login LOGIN] [--port PORT]";
     match args.first().map(String::as_str) {

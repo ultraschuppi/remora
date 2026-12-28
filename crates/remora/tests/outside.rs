@@ -917,3 +917,40 @@ fn a_kept_key_that_others_may_read_is_replaced_at_the_start() {
     // The new one is kept, and is the user's alone.
     assert_eq!(outside::read_kept_key(&dir), Ok(Some(second)));
 }
+
+#[test]
+fn a_remora_that_holds_the_folder_but_is_not_reached_is_never_called_not_running() {
+    let dir = state("unreached");
+    let door = set(&dir);
+    let _lock = server::lock_state_in(&dir).unwrap();
+    let web = listen(Some(&dir));
+    web.register().unwrap();
+    let key = web.key();
+    let mut there = outside_view(door, &key);
+    assert!(board(&mut there).is_some());
+    // Its note for `remora ctl` is gone: it cannot be reached, but it runs.
+    std::fs::remove_file(dir.join("instance.json")).unwrap();
+    for args in [
+        vec![
+            "https://box.example.ts.net",
+            "--login",
+            "you@example.com",
+            "--port",
+            &door.to_string(),
+        ],
+        vec!["off"],
+    ] {
+        let (said, ok) = outside_command(&dir, &args);
+        assert!(!ok, "{said}");
+        assert!(!said.contains("no remora is running"), "{said}");
+        assert!(
+            said.contains("could not be reached") && said.contains("may still be open"),
+            "{said}"
+        );
+    }
+    // And so it is: the door is still open, the view still live, as the command said.
+    assert_eq!(web.outside_port(), Some(door));
+    assert!(!cut_off(&mut there));
+    // `off` took the setting away all the same, so a restart shuts the door.
+    assert_eq!(outside::load(&dir).unwrap(), None);
+}

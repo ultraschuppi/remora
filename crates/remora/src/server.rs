@@ -1349,6 +1349,17 @@ fn takes_text(out: &mut impl std::io::Write) -> bool {
     writeln!(out, "remora: restarting").is_ok() && out.flush().is_ok()
 }
 
+/// Whether a remora holds this state folder now, reached or not: its lock is taken.
+pub fn state_locked(dir: &std::path::Path) -> bool {
+    let Ok(file) = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("lock"))
+    else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
     // A remora started by a restart waits for the one before it to end.
     let wait = std::env::var(RESTART_WAIT)
