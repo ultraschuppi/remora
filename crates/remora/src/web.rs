@@ -575,6 +575,9 @@ impl Net {
             _message: message,
             _close: close,
         });
+        drop(c);
+        // The linker changed: the board is veiled now, not at the next event.
+        let _ = self.proxy.send_event(());
     }
 
     fn current(&self, generation: u32) -> bool {
