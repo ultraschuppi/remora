@@ -132,6 +132,9 @@ pub fn overview_cmd(key: &Key, shift: bool) -> Cmd {
         // With Shift the arrows move the tile, not the selection.
         Key::Named(NamedKey::ArrowLeft) if shift => Cmd::Move(-1),
         Key::Named(NamedKey::ArrowRight) if shift => Cmd::Move(1),
+        // Up and down move the band of the worktree.
+        Key::Named(NamedKey::ArrowUp) if shift => Cmd::MoveBand(-1),
+        Key::Named(NamedKey::ArrowDown) if shift => Cmd::MoveBand(1),
         Key::Named(NamedKey::Enter | NamedKey::Space | NamedKey::Escape) => Cmd::Open,
         Key::Named(NamedKey::Tab) => Cmd::Next,
         Key::Named(NamedKey::ArrowLeft) => Cmd::Left,

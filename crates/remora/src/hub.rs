@@ -73,6 +73,13 @@ pub struct Hub {
     choices: Mutex<HashMap<String, Option<String>>>,
     /// Where `choices` is kept between runs.
     choices_file: Mutex<Option<PathBuf>>,
+    /// The order of the worktree bands as the user arranged them (`move_band`), by
+    /// group key: the board as it was after the last move, with the bands that were not
+    /// on it then kept in their places (`merged`). Until the first move it is empty, and
+    /// the bands keep the order they came in.
+    order: Mutex<Vec<String>>,
+    /// Where `order` is kept between runs.
+    order_file: Mutex<Option<PathBuf>>,
     /// True to give every worktree of the repository a tile, as remora once did.
     all_worktrees: AtomicBool,
     /// The worktrees of the repositories around that are not on the board, with branch.
@@ -222,6 +229,7 @@ impl Hub {
             self.load_parents(dir.join("worktrees.json"));
             self.load_own(dir.join("own-worktrees.json"));
             self.load_choices(dir.join("parent-choices.json"));
+            self.load_order(dir.join("board-order.json"));
             *self.launchers_file.lock().unwrap() = Some(dir.join("launchers.json"));
             self.watch_team(dir.clone());
             self.watch_resources(dir.join("remora.log"));
@@ -387,6 +395,8 @@ impl Hub {
             own_file: Mutex::new(None),
             choices: Mutex::new(HashMap::new()),
             choices_file: Mutex::new(None),
+            order: Mutex::new(Vec::new()),
+            order_file: Mutex::new(None),
             all_worktrees: AtomicBool::new(false),
             others: Mutex::new(Vec::new()),
             launchers_file: Mutex::new(None),
@@ -874,6 +884,71 @@ impl Hub {
         self.wake();
     }
 
+    /// Reads the order the user gave the worktree bands. A worktree whose folder is gone
+    /// drops out; a missing or broken file means the order they appear in, and no error.
+    pub fn load_order(&self, file: PathBuf) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let keys: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+        let mut order: Vec<String> = Vec::new();
+        for key in keys {
+            // The empty key: the terminals outside every worktree ("elsewhere").
+            let key = match key.is_empty() {
+                true => key,
+                false if Path::new(&key).is_dir() => group_key(Path::new(&key)),
+                false => continue,
+            };
+            if !order.contains(&key) {
+                order.push(key);
+            }
+        }
+        *self.order.lock().unwrap() = order;
+        *self.order_file.lock().unwrap() = Some(file);
+        self.regroup();
+    }
+
+    fn save_order(&self) {
+        let Some(file) = self.order_file.lock().unwrap().clone() else {
+            return;
+        };
+        let order = self.order.lock().unwrap();
+        let _ = std::fs::write(file, json!(&*order).to_string());
+    }
+
+    /// Moves the band of the worktree `key` one place among its siblings, `step` the
+    /// direction: at the top level with all that stands under it, a nested one only
+    /// among the worktrees under the same parent. At either end nothing moves. The
+    /// order is kept from then on (`board-order.json`); remora never reorders by itself.
+    pub fn move_band(&self, key: &str, step: i32) -> bool {
+        let known = self.board_keys();
+        let order = tree(
+            &known,
+            &self.parents.lock().unwrap(),
+            &self.choices.lock().unwrap(),
+        );
+        let Some(moved) = crate::board::band_moved(&order, key, step) else {
+            return false;
+        };
+        let mut arranged = self.order.lock().unwrap();
+        *arranged = merged(&arranged, moved);
+        drop(arranged);
+        self.save_order();
+        self.regroup();
+        self.wake();
+        true
+    }
+
+    /// The group keys of the board in its order, "elsewhere" (the empty key) included.
+    fn board_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for s in self.list() {
+            let key = s.group().key;
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
     /// The groups on the board, in the order they first appear.
     fn group_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = Vec::new();
@@ -931,7 +1006,14 @@ impl Hub {
                 known.push(key);
             }
         }
-        let known: Vec<String> = known.into_iter().cloned().collect();
+        let mut known: Vec<String> = known.into_iter().cloned().collect();
+        // The order the user gave the bands; the ones it does not name come after, in
+        // the order they appeared, and one under a parent after its parent (`tree`).
+        let arranged = self.order.lock().unwrap();
+        if !arranged.is_empty() {
+            known.sort_by_key(|k| arranged.iter().position(|a| a == k).unwrap_or(usize::MAX));
+        }
+        drop(arranged);
         let order = tree(
             &known,
             &self.parents.lock().unwrap(),
@@ -1219,6 +1301,13 @@ impl Hub {
         // A worktree with a parent counts as own again at the next start (load_own).
         if self.parents.lock().unwrap().remove(&key).is_some() {
             self.save_parents();
+        }
+        // Forgotten: brought back, it enters as a new worktree does.
+        let mut order = self.order.lock().unwrap();
+        if order.contains(&key) {
+            order.retain(|k| *k != key);
+            drop(order);
+            self.save_order();
         }
     }
 
@@ -2378,6 +2467,24 @@ pub fn tree(
     order.into_iter().map(|(k, d)| (k.clone(), d)).collect()
 }
 
+/// The order of the bands after a move: `board`, the bands on the board in their new
+/// order, with each band of `old` that is not on the board now kept right behind the one
+/// it followed in `old` (at the front when it came first). So a move made while some
+/// worktrees have not come back yet (right after a start, with `--fresh`) does not lose
+/// their places.
+fn merged(old: &[String], board: Vec<String>) -> Vec<String> {
+    let mut order = board.clone();
+    let mut before: Option<&String> = None;
+    for key in old {
+        if !board.contains(key) {
+            let at = before.and_then(|b| order.iter().position(|k| k == b));
+            order.insert(at.map_or(0, |at| at + 1), key.clone());
+        }
+        before = Some(key);
+    }
+    order
+}
+
 /// The groups that stand under `key`, however deep, in an order made by `tree`.
 pub fn below(order: &[(String, u8)], key: &str) -> Vec<String> {
     let Some(at) = order.iter().position(|(k, _)| k == key) else {
@@ -2888,6 +2995,140 @@ pub(crate) mod tests {
         let hub = Hub::new(Clock::fixed(), || {});
         hub.load_parents(file);
         assert!(hub.parents.lock().unwrap().is_empty());
+    }
+
+    /// The bands of the board in order, by folder name.
+    fn band_names(hub: &Hub) -> String {
+        let mut names: Vec<String> = Vec::new();
+        for s in hub.list() {
+            let name = s.group().name;
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names.join(" ")
+    }
+
+    #[test]
+    fn bands_move_by_hand_and_keep_their_order_across_restarts() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-band-order");
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = |name: &str| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let (shop, auth, billing) = (dir("shop"), dir("shop-auth"), dir("billing"));
+        let file = root.join("board-order.json");
+        let key = |d: &Path| group_key(d);
+
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_order(file.clone());
+        // No file: the order they came in, and nothing moved yet is written.
+        for d in [&shop, &auth, &billing] {
+            hub.add_dormant(d, None);
+        }
+        assert_eq!(band_names(&hub), "shop shop-auth billing");
+        assert!(!file.exists());
+        // At the top level the family goes as a whole; at either end nothing moves.
+        assert!(hub.move_band(&key(&billing), -1));
+        assert_eq!(band_names(&hub), "billing shop shop-auth");
+        assert!(!hub.move_band(&key(&billing), -1));
+        // shop-auth stands under shop, alone: it has nothing to move past.
+        assert!(!hub.move_band(&key(&auth), 1));
+        assert!(!hub.move_band(&key(&auth), -1));
+        // A new worktree comes in as before: at the end, or after its parent.
+        let (docs, fix) = (dir("docs"), dir("billing-fix"));
+        hub.add_dormant(&docs, None);
+        hub.add_dormant(&fix, None);
+        assert_eq!(band_names(&hub), "billing billing-fix shop shop-auth docs");
+        assert!(hub.move_band(&key(&docs), -1));
+        assert_eq!(band_names(&hub), "billing billing-fix docs shop shop-auth");
+
+        // A new remora on the same state folder: the tiles come back in another order,
+        // and the board is as the user left it, dormant worktrees and all.
+        let again = || {
+            let hub = Hub::new(Clock::fixed(), || {});
+            hub.load_order(file.clone());
+            for d in [&shop, &docs, &auth, &fix, &billing] {
+                hub.add_dormant(d, None);
+            }
+            hub
+        };
+        assert_eq!(
+            band_names(&again()),
+            "billing billing-fix docs shop shop-auth"
+        );
+
+        // A worktree whose folder is gone drops out of the order.
+        std::fs::remove_dir_all(&docs).unwrap();
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_order(file.clone());
+        assert!(!hub.order.lock().unwrap().contains(&key(&docs)));
+        std::fs::create_dir_all(&docs).unwrap();
+
+        // One taken off the board for good is forgotten: brought back, it is new.
+        let hub = again();
+        let tile = hub.list().into_iter().find(|s| s.group().name == "docs");
+        hub.close(&tile.unwrap());
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains(&key(&docs)), "{saved}");
+        assert!(saved.contains(&key(&shop)), "{saved}");
+
+        // Detached with `p`: a band of its own at the top level, and it moves there.
+        // docs, forgotten above, came back as a new worktree does: at the end.
+        let hub = again();
+        assert_eq!(band_names(&hub), "billing billing-fix shop shop-auth docs");
+        hub.choose_parent(&key(&auth), Parent::None).unwrap();
+        assert!(hub.move_band(&key(&auth), -1));
+        assert_eq!(band_names(&hub), "billing billing-fix shop-auth shop docs");
+
+        // A broken file: the order they came in, and no error.
+        std::fs::write(&file, "[ broken").unwrap();
+        let hub = again();
+        assert_eq!(band_names(&hub), "shop shop-auth docs billing billing-fix");
+    }
+
+    #[test]
+    fn a_move_keeps_the_places_of_worktrees_not_on_the_board_yet() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-band-merge");
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs: Vec<PathBuf> = ["eel", "ant", "bee", "cat", "dog"]
+            .iter()
+            .map(|n| {
+                let d = root.join(n);
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            })
+            .collect();
+        let file = root.join("board-order.json");
+        let keys: Vec<String> = dirs.iter().map(|d| group_key(d)).collect();
+        std::fs::write(&file, json!(keys).to_string()).unwrap();
+        // Right after a start only ant and bee are back; bee moves up past ant.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_order(file.clone());
+        hub.add_dormant(&dirs[1], None);
+        hub.add_dormant(&dirs[2], None);
+        assert_eq!(band_names(&hub), "ant bee");
+        assert!(hub.move_band(&keys[2], -1));
+        assert_eq!(band_names(&hub), "bee ant");
+        // The others come back to the places they had: eel first, cat and dog behind
+        // bee, which they followed.
+        for d in [&dirs[4], &dirs[0], &dirs[3]] {
+            hub.add_dormant(d, None);
+        }
+        assert_eq!(band_names(&hub), "eel bee cat dog ant");
+        // And so after the next start.
+        let hub = Hub::new(Clock::fixed(), || {});
+        hub.load_order(file);
+        for d in &dirs {
+            hub.add_dormant(d, None);
+        }
+        assert_eq!(band_names(&hub), "eel bee cat dog ant");
     }
 
     #[test]

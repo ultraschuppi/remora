@@ -544,6 +544,9 @@ pub enum Cmd {
     /// Move the selected terminal so many places along its worktree: the first is the
     /// large tile.
     Move(i32),
+    /// Move the band of the selected worktree one place among its siblings, up (-1) or
+    /// down (1): with all that stands under it.
+    MoveBand(i32),
     /// Any key that means nothing here. It still cancels a pending question.
     Other,
     /// Go to the next session that waits for the user; failing that, the next unseen one.
@@ -664,6 +667,8 @@ impl Cmd {
                     Cmd::Sibling(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("move:") {
                     Cmd::Move(n.parse().map_err(|_| format!("bad command {word}"))?)
+                } else if let Some(n) = word.strip_prefix("band:") {
+                    Cmd::MoveBand(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("work:") {
                     Cmd::Work(n.parse().map_err(|_| format!("bad command {word}"))?)
                 } else if let Some(n) = word.strip_prefix("scroll:") {
@@ -758,6 +763,9 @@ pub enum Effect {
     Parent(usize),
     /// Move the terminal at this index so many places along its worktree.
     Move(usize, i32),
+    /// Move the band of the worktree of the tile at this index one place among its
+    /// siblings (`band_moved`).
+    MoveBand(usize, i32),
     /// Open the review thread of the pull request of the tile at this index. Without one, the
     /// user gets `NO_THREAD`.
     Thread(usize),
@@ -1009,6 +1017,46 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// The bands of the board in order, each with its depth, as `hub::tree` makes them.
+pub fn bands(items: &[Item]) -> Vec<(String, u8)> {
+    let mut bands: Vec<(String, u8)> = Vec::new();
+    for item in items {
+        if !bands.iter().any(|(k, _)| *k == item.group.key) {
+            bands.push((item.group.key.clone(), item.group.depth));
+        }
+    }
+    bands
+}
+
+/// The band keys in a new order: the band of `key` one place toward `step` (up below
+/// 0, down above), with all that stands under it, past the next band of the same parent.
+/// None at either end of its parent's bands, or where there is no such band.
+pub fn band_moved(bands: &[(String, u8)], key: &str, step: i32) -> Option<Vec<String>> {
+    let at = bands.iter().position(|(k, _)| k == key)?;
+    let depth = bands[at].1;
+    // Where the band that starts at `i` ends: what stands under it follows, deeper.
+    let end = |i: usize| {
+        let under = bands[i + 1..].iter().take_while(|(_, d)| *d > bands[i].1);
+        i + 1 + under.count()
+    };
+    // The two bands that change places, the first one up: from `a`, then from `b`.
+    let (a, b) = match step.signum() {
+        -1 => {
+            // The band before at the same depth; a shallower one is the parent.
+            let before = (0..at).rev().find(|i| bands[*i].1 <= depth)?;
+            (before, at)
+        }
+        1 => (at, end(at)),
+        _ => return None,
+    };
+    if bands.get(b)?.1 != depth || bands[a].1 != depth {
+        return None;
+    }
+    let mut keys: Vec<String> = bands.iter().map(|(k, _)| k.clone()).collect();
+    keys[a..end(b)].rotate_left(b - a);
+    Some(keys)
+}
+
 /// What the window and the browser tab are called: it says how many terminals wait, so the
 /// answer is in sight even when remora is not.
 pub fn window_title(states: &[State]) -> String {
@@ -1022,6 +1070,45 @@ pub fn window_title(states: &[State]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_band_moves_past_its_siblings_with_what_stands_under_it() {
+        let bands: Vec<(String, u8)> = [
+            ("shop", 0),
+            ("shop-auth", 1),
+            ("shop-auth-tests", 2),
+            ("shop-ui", 1),
+            ("billing", 0),
+            ("docs", 0),
+        ]
+        .iter()
+        .map(|(k, d)| (k.to_string(), *d))
+        .collect();
+        let moved = |key, step| band_moved(&bands, key, step).map(|keys| keys.join(" "));
+        // At the top level the whole family goes.
+        let family_down = "billing shop shop-auth shop-auth-tests shop-ui docs";
+        assert_eq!(moved("billing", -1).as_deref(), Some(family_down));
+        assert_eq!(moved("shop", 1).as_deref(), Some(family_down));
+        assert_eq!(
+            moved("docs", -1).as_deref(),
+            Some("shop shop-auth shop-auth-tests shop-ui docs billing")
+        );
+        // Under a parent, only among the worktrees of that parent, with its own.
+        assert_eq!(
+            moved("shop-auth", 1).as_deref(),
+            Some("shop shop-ui shop-auth shop-auth-tests billing docs")
+        );
+        assert_eq!(moved("shop-ui", -1), moved("shop-auth", 1));
+        // At either end nothing moves; never out from under the parent.
+        assert_eq!(moved("shop", -1), None);
+        assert_eq!(moved("docs", 1), None);
+        assert_eq!(moved("shop-auth", -1), None);
+        assert_eq!(moved("shop-ui", 1), None);
+        assert_eq!(moved("shop-auth-tests", -1), None);
+        assert_eq!(moved("shop-auth-tests", 1), None);
+        assert_eq!(moved("nowhere", 1), None);
+        assert_eq!(moved("billing", 0), None);
+    }
 
     #[test]
     fn a_launcher_takes_the_links_its_pattern_fits_and_fills_the_prompt() {

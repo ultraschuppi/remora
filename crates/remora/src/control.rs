@@ -831,14 +831,25 @@ impl Control {
                 }
                 Err(e) => self.ui.message = Some(e),
             },
+            // The list changes order: every view stays on its terminal, not on its place,
+            // or another view's keys go to another terminal.
             Effect::Move(i, step) => {
-                self.hub.move_session(list[i].id, step);
+                if self.hub.move_session(list[i].id, step) {
+                    self.follow();
+                }
+            }
+            Effect::MoveBand(i, step) => {
+                if self.hub.move_band(&list[i].group().key, step) {
+                    self.follow();
+                }
             }
             Effect::Parent(i) => {
                 let key = list.get(i).map(|s| s.group().key);
                 if let (Some(key), Some(choice)) = (key, self.ui.chosen_parent.take()) {
                     if let Err(e) = self.hub.choose_parent(&key, choice) {
                         self.ui.message = Some(e);
+                    } else {
+                        self.follow();
                     }
                 }
             }
@@ -1139,6 +1150,46 @@ mod tests {
         assert_eq!((ctl.ui.mode, ctl.ui.cursor), (Mode::Focus, 0));
         run(&mut ctl, "toggle jump:9");
         assert_eq!(ctl.ui.mode, Mode::Overview, "there is no ninth session");
+    }
+
+    #[test]
+    fn shift_up_and_down_move_the_band_and_the_selection_stays_on_its_tile() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        for name in ["shop", "shop-auth", "shop-ui", "billing"] {
+            hub.add_dormant(Path::new(&format!("/work/{name}")), None);
+        }
+        let mut ctl = Control::new(hub, Mode::Overview);
+        ctl.sync();
+        let names = |ctl: &Control| -> String {
+            let list = ctl.hub.list();
+            let names: Vec<String> = list.iter().map(|s| s.group().name).collect();
+            names.join(" ")
+        };
+        let selected = |ctl: &Control| ctl.hub.list()[ctl.ui.cursor].group().name;
+        assert_eq!(names(&ctl), "shop shop-auth shop-ui billing");
+        // At the top level the family moves as a whole.
+        ctl.ui.cursor = 3;
+        ctl.sync();
+        run(&mut ctl, "band:-1");
+        assert_eq!(names(&ctl), "billing shop shop-auth shop-ui");
+        assert_eq!((ctl.ui.cursor, selected(&ctl).as_str()), (0, "billing"));
+        run(&mut ctl, "band:-1");
+        assert_eq!(names(&ctl), "billing shop shop-auth shop-ui", "the first");
+        run(&mut ctl, "band:1");
+        assert_eq!(names(&ctl), "shop shop-auth shop-ui billing");
+        assert_eq!(selected(&ctl), "billing");
+        // Nested: only among the worktrees of the same parent.
+        ctl.ui.cursor = 2;
+        ctl.sync();
+        run(&mut ctl, "band:-1");
+        assert_eq!(names(&ctl), "shop shop-ui shop-auth billing");
+        assert_eq!((ctl.ui.cursor, selected(&ctl).as_str()), (1, "shop-ui"));
+        run(&mut ctl, "band:-1");
+        assert_eq!(
+            names(&ctl),
+            "shop shop-ui shop-auth billing",
+            "not past shop"
+        );
     }
 
     #[test]
@@ -1718,6 +1769,37 @@ worktree spare spike/search
         run(&mut ctl, "alone");
         assert_eq!((ctl.views(), ctl.at, ctl.ui.views), (1, 0, 1));
         assert!(ctl.ui.keys_here && ctl.ui.taken.is_empty());
+    }
+
+    #[test]
+    fn a_change_of_order_in_one_view_leaves_the_other_on_its_terminal() {
+        let mut ctl = work();
+        // The left view in focus on billing-agent, the right one on the board.
+        run(&mut ctl, "jump:2 split");
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        let select = |ctl: &mut Control, name: &str| {
+            let list = ctl.hub.list();
+            let i = list.iter().position(|s| s.name == name).unwrap();
+            ctl.ui.cursor = i;
+            ctl.current = Some(list[i].id);
+        };
+        // A band moves up past billing's.
+        select(&mut ctl, "spare");
+        run(&mut ctl, "band:-1");
+        assert_eq!(at(&ctl), "spare");
+        assert_eq!(names(&ctl)[1], "spare", "{:?}", names(&ctl));
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        // A terminal moves past the one the left view has open.
+        select(&mut ctl, "billing-tests");
+        run(&mut ctl, "move:-1");
+        assert_eq!(at(&ctl), "billing-tests");
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
+        // spare goes under invoices: from before billing to the end of the list.
+        select(&mut ctl, "spare");
+        run(&mut ctl, "parent type:invo open");
+        assert_eq!(names(&ctl).last().map(String::as_str), Some("spare"));
+        assert_eq!(at(&ctl), "spare");
+        assert_eq!(view_of(&ctl, 0), (Mode::Focus, "billing-agent".into()));
     }
 
     #[test]

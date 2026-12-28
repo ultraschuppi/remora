@@ -107,9 +107,18 @@ pauses it, and the header says why. It never switches a branch.
 - **Nesting:** a worktree made off another stands under it, and its heading names it
   (`beta › gamma`). remora learns this from `w`, from an agent's `git worktree add`, from
   folders inside folders, or from names (`shop-auth-tests` under `shop-auth`). `p` on the
-  board overrides it.
+  board overrides it: pick the worktree it should stand under, or "No parent" to put it
+  at the top level as a band of its own. That choice is kept; "Automatic" in the same
+  list undoes it and lets remora decide again.
 
   ![nested worktrees](shots/nesting.png)
+- **Order:** worktrees stand in the order they came, and remora never reorders them on
+  its own. `Shift+Up/Down` on the board moves the selected worktree's band one place up
+  or down. At the top level the worktrees under it go with it; one under a parent moves
+  only among the worktrees of that parent. The selection stays on its tile. A worktree
+  with no terminal moves too. The order is kept for the next start; a new worktree comes
+  in at the end, or after the worktree it came from. The colour strips follow the order,
+  so a worktree's colour can change when it moves.
 - **Leaving:** closing the last terminal of a worktree takes the worktree off the board
   (it stays on disk; find brings it back), unless it holds work that is nowhere else; then
   it stays as a hollow tile that says `3 uncommitted` or `2 unpushed`. remora never

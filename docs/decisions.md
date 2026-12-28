@@ -771,3 +771,31 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - A stable address stays Claude Code's: names survive a restart, sockets do not.
     - The remora a restart starts gets no output when the terminal the first one was
       started from is gone: `println!` panicked there, and remora stayed down.
+98. **The user orders the worktree bands with `Shift+Up/Down`; remora still never does**
+    (#159 step 1, the owner's call; adds to 33 and 92). With some twenty worktrees, work
+    that matters now sat among idle and finished work, and only the order they came in
+    was offered. On the board `Shift+Up/Down` moves the selected worktree's band one place
+    among its siblings: at the top level with all that stands under it, under a parent
+    only among that parent's worktrees. At either end nothing moves; the selection stays
+    on its tile. A worktree with no terminal moves too, those only counted in the header
+    do not. Not from inside a terminal, like `Shift+Left/Right`, `x` and `p`.
+    - The order is the list of group keys `tree` is given, so families and `p` keep
+      working: a worktree detached with "No parent" is a top-level band and moves there.
+      `board::band_moved` makes the new order for the hub and for the board's check alike;
+      the browser view sends `band ID STEP`, the same hub call.
+    - Kept in `board-order.json` in the state folder, a JSON list of group keys, written
+      only when the user moves a band. Keys it does not name come after, in the order
+      they came, and one under a parent after its parent: a new worktree enters where it
+      did before. A move writes the board's new order merged with the old one: a band
+      not on the board at that moment (right after a start, with `--fresh` or
+      `-- COMMAND`) keeps its place right behind the band it followed. A key whose
+      folder is gone drops out when read; a worktree taken off the board for good drops
+      out at once. A missing or broken file is the order they came in, with no error.
+    - Known limit: after a restart, worktrees without a terminal that nobody placed by
+      hand come after those with one, as before this change.
+    - In a split window every view stays on its terminal when the order changes (a band
+      or a terminal moved, a parent chosen); before, the other view stayed on its place
+      and the keys went to another terminal there.
+    - The colour strip follows the board order, so a worktree's colour can change after
+      a move. Pins, folds, groups and sort modes were proposed in #159 and left out.
+    Not verified: real key events in the window.

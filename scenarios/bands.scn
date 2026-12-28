@@ -1,0 +1,39 @@
+# Worktree bands moved by hand: a family (shop, with api and web under it), billing,
+# whose agent asks a question, and docs with no terminal. Shift+Up on billing puts it
+# above the shop family; Shift+Down moves it back. A worktree under a parent moves only
+# among the worktrees of that parent. All names are made up.
+#
+# Before:   remora shot --scenario scenarios/bands.scn --at 3000 --select 3 --out before.png
+# After:    remora shot --scenario scenarios/bands.scn --at 3000 --select 3 --do 'band:-1' --out after.png
+# Nested:   remora shot --scenario scenarios/bands.scn --at 3000 --select 2 --do 'band:-1' --out nested.png
+
+session shop-shell 80x20
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/shop"}
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop-wt/shop\e[0m $
+
+session api-agent 80x20
+branch feat/api
+@0 \e]0;api: pagination for orders\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/api"}
+@0 \e[1m> add cursor pagination to /orders\e[0m\n\n
+
+session web-agent 80x20
+branch feat/web
+@0 \e]0;web: orders table\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/web"}
+@0 \e[1m> use the new pagination in the orders table\e[0m\n\n
+@+200 Done.\n\n>
+^+300 {"hook_event_name":"Stop","cwd":"/home/me/src/shop-wt/web"}
+
+session billing-agent 80x20
+branch feat/billing
+@0 \e]0;billing: invoices as PDF\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/billing"}
+@0 \e[1m> render invoices as PDF\e[0m\n\n
+^+500 {"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}
+@+0 \e[1;33mQuestion for you\e[0m\n  Which paper size: A4 or Letter?\n
+
+under api shop
+under web shop
+worktree docs docs/guide

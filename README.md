@@ -48,6 +48,7 @@ there**, and `?` on the board lists them all.
 | | `Ctrl+Tab` or `Ctrl+Shift+H` | back to the board |
 | arrows | | move the selection |
 | `Shift+Left/Right` | | move the terminal within its worktree; the first is the large tile |
+| `Shift+Up/Down` | | move the worktree up or down the board, with what stands under it |
 | `1`-`9` | `Ctrl+Shift+1`-`9` | go to that worktree's most pressing terminal; press again for its next one |
 | | `Ctrl+Shift+Left/Right` | the previous / next terminal, across worktrees, round and round |
 | | `Ctrl+Shift+Up/Down` | the previous / next worktree |
@@ -156,7 +157,7 @@ hooks, for that run only. Nothing to set up.
 | On the board | In a terminal | Does |
 |---|---|---|
 | `x` | `Ctrl+Shift+X` | close the selected terminal; it asks, `y` says yes (an ended one closes at once) |
-| `p` | | choose which worktree the selected one stands under (or none, or automatic) |
+| `p` | | choose which worktree the selected one stands under: "No parent" puts it at the top level, "Automatic" undoes your choice |
 | `m` | | hide or show the load chart at the end of the bottom line |
 
 Closing the last terminal of a worktree also takes the worktree off the board (not off

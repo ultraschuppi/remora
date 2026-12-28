@@ -503,6 +503,16 @@ fn stream_board(mut ws: WebSocket<TcpStream>, hub: &Arc<Hub>, viewer: u32) {
                             _ => Some("nowhere to move it".to_string()),
                         }
                     }
+                    // `band ID STEP`: the band of that terminal's worktree a place up or
+                    // down among its siblings.
+                    ("band", Some(id)) => {
+                        let step = text.split(' ').nth(2).and_then(|s| s.parse().ok());
+                        let key = hub.get(id).map(|s| s.group().key);
+                        match key.zip(step).map(|(key, step)| hub.move_band(&key, step)) {
+                            Some(true) => None,
+                            _ => Some("nowhere to move it".to_string()),
+                        }
+                    }
                     // `parent ID automatic|none|group KEY`: what that worktree stands under.
                     ("parent", Some(id)) => {
                         let rest = text.splitn(3, ' ').nth(2).unwrap_or("");

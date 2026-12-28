@@ -825,6 +825,10 @@ impl App {
                 // host's list.
                 self.ui.cursor = i;
             }
+            Effect::MoveBand(i, step) => {
+                self.send(&format!("band {} {step}", ids[i]));
+                self.ui.cursor = i;
+            }
             Effect::Parent(i) => {
                 let choice = match self.ui.chosen_parent.take() {
                     Some(crate::board::Parent::Automatic) => "automatic".to_string(),
