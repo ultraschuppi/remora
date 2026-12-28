@@ -417,7 +417,7 @@ fn the_key_is_kept_while_an_address_is_set_and_goes_with_it() {
     assert_eq!(listen(Some(&dir)).key(), first);
     assert_eq!(outside::kept_key(&dir).as_deref(), Some(first.as_str()));
     // The setting taken away: the key goes with it, and the next run makes a new one.
-    outside::remove(&dir).unwrap();
+    assert!(outside::remove(&dir).is_empty());
     let after = listen(Some(&dir)).key();
     assert_ne!(after, first);
     assert_eq!(outside::kept_key(&dir), None);
@@ -589,7 +589,7 @@ fn taking_the_address_away_shuts_the_door_and_cuts_every_view_off() {
     let mut here = local_view(&web, &key).unwrap();
     let mut there = outside_view(door, &key);
     assert!(board(&mut here).is_some() && board(&mut there).is_some());
-    outside::remove(&dir).unwrap();
+    assert!(outside::remove(&dir).is_empty());
     let said = server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
     assert!(
         said["said"]
@@ -790,4 +790,37 @@ fn remora_outside_says_what_the_running_remora_did_and_never_the_link() {
     let (said, ok) = outside_command(&dir, &["off"]);
     assert!(!ok && said.contains("may still be open"), "{said}");
     assert_eq!(web.outside_port(), Some(port.parse().unwrap()));
+}
+
+#[test]
+fn off_shuts_the_running_door_even_when_a_file_cannot_be_removed() {
+    let dir = state("off-left");
+    let door = set(&dir);
+    let web = listen(Some(&dir));
+    web.register().unwrap();
+    let key = web.key();
+    let mut here = local_view(&web, &key).unwrap();
+    let mut there = outside_view(door, &key);
+    assert!(board(&mut here).is_some() && board(&mut there).is_some());
+    // The kept key cannot be removed: a folder with something in it stands in its place.
+    std::fs::remove_file(dir.join("web-key")).unwrap();
+    std::fs::create_dir_all(dir.join("web-key").join("in-the-way")).unwrap();
+    let (said, ok) = outside_command(&dir, &["off"]);
+    // A failure, which says what is left, and that the door is shut all the same.
+    assert!(!ok, "{said}");
+    assert!(said.contains("door is shut") && said.contains("web-key"), "{said}");
+    assert!(said.contains("valid again after a restart"), "{said}");
+    // And so it is: no address, a new key, every view cut off, the port free.
+    assert_eq!(web.outside(), None);
+    assert_eq!(web.outside_port(), None);
+    assert_ne!(web.key(), key);
+    assert!(cut_off(&mut here) && cut_off(&mut there));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(TcpListener::bind(("127.0.0.1", door)).is_ok());
+    // The setting is gone, so no start opens the door again.
+    assert_eq!(outside::load(&dir).unwrap(), None);
+    // Without a remora running, the same: what is left is said, and is a failure.
+    web.unregister();
+    let (said, ok) = outside_command(&dir, &["off"]);
+    assert!(!ok && said.contains("web-key"), "{said}");
 }

@@ -143,17 +143,30 @@ pub fn save(dir: &Path, outside: &Outside) -> Result<(), String> {
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Takes the setting away, and the kept key with it.
-pub fn remove(dir: &Path) -> Result<(), String> {
-    for name in [FILE, KEY_FILE] {
-        let file = dir.join(name);
-        match std::fs::remove_file(&file) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", file.display())),
-        }
+/// Removes the setting, then the kept key, each tried whatever the other did. Says what
+/// is left, and what that means.
+pub fn remove(dir: &Path) -> Vec<String> {
+    let mut left = Vec::new();
+    if let Err(e) = forget_setting(dir) {
+        left.push(e);
     }
-    Ok(())
+    if let Err(e) = forget_key(dir) {
+        left.push(format!("{e}: the old key is still in that file"));
+    }
+    left
+}
+
+/// Removes the setting file. An error says what it means.
+pub fn forget_setting(dir: &Path) -> Result<(), String> {
+    let file = dir.join(FILE);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "{}: {e}: the next start opens the outside door again until that file is gone",
+            file.display()
+        )),
+    }
 }
 
 fn key_file(dir: &Path) -> PathBuf {
@@ -590,7 +603,7 @@ mod tests {
         let key = "0123456789abcdef0123456789abcdef";
         keep_key(&dir, key).unwrap();
         assert_eq!(kept_key(&dir).as_deref(), Some(key));
-        remove(&dir).unwrap();
+        assert!(remove(&dir).is_empty());
         assert_eq!(load(&dir).unwrap(), None);
         assert_eq!(kept_key(&dir), None);
         // A broken file is an error, which the listener takes as no address.

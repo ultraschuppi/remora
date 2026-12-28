@@ -538,7 +538,7 @@ fn outside_command(args: &[String]) -> Result<(), String> {
         Ok((port, key)) => server::ctl_reach(port, &key, &json!({ "cmd": cmd })),
     };
     let usage = "remora outside ADDRESS [--login LOGIN] [--port PORT]";
-    let off = match args.first().map(String::as_str) {
+    match args.first().map(String::as_str) {
         // What is set, never the link: what a terminal prints is mirrored into the views.
         None => {
             return match (ask("outside-state"), outside::load(&dir)?) {
@@ -563,9 +563,43 @@ fn outside_command(args: &[String]) -> Result<(), String> {
                 }
             };
         }
+        // To the running remora first: its door shuts and its key changes even if a
+        // file cannot be removed. Then what is left on disk is said, and is an error.
         Some("off") if args.len() == 1 => {
-            outside::remove(&dir)?;
-            true
+            let left = |left: Vec<String>, said: &str| match left.is_empty() {
+                true => Ok(()),
+                false => Err(format!(
+                    "{said}; still in the state folder: {}",
+                    left.join("; ")
+                )),
+            };
+            return match ask("outside-off") {
+                Ok(answer) => {
+                    let said = answer["said"].as_str().unwrap_or("").to_string();
+                    println!("{said}");
+                    let rest: Vec<String> = answer["left"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e.as_str().map(str::to_string))
+                        .collect();
+                    left(rest, "the outside door is shut")
+                }
+                Err(Unanswered::NotRunning) => {
+                    left(outside::remove(&dir), "no remora is running")?;
+                    println!("no outside address from the next start on; no remora is running");
+                    Ok(())
+                }
+                // Not shut by it: the files go anyway, so that a restart shuts it.
+                Err(Unanswered::Failed(e)) => {
+                    let said = format!(
+                        "the running remora did not turn it off: {e}. Its outside door may \
+                         still be open; restart remora to shut it"
+                    );
+                    left(outside::remove(&dir), &said)?;
+                    Err(said)
+                }
+            };
         }
         Some(address) => {
             let (mut login, mut port) = (None, None);
@@ -583,16 +617,11 @@ fn outside_command(args: &[String]) -> Result<(), String> {
                 o = o.on_port(port)?;
             }
             outside::save(&dir, &o)?;
-            false
         }
-    };
+    }
     match ask("outside") {
         Ok(answer) => {
             println!("{}", answer["said"].as_str().unwrap_or(""));
-            Ok(())
-        }
-        Err(Unanswered::NotRunning) if off => {
-            println!("no outside address from the next start on; no remora is running");
             Ok(())
         }
         Err(Unanswered::NotRunning) => {

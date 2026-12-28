@@ -190,6 +190,22 @@ impl Web {
         }
     }
 
+    /// `remora outside off`: access first, then the files. The address goes and the views
+    /// that came in by it are cut off, the door shuts and a new key cuts off every view,
+    /// whatever the state folder allows after. Then the setting and the kept key are
+    /// removed from it. Says what is left there.
+    pub fn turn_off(&self) -> Vec<String> {
+        *self.outside.lock().unwrap() = None;
+        self.outside_generation.fetch_add(1, Ordering::SeqCst);
+        self.shut_door(None);
+        // The new key also takes the kept one away (`renew_key`).
+        let mut left: Vec<String> = self.renew_key().err().into_iter().collect();
+        if let Some(dir) = &self.state {
+            left.extend(crate::outside::forget_setting(dir).err());
+        }
+        left
+    }
+
     /// Takes the outside setting from the state folder again (`remora outside`). Taken
     /// away, the door shuts, the kept key goes and a new key cuts off every view.
     /// Changed, the views that came in by the outside door are cut off. Also says what
@@ -1208,6 +1224,14 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 Some(w) => format!("{said}; {w}"),
                 None => said,
             } }))
+        }
+        // `remora outside off`: shut first, then the files; what is left is said apart.
+        "outside-off" => {
+            let left = web.turn_off();
+            Ok(json!({
+                "said": "no outside address: the door is shut, a new key cut off every view",
+                "left": left,
+            }))
         }
         // What `remora outside` shows: the running remora's word, not the file's.
         "outside-state" => Ok(json!({ "said": outside_state(web) })),
