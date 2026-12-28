@@ -356,8 +356,10 @@ enum Move {
     Person,
 }
 
-/// The most pressing thing about a pull request, as remora's own short badge picks it,
-/// and whose move it is. Red stays with an agent that waits.
+/// The most pressing thing about a pull request, and whose move it is: remora's own short
+/// badge in its order, but a question to a person comes first. It alone puts the pull
+/// request into "Your turn" whoever is at work, so it has to be the reason given there.
+/// Red stays with an agent that waits.
 fn pr_says(pr: &Pr) -> (Cell, Move) {
     let counted = |n: u64, word: &str, without: &str| match n {
         0 => without.to_string(),
@@ -366,9 +368,9 @@ fn pr_says(pr: &Pr) -> (Cell, Move) {
     let cell = |state, value: &str| Cell::new(state, value);
     let approved = pr.review == "approved" || pr.ready;
     match pr.turn.as_deref() {
+        Some("asks") => (cell(Some("warning"), "asks you"), Move::Person),
         _ if pr.conflict => (cell(Some("warning"), "conflict"), Move::Agent),
         _ if pr.review == "changes" => (cell(Some("warning"), "changes"), Move::Agent),
-        Some("asks") => (cell(Some("warning"), "asks you"), Move::Person),
         _ if pr.checks == "failing" => {
             let said = counted(pr.failed, "fail", "failing");
             (Cell::new(Some("warning"), said), Move::Agent)
@@ -871,6 +873,41 @@ mod tests {
         assert_eq!(turn("idle", draft.clone()), None);
         draft["turn"] = json!("asks");
         assert_eq!(turn("working", draft), yours("asks you"));
+    }
+
+    #[test]
+    fn a_question_to_a_person_is_the_reason_given_whatever_else_holds() {
+        for state in ["idle", "working"] {
+            for more in [
+                json!({"conflict": true}),
+                json!({"review": "changes"}),
+                json!({"state": "draft"}),
+                json!({"state": "draft", "conflict": true, "review": "changes"}),
+            ] {
+                let mut asks = failing(9, 1);
+                asks["turn"] = json!("asks");
+                asks.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                let list = json!({"sessions": [
+                    s(1, "unseen", "done", "feat/done", json!({})),
+                    s(2, state, "w", "feat/w", json!({"pr": asks})),
+                    s(3, "needs-you", "waits", "feat/waits", json!({"note": "plan"})),
+                ]});
+                let tiles = make(&list);
+                // Right after the red lines, and nowhere else.
+                assert_eq!(
+                    said(of(&tiles, "remora.turn")),
+                    [
+                        line("waits", "problem", "plan"),
+                        line("#9 w", "warning", "asks you"),
+                        line("done", "warning", "done"),
+                    ],
+                    "{state} {more}"
+                );
+                assert_eq!(texts(of(&tiles, "remora.prs")), ["no others known"]);
+            }
+        }
     }
 
     #[test]

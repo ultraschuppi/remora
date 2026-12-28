@@ -56,8 +56,9 @@ folder: REMORA_RAHMEN_DIR, else %APPDATA%\\remora-rahmen on Windows and ~/.confi
 const HEARTBEAT: Duration = Duration::from_secs(300);
 /// A tile is old after three missed heartbeats.
 const VALID_MINUTES: u32 = 15;
-/// Longer than this between two looks at the board, and what is new has no known time.
-const GAP: TimeDelta = TimeDelta::minutes(5);
+/// A look at the board that comes this much later than `--every` says leaves a gap: what is
+/// new then has no known time.
+const GAP: Duration = Duration::from_secs(300);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -348,19 +349,29 @@ fn send(server: &Server, tile: &Tile) -> Sent {
 /// Since when each line of "Your turn" stands there, as far as this run saw it begin.
 /// remora does not say it, and what was there at the first look has no time: when it
 /// began nobody knows.
-#[derive(Default)]
 struct Memory {
     since: HashMap<String, Option<NaiveDateTime>>,
     looked: Option<NaiveDateTime>,
+    /// The longest time between two looks that is no gap.
+    gap: TimeDelta,
 }
 
 impl Memory {
+    /// For a board looked at this often.
+    fn new(every: Duration) -> Memory {
+        Memory {
+            since: HashMap::new(),
+            looked: None,
+            gap: TimeDelta::from_std(every.saturating_add(GAP)).unwrap_or(TimeDelta::MAX),
+        }
+    }
+
     /// Takes in what stands there at `now` and gives the times to show.
     fn look(&mut self, ids: Vec<String>, now: NaiveDateTime) -> Times {
         // After a longer gap (a remora that was off, a computer that slept) a new line
         // began at any time within it. One that was there before keeps its time.
         let gap = self.looked.map(|at| now - at);
-        let watched = gap.is_some_and(|gap| gap >= TimeDelta::zero() && gap <= GAP);
+        let watched = gap.is_some_and(|gap| gap >= TimeDelta::zero() && gap <= self.gap);
         let old = std::mem::take(&mut self.since);
         self.since = ids
             .into_iter()
@@ -446,7 +457,7 @@ fn run(mut o: Options) -> Result<(), String> {
     let server = Server::from(&o)?;
     let mut voice = Voice::default();
     let mut there: HashMap<String, String> = HashMap::new();
-    let mut memory = Memory::default();
+    let mut memory = Memory::new(o.every);
     let mut all_sent: Option<Instant> = None;
     loop {
         match board() {
@@ -675,7 +686,7 @@ mod tests {
     fn a_time_is_shown_only_for_what_this_run_saw_begin() {
         let at = |text: &str| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").unwrap();
         let ids = |all: &[&str]| all.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        let mut memory = Memory::default();
+        let mut memory = Memory::new(Duration::from_secs(20));
         // There before the first look: nobody knows since when.
         let first = memory.look(ids(&["old"]), at("2026-03-02 17:20:00"));
         assert!(first.is_empty());
@@ -691,6 +702,13 @@ mod tests {
         memory.look(ids(&[]), at("2026-03-03 08:00:20"));
         let back = memory.look(ids(&["new"]), at("2026-03-03 08:00:40"));
         assert_eq!(back["new"], "08:00");
+        // Asked to look only every 10 minutes: that is no gap, an hour is one.
+        let mut slow = Memory::new(Duration::from_secs(600));
+        slow.look(ids(&[]), at("2026-03-02 17:00:00"));
+        let next = slow.look(ids(&["new"]), at("2026-03-02 17:10:03"));
+        assert_eq!(next["new"], "17:10");
+        let after = slow.look(ids(&["late"]), at("2026-03-02 18:10:03"));
+        assert!(after.is_empty());
         assert_eq!(
             when(at("2026-03-02 17:20:00"), at("2026-03-09 08:00:00")),
             "03-02"
