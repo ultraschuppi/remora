@@ -516,10 +516,13 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
         }
     } else if let Some(said) = answer["said"].as_str() {
         println!("{said}");
-    } else if let Some(link) = answer["link"].as_str() {
-        match answer["id"].as_u64() {
-            Some(id) => println!("{id}  {link}"),
-            None => println!("{link}"),
+    } else if answer.get("link").is_some() {
+        // No link while an address is set (`Web::link_to_show`): then the id alone.
+        match (answer["id"].as_u64(), answer["link"].as_str()) {
+            (Some(id), Some(link)) => println!("{id}  {link}"),
+            (Some(id), None) => println!("{id}"),
+            (None, Some(link)) => println!("{link}"),
+            (None, None) => {}
         }
     }
     Ok(())

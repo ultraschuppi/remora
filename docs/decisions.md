@@ -897,32 +897,41 @@ Calls made by agents while building remora, newest last. One short entry each: w
       rule is `link::Hush`.
     - **The kept key.** While an address is set the key is kept across restarts in
       `web-key`, so a bookmark goes on working. It is kept in no other case: at a start
-      without the setting a kept key is deleted, and `remora outside off` deletes it,
-      shuts the door and makes a new key at once. `remora ctl new-key` makes a new key,
+      without the setting a kept key is deleted. `remora outside off` goes to the
+      running remora first, which shuts the door and makes a new key whatever the state
+      folder allows; then the setting and the kept key are removed, and what is left is
+      said and makes it fail (a held file once left the door open and the views live). `remora ctl new-key` makes a new key,
       re-registers it for `ctl` and cuts off every view opened with the old one. A
       changed address or login cuts off the views that came in by the outside door.
-    - **Readable only by the user.** `web-key` is made empty, restricted, checked, and
-      only then given the key, so it is never readable by others, not even for a moment.
-      On unix: mode 0600. On Windows, `icacls` drops the folder's inherited rights,
-      grants the user's own SID (from `whoami /user`) full control, and removes every
-      other rule: a file an elevated program makes starts with rules of its own for the
-      system and administrators, which no inheritance brought (CI's runner showed it).
-      Then the rules are read again, and anything but that one rule is a failure. Rules
-      are read with `icacls /save`, which writes them as SDDL with SIDs, and removed by
-      SID. Account names are never used: they differ by the language of Windows and come
-      out in the console's code page (`NT-AUTORITÄT\SYSTEM` on a German one), so a name
-      read back may not match. Whatever a removal does, only that last check says yes; a
-      test makes removals fail and do nothing, and both refuse. (`icacls /restore`, which
-      would set the one rule directly, needs the restore privilege even on one's own
-      file.) Both are run from System32 by full path, never through PATH. If any
-      step fails, the file is removed and the key is not kept. `instance.json`, which holds the key
-      for `ctl`, is made the user's alone the same way while an address is set; if that
-      fails the outside address stays off, and `ctl` works as today. Administrators can
-      still take any file; that is outside what a program can stop.
-    - **Never printed by itself:** what a terminal prints is mirrored into the views.
-      With an address set, `remora serve` prints the listener without the key, and
-      neither `remora outside` nor `ctl new-key` prints a link. `remora ctl link
-      --outside` is the one place that prints the outside link.
+    - **Readable only by the user.** `web-key` is created with its rights, so it is
+      never readable by others, not even for a moment; then they are read back and
+      checked, and only then does the key go in. On unix: mode 0600. On Windows,
+      through its own security calls (`windows-sys`): the user's SID comes from the
+      process token, the file is made by `CreateFileW` with the rights
+      `D:P(A;;FA;;;<SID>)` (inheritance off, one rule, full control), and the check
+      reads them back with `GetNamedSecurityInfoW`: exactly one rule of the file's own,
+      full control, its SID `EqualSid` to the user's. A file there already gets the
+      same rights with `SetNamedSecurityInfoW`, then the same check. No program runs
+      and no account name is read: an earlier version used `icacls` and `whoami`, and
+      broke twice on what text they gave. Names came out in the console's code page
+      (`NT-AUTORITÄT\SYSTEM` on a German Windows), and SDDL writes some SIDs short (CI
+      runs as the built-in administrator, `LA`), so a text compare took the user's own
+      rule for another's. Ids are compared as ids; a test gives a file the system's
+      rule (`SY`) alone and finds it by its id. A file an elevated program makes has
+      rules of its own for the system and administrators, which no inheritance brought;
+      replacing the whole list takes them away too. If any step fails, the file is
+      removed and the key is not kept. `instance.json`, which holds the key for `ctl`,
+      is created the same way while an address is set; if that fails it is written as
+      without one, the outside address stays off, and `ctl` works as today.
+      Administrators can still take any file; that is outside what a program can stop.
+    - **Never printed by itself:** what a terminal prints is mirrored into the views,
+      and agents run remora's commands, so what they print stays in their transcripts.
+      With an address set the key lives for months, so `remora serve` prints the
+      listener without the key; `remora outside` and `ctl new-key` print no link;
+      `ctl new` and `ctl worktree` print the id alone; `ctl list`, also as JSON, has no
+      links; and `remora login` says `remora ctl link N` instead. `remora ctl link` is
+      the one command that prints a link, `--outside` the outside one. Without an
+      address nothing changes.
     - **Taking access away never stops halfway.** A request reads both counts (new keys,
       changes of the address) before the address, the login and the key. The writer
       changes those first and then the count, so a view let in under the old ones is

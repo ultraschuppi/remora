@@ -808,7 +808,10 @@ fn off_shuts_the_running_door_even_when_a_file_cannot_be_removed() {
     let (said, ok) = outside_command(&dir, &["off"]);
     // A failure, which says what is left, and that the door is shut all the same.
     assert!(!ok, "{said}");
-    assert!(said.contains("door is shut") && said.contains("web-key"), "{said}");
+    assert!(
+        said.contains("door is shut") && said.contains("web-key"),
+        "{said}"
+    );
     assert!(said.contains("valid again after a restart"), "{said}");
     // And so it is: no address, a new key, every view cut off, the port free.
     assert_eq!(web.outside(), None);
@@ -823,4 +826,60 @@ fn off_shuts_the_running_door_even_when_a_file_cannot_be_removed() {
     web.unregister();
     let (said, ok) = outside_command(&dir, &["off"]);
     assert!(!ok && said.contains("web-key"), "{said}");
+}
+
+#[test]
+fn while_an_address_is_set_only_ctl_link_gives_the_key_out() {
+    let dir = state("no-links");
+    set(&dir);
+    let web = listen(Some(&dir));
+    web.register().unwrap();
+    let key = web.key();
+    let command: Vec<&str> = if cfg!(windows) {
+        vec!["cmd.exe", "/c", "ping -n 20 127.0.0.1 > nul"]
+    } else {
+        vec!["sleep", "20"]
+    };
+    let ctl = |body: serde_json::Value| server::ctl_request(web.port, &key, &body).unwrap();
+    let cwd = std::env::temp_dir();
+    let new = ctl(json!({"cmd": "new", "cwd": cwd, "command": command}));
+    assert!(new["id"].is_u64() && new["link"].is_null(), "{new}");
+    let list = ctl(json!({"cmd": "list"}));
+    assert!(!list.to_string().contains("#k="), "{list}");
+    // As printed: the id alone, and a list without links.
+    let ran = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+            .args(args)
+            .env("REMORA_STATE_DIR", &dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let id = new["id"].to_string();
+    let mut args = vec!["ctl", "new", "--"];
+    args.extend(&command);
+    let printed = ran(&args);
+    assert!(
+        !printed.contains("#k=") && !printed.trim().is_empty(),
+        "{printed}"
+    );
+    let printed = ran(&["ctl", "list", "--json"]);
+    assert!(!printed.contains("#k="), "{printed}");
+    // `ctl link` stays the one that does.
+    assert!(ran(&["ctl", "link", &id]).contains(&format!("#k={key}&s={id}")));
+    for id in [
+        new["id"].as_u64().unwrap(),
+        printed_id(&ran(&["ctl", "list"])),
+    ] {
+        let _ = server::ctl_request(web.port, &key, &json!({"cmd": "close", "id": id}));
+    }
+}
+
+/// The last session id in what `remora ctl list` printed.
+fn printed_id(list: &str) -> u64 {
+    list.lines()
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .max()
+        .unwrap_or(0)
 }

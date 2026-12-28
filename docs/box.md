@@ -69,7 +69,9 @@ and after remora restarts.
   is refused from then on. Use it when a link may have got out.
 - A changed address or login cuts off the views that came in by the old one.
 - `remora outside off` takes the address away, closes the outside door and drops the kept
-  key. A new key cuts off every view at once. `remora outside` shows what the running
+  key. A new key cuts off every view at once. It tells the running remora first, so the
+  door shuts even if a file cannot be removed; then it says what is left in the state
+  folder, and fails if anything is. `remora outside` shows what the running
   remora lets in, or that it is off and why. If the running remora does not take a
   change, `remora outside` fails and says so: restart remora to be sure. A shut outside
   door also shows in remora's header.
@@ -77,11 +79,16 @@ and after remora restarts.
 remora keeps the address in `outside.json` in its state folder. It keeps the key in
 `web-key` next to it, readable by your user alone: mode 600 on macOS and Linux. On Windows
 the file has one access rule, your user's, and none inherited from the folder. It is
-made empty, restricted and checked before the key goes in. While an address is set,
+made that way and checked before the key goes in. While an address is set,
 `instance.json`, which holds the key for `remora ctl`, is made yours alone the same way;
-if that fails, the outside address stays off. remora never prints the link by itself
-with an address set: not `remora serve`, not `remora outside`, not `remora ctl new-key`,
-since what a terminal prints shows in the views. `remora ctl link --outside` prints it.
+if that fails, the outside address stays off.
+
+While an address is set, the key lives for months, so remora prints no link but where
+you ask for one: not `remora serve`, `remora outside` or `remora ctl new-key`; `remora
+ctl new` and `ctl worktree` print the number alone, `ctl list` (also `--json`) has no
+links, and `remora login` says `remora ctl link N`. What a terminal prints shows in the
+views, and an agent that runs these keeps what they printed. `remora ctl link` prints a
+link, `remora ctl link --outside` the outside one.
 
 ## The box itself
 

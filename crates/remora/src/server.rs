@@ -107,6 +107,16 @@ impl Web {
         format!("{}&s={session_id}", self.overview_link())
     }
 
+    /// The link to put in an answer other than `ctl link`'s: none while an address is
+    /// set. Then the key is kept for months, and agents run these commands: what they
+    /// print stays in their transcripts and shows in every view.
+    pub fn link_to_show(&self, session_id: u32) -> Option<String> {
+        match self.outside() {
+            Some(_) => None,
+            None => Some(self.link(session_id)),
+        }
+    }
+
     /// The link that opens the browser view on the overview.
     pub fn overview_link(&self) -> String {
         format!("http://127.0.0.1:{}/#k={}", self.port, self.key())
@@ -1084,7 +1094,9 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 .zip(parents)
                 .map(|(s, parent)| {
                     let mut v = describe(s);
-                    v["link"] = json!(web.link(s.id));
+                    if let Some(link) = web.link_to_show(s.id) {
+                        v["link"] = json!(link);
+                    }
                     // For scripts: the pull request as fields, what the worktree stands
                     // under and which repository it is of. The browser view draws from
                     // the badge and the depth alone.
@@ -1132,7 +1144,7 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 (false, _) => hub.spawn(&command, cwd.as_deref())?,
             };
             hub.wake();
-            Ok(json!({ "id": session.id, "link": web.link(session.id) }))
+            Ok(json!({ "id": session.id, "link": web.link_to_show(session.id) }))
         }
         "worktree" => {
             let text = |key: &str| body.get(key).and_then(Value::as_str);
@@ -1154,7 +1166,7 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
                 .ok_or("the new worktree has no folder")?;
             let session = hub.await_worktree(&dir, std::time::Duration::from_secs(600))?;
             let dir = session.dir().map(|d| d.to_string_lossy().to_string());
-            Ok(json!({ "id": session.id, "dir": dir, "link": web.link(session.id) }))
+            Ok(json!({ "id": session.id, "dir": dir, "link": web.link_to_show(session.id) }))
         }
         "close" => {
             let target = session(id()?)?;
@@ -1184,9 +1196,10 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             // Shown in focus, so a device code is seen; without a window, the link.
             let _ = hub.request(Ask::Focus(session.id));
             hub.wake();
-            Ok(
-                json!({ "said": format!("started the login for {login}: {}", web.link(session.id)) }),
-            )
+            let link = web
+                .link_to_show(session.id)
+                .unwrap_or_else(|| format!("remora ctl link {}", session.id));
+            Ok(json!({ "said": format!("started the login for {login}: {link}") }))
         }
         "overview" => ask(Ask::Overview),
         "next" => ask(Ask::Next),
