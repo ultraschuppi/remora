@@ -1047,10 +1047,14 @@ fn stream_board(
             }
             Ok(Message::Close(_)) => return,
             Ok(_) => {}
+            // Nothing came in time. Or a signal broke the wait: on Linux a read with a
+            // timeout is not restarted after one (signal(7)), and ended a view once.
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
                 ) => {}
             Err(_) => return,
         }

@@ -517,7 +517,10 @@ fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
             Err(Error::Io(e))
                 if matches!(
                     e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    // Interrupted: a signal broke the wait (seen once on Linux).
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
                 ) => {}
             Err(
                 e @ (Error::ConnectionClosed
