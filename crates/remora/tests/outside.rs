@@ -493,6 +493,17 @@ fn board(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<serde_json::Value
 /// Whether the connection ends (remora closed it) within a few seconds. A read that
 /// only times out is a connection that holds.
 fn cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
+    match how_cut_off(ws) {
+        Some(how) => {
+            eprintln!("cut off: {how}");
+            true
+        }
+        None => false,
+    }
+}
+
+/// How a view ended within 5 s, if it did: a close, or the error that ended it.
+fn how_cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> Option<String> {
     use tungstenite::Error;
     let _ = ws
         .get_mut()
@@ -500,17 +511,17 @@ fn cut_off(ws: &mut tungstenite::WebSocket<TcpStream>) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
         match ws.read() {
-            Ok(tungstenite::Message::Close(_)) => return true,
+            Ok(tungstenite::Message::Close(c)) => return Some(format!("closed {c:?}")),
             Err(Error::Io(e))
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
-            Err(_) => return true,
+            Err(e) => return Some(format!("{e:?}")),
             Ok(_) => {}
         }
     }
-    false
+    None
 }
 
 /// A view at remora's own door.
@@ -577,7 +588,8 @@ fn a_changed_address_or_login_cuts_off_the_views_that_came_in_by_it() {
     server::ctl_request(web.port, &key, &json!({"cmd": "outside"})).unwrap();
     assert!(cut_off(&mut again));
     // The view here goes on: it did not come in by that door.
-    assert!(!cut_off(&mut here));
+    let how = how_cut_off(&mut here);
+    assert!(how.is_none(), "the view here ended: {how:?}");
 }
 
 #[test]
@@ -953,7 +965,8 @@ fn a_remora_that_holds_the_folder_but_is_not_reached_is_never_called_not_running
     }
     // And so it is: the door is still open, the view still live, as the command said.
     assert_eq!(web.outside_port(), Some(door));
-    assert!(!cut_off(&mut there));
+    let how = how_cut_off(&mut there);
+    assert!(how.is_none(), "the view ended: {how:?}");
     // `off` took the setting away all the same, so a restart shuts the door.
     assert_eq!(outside::load(&dir).unwrap(), None);
 }
@@ -1016,7 +1029,8 @@ fn a_door_shut_because_ctls_key_is_not_private_cuts_its_views() {
     assert!(web.shut().unwrap().contains("not yours alone"));
     // The outside view goes with the door; the one on the box stays.
     assert!(cut_off(&mut there));
-    assert!(!cut_off(&mut here));
+    let how = how_cut_off(&mut here);
+    assert!(how.is_none(), "the view ended: {how:?}");
 }
 
 #[test]
