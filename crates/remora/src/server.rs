@@ -669,6 +669,9 @@ fn handle(mut stream: TcpStream, web: &Web, hub: &Arc<Hub>, door: Door) -> std::
         )?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_millis(10)))?;
+        // A view that stops reading ends after this long, instead of holding remora in its
+        // write for ever.
+        stream.set_write_timeout(Some(Duration::from_secs(WRITE_TIMEOUT_S)))?;
         let ws = WebSocket::from_raw_socket(stream, Role::Server, None);
         let viewer = hub.new_viewer();
         // Cut off by a new key, and from outside also by a change of the address.
@@ -788,6 +791,9 @@ fn beside(hub: &Hub, id: Option<u32>) -> Option<PathBuf> {
     hub.get(id?)?.group_dir()
 }
 
+/// How long a write to a browser view may wait before the view is given up.
+const WRITE_TIMEOUT_S: u64 = 30;
+
 fn stream_board(
     mut ws: WebSocket<TcpStream>,
     hub: &Arc<Hub>,
@@ -877,7 +883,15 @@ fn stream_board(
             }
             last_sent = std::time::Instant::now();
         }
-        match ws.read() {
+        let message = ws.read();
+        // Read after a write that may have waited long on a view that did not read:
+        // access taken away meanwhile, what it sent is not acted on.
+        if message.is_ok() && !current() {
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return;
+        }
+        match message {
             Ok(Message::Binary(bytes)) if bytes.len() > 4 => {
                 // Typing in a browser view counts: a restart when idle waits for calm.
                 hub.note_input();

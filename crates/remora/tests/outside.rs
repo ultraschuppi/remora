@@ -954,3 +954,42 @@ fn a_remora_that_holds_the_folder_but_is_not_reached_is_never_called_not_running
     // `off` took the setting away all the same, so a restart shuts the door.
     assert_eq!(outside::load(&dir).unwrap(), None);
 }
+
+#[test]
+fn a_view_cut_off_while_remora_waited_on_it_types_nothing_more() {
+    let web = listen(None);
+    let key = web.key();
+    let ctl = |key: &str, body: serde_json::Value| server::ctl_request(web.port, key, &body);
+    // A terminal that prints a great deal, and a view that stops reading: remora waits
+    // in its write to that view.
+    let flood: Vec<&str> = if cfg!(windows) {
+        vec!["cmd.exe", "/c", "for /L %i in (1,1,400000) do @echo 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
+    } else {
+        vec![
+            "sh",
+            "-c",
+            "yes 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef | head -n 400000",
+        ]
+    };
+    let mut ws = local_view(&web, &key).unwrap();
+    assert!(board(&mut ws).is_some());
+    let cwd = std::env::temp_dir();
+    ctl(&key, json!({"cmd": "new", "cwd": cwd, "command": flood})).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    // The view asks for a new terminal; then access is taken away; then it reads on.
+    ws.send(tungstenite::Message::text("new 0")).unwrap();
+    web.renew_key().unwrap();
+    let key = web.key();
+    let _ = ws
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(500)));
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < until && ws.read().is_ok() {}
+    std::thread::sleep(Duration::from_millis(500));
+    let list = ctl(&key, json!({"cmd": "list"})).unwrap();
+    let sessions = list["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1, "{list}");
+    for s in sessions {
+        let _ = ctl(&key, json!({"cmd": "close", "id": s["id"]}));
+    }
+}
