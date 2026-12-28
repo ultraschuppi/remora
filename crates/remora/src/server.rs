@@ -389,7 +389,15 @@ fn outside_and_key(state: Option<&std::path::Path>) -> Result<(Option<Outside>, 
         }
         return Ok((None, new_key()?));
     }
-    let key = match crate::outside::kept_key(dir) {
+    // A kept key that others may read is never used: a new one, and that is said.
+    let kept = crate::outside::read_kept_key(dir).unwrap_or_else(|e| {
+        eprintln!(
+            "remora: the kept key was not yours alone ({e}): a new key, old links are refused"
+        );
+        let _ = crate::outside::forget_key(dir);
+        None
+    });
+    let key = match kept {
         Some(key) => key,
         None => {
             let key = new_key()?;

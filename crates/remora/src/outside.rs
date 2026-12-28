@@ -175,9 +175,26 @@ fn key_file(dir: &Path) -> PathBuf {
 
 /// The key kept from an earlier run, if it is one remora made: 32 hex digits.
 pub fn kept_key(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(key_file(dir)).ok()?;
+    read_kept_key(dir).ok().flatten()
+}
+
+/// The same, and an error for a key file that others may read: such a key is never
+/// used. A file that is not a key remora made counts as none.
+pub fn read_kept_key(dir: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let path = key_file(dir);
+    let mut file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    is_private(&file).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut text = String::new();
+    if file.read_to_string(&mut text).is_err() {
+        return Ok(None);
+    }
     let key = text.trim();
-    (key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.to_string())
+    Ok((key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.to_string()))
 }
 
 /// Keeps the key for the next run, readable only by this user (`write_private`).
@@ -219,7 +236,7 @@ pub fn create_private(path: &Path) -> Result<std::fs::File, String> {
         .map_err(std::io::Error::other)
         .and_then(|me| win::create(path, &me));
     let file = file.map_err(|e| format!("{show}: {e}"))?;
-    if let Err(e) = check(path) {
+    if let Err(e) = is_private(&file) {
         drop(file);
         let _ = std::fs::remove_file(path);
         return Err(format!("{show}: {e}"));
@@ -255,12 +272,14 @@ pub fn restrict(path: &Path) -> Result<(), String> {
     check(path).map_err(|e| format!("{show}: {e}"))
 }
 
-/// Whether only this user may read the file. Checked, never taken on trust.
-fn check(path: &Path) -> Result<(), String> {
+/// Whether only this user may read the open file. Checked on the file itself, never
+/// taken on trust: the same check for a file just made and for a key kept from before.
+pub fn is_private(file: &std::fs::File) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)
+        let mode = file
+            .metadata()
             .map_err(|e| e.to_string())?
             .permissions()
             .mode();
@@ -269,8 +288,13 @@ fn check(path: &Path) -> Result<(), String> {
         }
     }
     #[cfg(windows)]
-    win::check(path, &win::own_sid()?)?;
+    win::is_private(file, &win::own_sid()?)?;
     Ok(())
+}
+
+/// The same for a file by its name.
+fn check(path: &Path) -> Result<(), String> {
+    is_private(&std::fs::File::open(path).map_err(|e| e.to_string())?)
 }
 
 /// Rights on Windows, through its own security calls: no program is started and no
@@ -282,7 +306,7 @@ fn check(path: &Path) -> Result<(), String> {
 mod win {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::FromRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{
@@ -290,7 +314,7 @@ mod win {
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
         SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
@@ -300,7 +324,7 @@ mod win {
         TOKEN_USER, UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+        CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, READ_CONTROL,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -426,7 +450,8 @@ mod win {
         let handle = unsafe {
             CreateFileW(
                 name.as_ptr(),
-                GENERIC_WRITE,
+                GENERIC_WRITE | READ_CONTROL,
+                // Shared with no one while it is made.
                 0,
                 &attributes,
                 CREATE_NEW,
@@ -474,13 +499,15 @@ mod win {
         set_sddl(path, &format!("D:P(A;;FA;;;{})", sid_text(sid)?))
     }
 
-    /// The file's rights, as Windows holds them.
-    fn read(path: &Path) -> Result<(Descriptor, *mut ACL), String> {
-        let name = wide(path.as_os_str());
+    /// The rights of an open file, as Windows holds them. The handle needs READ_CONTROL,
+    /// which reading or our own `create` gives.
+    fn read(file: &std::fs::File) -> Result<(Descriptor, *mut ACL), String> {
         let (mut sd, mut dacl) = (null_mut(), null_mut());
+        // SAFETY: the handle is open for as long as `file` is borrowed; Windows writes
+        // the two pointers, and `dacl` points into `sd`, which `Descriptor` frees.
         let e = unsafe {
-            GetNamedSecurityInfoW(
-                name.as_ptr(),
+            GetSecurityInfo(
+                file.as_raw_handle(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 null_mut(),
@@ -501,31 +528,37 @@ mod win {
 
     /// The file's rights as SDDL.
     #[cfg(test)]
-    pub fn sddl(path: &Path) -> Result<String, String> {
-        Ok(read(path)?.0.sddl())
+    pub fn sddl(file: &std::fs::File) -> Result<String, String> {
+        Ok(read(file)?.0.sddl())
     }
 
     /// Exactly one rule, of the file's own (none inherited, and inheritance off): full
-    /// control for `sid`, compared as a security id.
-    pub fn check(path: &Path, sid: &[u8]) -> Result<(), String> {
-        let (sd, dacl) = read(path)?;
+    /// control for `sid`, compared as a security id, never as text. No rules at all (a
+    /// NULL DACL) lets everyone in, and a disk that keeps no rights (FAT, exFAT, some
+    /// network drives) may take a rule and drop it: both fail here.
+    pub fn is_private(file: &std::fs::File, sid: &[u8]) -> Result<(), String> {
+        let (sd, dacl) = read(file)?;
+        // SAFETY: `sd` is a descriptor Windows made and holds until dropped, `dacl`
+        // points into it or is null; one ACE is read only after the count says it is
+        // there, and as the type its header names.
         let alone = unsafe {
             let (mut control, mut revision) = (0u16, 0u32);
-            GetSecurityDescriptorControl(sd.0, &mut control, &mut revision);
-            let mut ace = null_mut();
-            control & SE_DACL_PROTECTED != 0
+            GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) != 0
+                && control & SE_DACL_PROTECTED != 0
                 && !dacl.is_null()
                 && (*dacl).AceCount == 1
-                && GetAce(dacl, 0, &mut ace) != 0
                 && {
-                    let ace = &*ace.cast::<ACCESS_ALLOWED_ACE>();
-                    ace.Header.AceType == ALLOWED
-                        && ace.Header.AceFlags == 0
-                        && ace.Mask == FILE_ALL_ACCESS
-                        && EqualSid(
-                            (&ace.SidStart as *const u32).cast_mut().cast(),
-                            sid.as_ptr() as *mut c_void,
-                        ) != 0
+                    let mut ace = null_mut();
+                    GetAce(dacl, 0, &mut ace) != 0 && {
+                        let ace = &*ace.cast::<ACCESS_ALLOWED_ACE>();
+                        ace.Header.AceType == ALLOWED
+                            && ace.Header.AceFlags == 0
+                            && ace.Mask == FILE_ALL_ACCESS
+                            && EqualSid(
+                                (&ace.SidStart as *const u32).cast_mut().cast(),
+                                sid.as_ptr() as *mut c_void,
+                            ) != 0
+                    }
                 }
         };
         match alone {
@@ -637,7 +670,7 @@ mod tests {
             use super::win;
             // One rule, for this user, and none inherited from the folder.
             let me = win::own_sid().unwrap();
-            win::check(&file, &me).unwrap();
+            win::is_private(&std::fs::File::open(&file).unwrap(), &me).unwrap();
             // A file with rules of its own for others, as an elevated program's files
             // have: those go too. Here for the system and for all users.
             let sid = win::sid_text(&me).unwrap();
@@ -648,14 +681,15 @@ mod tests {
                 &format!("D:(A;;FA;;;SY)(A;;FR;;;BU)(A;;FA;;;{sid})"),
             )
             .unwrap();
-            assert!(win::check(&shared, &me).is_err());
+            assert!(win::is_private(&std::fs::File::open(&shared).unwrap(), &me).is_err());
             restrict(&shared).unwrap();
-            win::check(&shared, &me).unwrap();
+            win::is_private(&std::fs::File::open(&shared).unwrap(), &me).unwrap();
             // Refused: another rule beside this user's, this user's rule inherited or
             // not full control, or only another user's.
             let refused = |sddl: &str| {
                 win::set_sddl(&shared, sddl).unwrap();
-                let e = win::check(&shared, &me).expect_err(sddl);
+                let e =
+                    win::is_private(&std::fs::File::open(&shared).unwrap(), &me).expect_err(sddl);
                 assert!(e.starts_with("others may still read it: D:"), "{e}");
             };
             refused(&format!("D:P(A;;FA;;;{sid})(A;;FR;;;BU)"));
@@ -681,31 +715,59 @@ mod tests {
                 unsafe { windows_sys::Win32::Foundation::LocalFree(sid) };
                 bytes
             };
+            // Opened while it is still ours: a handle keeps what it was opened with.
+            let held = std::fs::File::open(&shared).unwrap();
             win::set(&shared, &system).unwrap();
-            let written = win::sddl(&shared).unwrap();
+            let written = win::sddl(&held).unwrap();
             // SDDL names it `SY`, not by its id: a text compare would not find it.
             assert!(
                 written.ends_with("(A;;FA;;;SY)") && written.matches('(').count() == 1,
                 "{written}"
             );
-            win::check(&shared, &system).unwrap();
-            assert!(win::check(&shared, &me).is_err());
+            win::is_private(&held, &system).unwrap();
+            assert!(win::is_private(&held, &me).is_err());
             // Made with the rights from the start: a new file is the system's alone.
             let made = dir.join("made");
-            drop(win::create(&made, &system).unwrap());
-            win::check(&made, &system).unwrap();
+            let made = win::create(&made, &system).unwrap();
+            win::is_private(&made, &system).unwrap();
+            assert!(win::is_private(&made, &me).is_err());
         }
         // A file written before, as `instance.json` is, made this user's alone after.
         let plain = dir.join("plain");
         std::fs::write(&plain, b"x").unwrap();
         restrict(&plain).unwrap();
         #[cfg(windows)]
-        super::win::check(&plain, &super::win::own_sid().unwrap()).unwrap();
+        super::is_private(&std::fs::File::open(&plain).unwrap()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&plain).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+    #[test]
+    fn a_kept_key_that_others_may_read_is_never_used() {
+        let dir = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("outside-loose");
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = "0123456789abcdef0123456789abcdef";
+        keep_key(&dir, key).unwrap();
+        assert_eq!(read_kept_key(&dir), Ok(Some(key.to_string())));
+        // Loosened afterwards: everyone may read it.
+        let file = dir.join(KEY_FILE);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let me = win::sid_text(&win::own_sid().unwrap()).unwrap();
+            win::set_sddl(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;WD)")).unwrap();
+        }
+        let e = read_kept_key(&dir).unwrap_err();
+        assert!(e.contains("others may still read it"), "{e}");
+        assert_eq!(kept_key(&dir), None);
     }
 }

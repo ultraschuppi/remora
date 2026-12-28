@@ -883,3 +883,37 @@ fn printed_id(list: &str) -> u64 {
         .max()
         .unwrap_or(0)
 }
+
+#[test]
+fn a_kept_key_that_others_may_read_is_replaced_at_the_start() {
+    let dir = state("loose-key");
+    set(&dir);
+    let first = listen(Some(&dir)).key();
+    assert_eq!(outside::kept_key(&dir), Some(first.clone()));
+    // Loosened while remora was down: everyone may read it.
+    let file = dir.join("web-key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        // Through icacls here, the test's own tool: everyone (`*S-1-1-0`) may read.
+        let icacls = std::env::var_os("SystemRoot").unwrap();
+        let icacls = std::path::Path::new(&icacls)
+            .join("System32")
+            .join("icacls.exe");
+        let out = std::process::Command::new(icacls)
+            .arg(&file)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    assert!(outside::read_kept_key(&dir).is_err());
+    let second = listen(Some(&dir)).key();
+    assert_ne!(second, first);
+    // The new one is kept, and is the user's alone.
+    assert_eq!(outside::read_kept_key(&dir), Ok(Some(second)));
+}
