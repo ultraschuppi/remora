@@ -979,9 +979,10 @@ fn a_view_cut_off_while_remora_waited_on_it_types_nothing_more() {
     let cwd = std::env::temp_dir();
     ctl(&key, json!({"cmd": "new", "cwd": cwd, "command": flood})).unwrap();
     std::thread::sleep(Duration::from_secs(3));
-    // The view asks for a new terminal; then access is taken away; then it reads on.
-    ws.send(tungstenite::Message::text("new 0")).unwrap();
+    // Access is taken away, the view, not knowing, asks for a new terminal, then reads
+    // on. (Sent before the new key, it may be read and acted on in time: rightly so.)
     web.renew_key().unwrap();
+    let _ = ws.send(tungstenite::Message::text("new 0"));
     let key = web.key();
     let _ = ws
         .get_mut()
