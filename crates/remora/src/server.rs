@@ -1373,25 +1373,31 @@ impl Web {
             std::fs::create_dir_all(dir).map_err(|e| format!("{show}: {e}"))?;
         }
         let text = json!({ "port": self.port, "key": self.key(), "pid": std::process::id() });
-        let _ = std::fs::remove_file(&file);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut f = options.open(&file).map_err(|e| format!("{show}: {e}"))?;
+        // With an address set the file is this user's alone from its first moment, on
+        // Windows too (`outside.rs`). If that cannot be done it is written as without
+        // one, and the outside address is off; `remora ctl` works as ever.
+        let private = self
+            .outside()
+            .map(|_| crate::outside::create_private(&file));
+        let mut f = match private {
+            Some(Ok(f)) => f,
+            not => {
+                if let Some(Err(e)) = not {
+                    self.shut_door(Some(format!("the key for ctl is not yours alone: {e}")));
+                }
+                let _ = std::fs::remove_file(&file);
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                options.open(&file).map_err(|e| format!("{show}: {e}"))?
+            }
+        };
         f.write_all(text.to_string().as_bytes())
             .map_err(|e| format!("{show}: {e}"))?;
-        drop(f);
-        // With an address set, made this user's alone on Windows too (`outside.rs`). If
-        // that cannot be done the outside address is off; `remora ctl` works as ever.
-        if self.outside().is_some() {
-            if let Err(e) = crate::outside::restrict(&file) {
-                self.shut_door(Some(format!("the key for ctl is not yours alone: {e}")));
-            }
-        }
         Ok(())
     }
 

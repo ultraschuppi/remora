@@ -10,8 +10,6 @@
 //! set, the key is kept too (`web-key`), so that a bookmark goes on working after a
 //! restart. Without it, nothing here applies and the listener checks what it always did.
 
-#[cfg(windows)]
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The outside door's port unless the setting names another: next to remora's own.
@@ -185,184 +183,342 @@ pub fn forget_key(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Writes a file that holds the key so that only this user can read it. It is made
-/// empty first, restricted, and checked; only then does the key go in, so it is never
-/// readable by others, not even for a moment. If any step fails the file is removed and
-/// the write fails: a key is never left where others may read it.
-pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
+/// Creates a file that is this user's alone from its first moment, and checks that it
+/// is: on unix mode 0600, on Windows rights given at creation (`win`). A file already
+/// there is replaced. If the check fails the file is removed again.
+pub fn create_private(path: &Path) -> Result<std::fs::File, String> {
     let show = path.display().to_string();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{show}: {e}"))?;
     }
     let _ = std::fs::remove_file(path);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(|e| format!("{show}: {e}"))?;
-    if let Err(e) = restrict(path) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    };
+    #[cfg(windows)]
+    let file = win::own_sid()
+        .map_err(std::io::Error::other)
+        .and_then(|me| win::create(path, &me));
+    let file = file.map_err(|e| format!("{show}: {e}"))?;
+    if let Err(e) = check(path) {
         drop(file);
         let _ = std::fs::remove_file(path);
         return Err(format!("{show}: {e}"));
     }
-    file.write_all(bytes).map_err(|e| format!("{show}: {e}"))
+    Ok(file)
 }
 
-/// Makes a file this user's alone, and checks that it is. On unix: mode 0600. On
-/// Windows the folder's inherited rights (which in the user's own app data already
-/// leave out other users, but not administrators and the system) are replaced by one
-/// rule: this user, full control. `icacls` and `whoami` are taken from System32, never
-/// from PATH.
+/// Writes a file that is this user's alone (`create_private`): never readable by others,
+/// not even for a moment.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = create_private(path)?;
+    file.write_all(bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Makes a file that is already there this user's alone, and checks that it is. On
+/// unix: mode 0600. On Windows the folder's inherited rights (which in the user's own
+/// app data already leave out other users, but not administrators and the system) and
+/// any rule of its own are replaced by one rule: this user, full control.
 pub fn restrict(path: &Path) -> Result<(), String> {
+    let show = path.display().to_string();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let show = path.display().to_string();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("{show}: {e}"))?;
+    }
+    #[cfg(windows)]
+    win::own_sid()
+        .and_then(|me| win::set(path, &me))
+        .map_err(|e| format!("{show}: {e}"))?;
+    check(path).map_err(|e| format!("{show}: {e}"))
+}
+
+/// Whether only this user may read the file. Checked, never taken on trust.
+fn check(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(path)
-            .map_err(|e| format!("{show}: {e}"))?
+            .map_err(|e| e.to_string())?
             .permissions()
             .mode();
         if mode & 0o077 != 0 {
-            return Err(format!("{show}: others may still read it"));
+            return Err("others may still read it".into());
         }
     }
     #[cfg(windows)]
-    only_this_user(path)?;
+    win::check(path, &win::own_sid()?)?;
     Ok(())
 }
 
-/// A program of Windows itself, by its full path, started without a console window of
-/// its own, as every program remora starts.
+/// Rights on Windows, through its own security calls: no program is started and no
+/// account name is read, so nothing depends on the language of Windows or on how a
+/// name is written down. Security ids are compared as such (`EqualSid`), never as text:
+/// SDDL writes some of them short, as `SY` for the system or `LA` for the built-in
+/// administrator.
 #[cfg(windows)]
-fn system32(program: &str) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let mut command =
-        std::process::Command::new(PathBuf::from(root).join("System32").join(program));
-    command.creation_flags(0x0800_0000);
-    command
-}
+mod win {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, LocalFree, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
+        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+        GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY,
+        TOKEN_USER, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-/// The security id of the user remora runs as, from `whoami`.
-#[cfg(windows)]
-fn this_user() -> Result<String, String> {
-    let out = system32("whoami.exe")
-        .args(["/user", "/fo", "csv", "/nh"])
-        .output()
-        .map_err(|e| format!("whoami: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    // `"name","sid"`: the name may hold anything, the id is last.
-    let sid = text
-        .trim()
-        .rsplit(',')
-        .next()
-        .unwrap_or("")
-        .trim_matches('"');
-    match sid.starts_with("S-1-") && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        true => Ok(sid.to_string()),
-        false => Err("whoami did not name this user".into()),
+    /// An ACE that allows (`ACCESS_ALLOWED_ACE_TYPE`).
+    const ALLOWED: u8 = 0;
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(Some(0)).collect()
     }
-}
 
-/// A file's rights as Windows itself writes them down (SDDL), read with `icacls /save`:
-/// the flags (`P`: none inherited) and each rule as `type;flags;rights;;;who`. Who is a
-/// security id or a short name for a well-known one (`SY`, `BA`), never an account
-/// name: those differ with the language of Windows and come out in the console's code
-/// page, so they are not used anywhere here.
-#[cfg(windows)]
-pub fn rules(path: &Path) -> Result<(String, Vec<String>), String> {
-    let name = path.file_name().ok_or("no file name")?.to_string_lossy();
-    let saved = path.with_file_name(format!("{name}.rights"));
-    let run = icacls(path, &[OsStr::new("/save"), saved.as_os_str()]);
-    let read = std::fs::read(&saved);
-    let _ = std::fs::remove_file(&saved);
-    run?;
-    let bytes = read.map_err(|e| format!("icacls: {e}"))?;
-    // UTF-16, as icacls writes it: the file's name, then the rules.
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| u16::from_le_bytes(*b))
-        .collect();
-    let text = String::from_utf16_lossy(&units);
-    let dacl = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("D:"))
-        .ok_or("icacls listed no rights")?;
-    let (flags, aces) = dacl.split_at(dacl.find('(').unwrap_or(dacl.len()));
-    let aces = aces
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .split(")(")
-        .filter(|a| !a.is_empty())
-        .map(str::to_string)
-        .collect();
-    Ok((flags.to_string(), aces))
-}
-
-/// Makes a file this user's alone: inherited rules gone, this user's own rule full
-/// control, and every other rule taken away, by security id. A file made by an elevated
-/// program, for example, starts with rules of its own for the system and
-/// administrators, which no inheritance brought. Then checked: exactly that one rule
-/// must be left.
-#[cfg(windows)]
-fn only_this_user(path: &Path) -> Result<(), String> {
-    let me = this_user()?;
-    alone(path, &me, |who| {
-        icacls(
-            path,
-            &[OsStr::new("/remove"), OsStr::new(&format!("*{who}"))],
-        )
-    })
-}
-
-#[cfg(windows)]
-fn icacls(path: &Path, args: &[&OsStr]) -> Result<(), String> {
-    let out = system32("icacls.exe")
-        .arg(path)
-        .args(args)
-        .output()
-        .map_err(|e| format!("icacls: {e}"))?;
-    match out.status.success() {
-        true => Ok(()),
-        false => Err("icacls could not make it this user's alone".into()),
+    fn failed(what: &str) -> String {
+        format!("{what}: {}", std::io::Error::last_os_error())
     }
-}
 
-/// `only_this_user` with the removal of a rule handed in, so a test can make it fail:
-/// whatever a removal does, only the check after it says yes.
-#[cfg(windows)]
-fn alone(path: &Path, me: &str, remove: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
-    let grant = format!("*{me}:F");
-    icacls(
-        path,
-        &[
-            OsStr::new("/inheritance:r"),
-            OsStr::new("/grant:r"),
-            OsStr::new(&grant),
-        ],
-    )?;
-    for ace in rules(path)?.1 {
-        let who = ace.rsplit(';').next().unwrap_or("");
-        if who != me {
-            remove(who)?;
+    /// Text Windows handed out, freed with `LocalFree`.
+    unsafe fn take_text(text: *mut u16) -> String {
+        let mut n = 0;
+        while *text.add(n) != 0 {
+            n += 1;
+        }
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        LocalFree(text.cast());
+        out
+    }
+
+    /// A security descriptor Windows made, freed when dropped.
+    struct Descriptor(*mut c_void);
+
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            unsafe { LocalFree(self.0) };
         }
     }
-    // Checked, not trusted.
-    let (flags, aces) = rules(path)?;
-    match aces.as_slice() {
-        [one] if flags.contains('P') && *one == format!("A;;FA;;;{me}") => Ok(()),
-        _ => Err(format!(
-            "others may still read it: D:{flags}({})",
-            aces.join(")(")
-        )),
+
+    impl Descriptor {
+        fn from_sddl(sddl: &str) -> Result<Self, String> {
+            let mut sd = null_mut();
+            let text = wide(sddl.as_ref());
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    text.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    null_mut(),
+                )
+            };
+            match ok != 0 {
+                true => Ok(Descriptor(sd)),
+                false => Err(failed("security descriptor")),
+            }
+        }
+
+        fn dacl(&self) -> *mut ACL {
+            let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
+            unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) };
+            dacl
+        }
+
+        /// Its rights as SDDL, to say what is wrong.
+        fn sddl(&self) -> String {
+            let mut text = null_mut();
+            let ok = unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    self.0,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    null_mut(),
+                )
+            };
+            match ok != 0 {
+                true => unsafe { take_text(text) },
+                false => "?".into(),
+            }
+        }
+    }
+
+    /// The security id of the user this process runs as, from its token.
+    pub fn own_sid() -> Result<Vec<u8>, String> {
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(failed("the user's token"));
+            }
+            let mut len = 0u32;
+            GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
+            // u64s, so that the TOKEN_USER at its start is aligned.
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+            let err = failed("the user's token");
+            CloseHandle(token);
+            if ok == 0 {
+                return Err(err);
+            }
+            let sid = (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let n = GetLengthSid(sid) as usize;
+            Ok(std::slice::from_raw_parts(sid.cast::<u8>(), n).to_vec())
+        }
+    }
+
+    pub fn sid_text(sid: &[u8]) -> Result<String, String> {
+        let mut text = null_mut();
+        match unsafe { ConvertSidToStringSidW(sid.as_ptr() as *mut c_void, &mut text) } {
+            0 => Err(failed("security id")),
+            _ => Ok(unsafe { take_text(text) }),
+        }
+    }
+
+    /// One rule, full control for `sid`, none inherited.
+    fn only(sid: &[u8]) -> Result<Descriptor, String> {
+        Descriptor::from_sddl(&format!("D:P(A;;FA;;;{})", sid_text(sid)?))
+    }
+
+    /// Creates a new file with only `sid`'s rule from the start.
+    pub fn create(path: &Path, sid: &[u8]) -> std::io::Result<std::fs::File> {
+        let sd = only(sid).map_err(std::io::Error::other)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: 0,
+        };
+        let name = wide(path.as_os_str());
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+    }
+
+    /// Gives a file there already the rights in `sddl`, replacing all it had. Without
+    /// `P` its folder's rights are inherited again.
+    pub fn set_sddl(path: &Path, sddl: &str) -> Result<(), String> {
+        let sd = Descriptor::from_sddl(sddl)?;
+        let name = wide(path.as_os_str());
+        let e = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION
+                    | match sddl.starts_with("D:P") {
+                        true => PROTECTED_DACL_SECURITY_INFORMATION,
+                        false => UNPROTECTED_DACL_SECURITY_INFORMATION,
+                    },
+                null_mut(),
+                null_mut(),
+                sd.dacl(),
+                null_mut(),
+            )
+        };
+        match e {
+            0 => Ok(()),
+            e => Err(format!(
+                "its rights: {}",
+                std::io::Error::from_raw_os_error(e as i32)
+            )),
+        }
+    }
+
+    /// Gives a file there already only `sid`'s rule.
+    pub fn set(path: &Path, sid: &[u8]) -> Result<(), String> {
+        set_sddl(path, &format!("D:P(A;;FA;;;{})", sid_text(sid)?))
+    }
+
+    /// The file's rights, as Windows holds them.
+    fn read(path: &Path) -> Result<(Descriptor, *mut ACL), String> {
+        let name = wide(path.as_os_str());
+        let (mut sd, mut dacl) = (null_mut(), null_mut());
+        let e = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut sd,
+            )
+        };
+        match e {
+            0 => Ok((Descriptor(sd), dacl)),
+            e => Err(format!(
+                "its rights: {}",
+                std::io::Error::from_raw_os_error(e as i32)
+            )),
+        }
+    }
+
+    /// The file's rights as SDDL.
+    #[cfg(test)]
+    pub fn sddl(path: &Path) -> Result<String, String> {
+        Ok(read(path)?.0.sddl())
+    }
+
+    /// Exactly one rule, of the file's own (none inherited, and inheritance off): full
+    /// control for `sid`, compared as a security id.
+    pub fn check(path: &Path, sid: &[u8]) -> Result<(), String> {
+        let (sd, dacl) = read(path)?;
+        let alone = unsafe {
+            let (mut control, mut revision) = (0u16, 0u32);
+            GetSecurityDescriptorControl(sd.0, &mut control, &mut revision);
+            let mut ace = null_mut();
+            control & SE_DACL_PROTECTED != 0
+                && !dacl.is_null()
+                && (*dacl).AceCount == 1
+                && GetAce(dacl, 0, &mut ace) != 0
+                && {
+                    let ace = &*ace.cast::<ACCESS_ALLOWED_ACE>();
+                    ace.Header.AceType == ALLOWED
+                        && ace.Header.AceFlags == 0
+                        && ace.Mask == FILE_ALL_ACCESS
+                        && EqualSid(
+                            (&ace.SidStart as *const u32).cast_mut().cast(),
+                            sid.as_ptr() as *mut c_void,
+                        ) != 0
+                }
+        };
+        match alone {
+            true => Ok(()),
+            false => Err(format!("others may still read it: {}", sd.sddl())),
+        }
     }
 }
 
@@ -465,40 +621,73 @@ mod tests {
         }
         #[cfg(windows)]
         {
+            use super::win;
             // One rule, for this user, and none inherited from the folder.
-            let me = super::this_user().unwrap();
-            let only = format!("A;;FA;;;{me}");
-            let (flags, aces) = rules(&file).unwrap();
-            assert!(flags.contains('P'), "{flags}");
-            assert_eq!(aces, std::slice::from_ref(&only));
+            let me = win::own_sid().unwrap();
+            win::check(&file, &me).unwrap();
             // A file with rules of its own for others, as an elevated program's files
-            // have: those go too. Here for the system, whose name differs by language
-            // (`NT-AUTORITÄT\SYSTEM`), and for the local group of all users.
-            let other = |name: &str| {
-                let file = dir.join(name);
-                std::fs::write(&file, b"x").unwrap();
-                for grant in ["*S-1-5-18:F", "*S-1-5-32-545:R"] {
-                    super::icacls(&file, &[OsStr::new("/grant"), OsStr::new(grant)]).unwrap();
-                }
-                file
-            };
-            let shared = other("shared");
-            assert!(rules(&shared).unwrap().1.len() >= 3);
+            // have: those go too. Here for the system and for all users.
+            let sid = win::sid_text(&me).unwrap();
+            let shared = dir.join("shared");
+            std::fs::write(&shared, b"x").unwrap();
+            win::set_sddl(
+                &shared,
+                &format!("D:(A;;FA;;;SY)(A;;FR;;;BU)(A;;FA;;;{sid})"),
+            )
+            .unwrap();
+            assert!(win::check(&shared, &me).is_err());
             restrict(&shared).unwrap();
-            assert_eq!(rules(&shared).unwrap().1, [only]);
-            // A removal that fails, or does nothing (a rule it did not find): the check
-            // after it refuses, it never says yes.
-            let failed = super::alone(&other("failed"), &me, |_| Err("no".into()));
-            assert_eq!(failed, Err("no".into()));
-            let ignored = super::alone(&other("ignored"), &me, |_| Ok(()));
-            assert!(ignored.unwrap_err().starts_with("others may still read it"));
+            win::check(&shared, &me).unwrap();
+            // Refused: another rule beside this user's, this user's rule inherited or
+            // not full control, or only another user's.
+            let refused = |sddl: &str| {
+                win::set_sddl(&shared, sddl).unwrap();
+                let e = win::check(&shared, &me).expect_err(sddl);
+                assert!(e.starts_with("others may still read it: D:"), "{e}");
+            };
+            refused(&format!("D:P(A;;FA;;;{sid})(A;;FR;;;BU)"));
+            refused(&format!("D:P(A;;FR;;;{sid})"));
+            refused("D:P(A;;FA;;;BU)");
+            refused(&format!("D:(A;;FA;;;{sid})"));
+            // A user whom SDDL writes short, as CI's built-in administrator is `LA`:
+            // compared as a security id, the one rule is found. The system is `SY`.
+            let system = {
+                let mut sid = std::ptr::null_mut();
+                let text: Vec<u16> = "S-1-5-18".encode_utf16().chain(Some(0)).collect();
+                assert_ne!(
+                    unsafe {
+                        windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW(
+                            text.as_ptr(),
+                            &mut sid,
+                        )
+                    },
+                    0
+                );
+                let n = unsafe { windows_sys::Win32::Security::GetLengthSid(sid) } as usize;
+                let bytes = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), n) }.to_vec();
+                unsafe { windows_sys::Win32::Foundation::LocalFree(sid) };
+                bytes
+            };
+            win::set(&shared, &system).unwrap();
+            let written = win::sddl(&shared).unwrap();
+            // SDDL names it `SY`, not by its id: a text compare would not find it.
+            assert!(
+                written.ends_with("(A;;FA;;;SY)") && written.matches('(').count() == 1,
+                "{written}"
+            );
+            win::check(&shared, &system).unwrap();
+            assert!(win::check(&shared, &me).is_err());
+            // Made with the rights from the start: a new file is the system's alone.
+            let made = dir.join("made");
+            drop(win::create(&made, &system).unwrap());
+            win::check(&made, &system).unwrap();
         }
         // A file written before, as `instance.json` is, made this user's alone after.
         let plain = dir.join("plain");
         std::fs::write(&plain, b"x").unwrap();
         restrict(&plain).unwrap();
         #[cfg(windows)]
-        assert_eq!(rules(&plain).unwrap().1.len(), 1);
+        super::win::check(&plain, &super::win::own_sid().unwrap()).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
