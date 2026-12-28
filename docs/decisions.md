@@ -893,7 +893,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
       and keys typed straight through would go on into it: a space opens the first
       tile, the rest lands in its terminal. So keys, pastes and dictated words are
       dropped until none has come for 1 s, and "remora started again" stays up
-      meanwhile. A click ends it at once: the user then points at what they mean. The
+      meanwhile. A page that reloads itself for another build leaves a note in the
+      tab, and the page after it starts hushed the same way at its first board. A click ends it at once: the user then points at what they mean. The
       rule is `link::Hush`.
     - **The kept key.** While an address is set the key is kept across restarts in
       `web-key`, so a bookmark goes on working. It is kept in no other case: at a start
@@ -909,8 +910,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
       through its own security calls (`windows-sys`): the user's SID comes from the
       process token, the file is made by `CreateFileW` with the rights
       `D:P(A;;FA;;;<SID>)` (inheritance off, one rule, full control), and the check
-      reads them back with `GetNamedSecurityInfoW`: exactly one rule of the file's own,
-      full control, its SID `EqualSid` to the user's. A file there already gets the
+      reads them back from that same open file (`GetSecurityInfo`), before the key goes
+      in: a DACL present (a NULL one lets everyone in), protected, exactly one allow
+      rule, full control, its SID `EqualSid` to the user's. A disk that keeps no rights
+      (FAT, exFAT, some network drives) may take a rule and drop it; only that check
+      catches it, and refuses. One function, `is_private`, checks a new file and a key
+      kept from before: at a start, a kept key that others may read is never used, and
+      a new key is made and said. A file there already gets the
       same rights with `SetNamedSecurityInfoW`, then the same check. No program runs
       and no account name is read: an earlier version used `icacls` and `whoami`, and
       broke twice on what text they gave. Names came out in the console's code page
@@ -935,11 +941,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - **Taking access away never stops halfway.** A request reads both counts (new keys,
       changes of the address) before the address, the login and the key. The writer
       changes those first and then the count, so a view let in under the old ones is
-      always cut off. `ctl new-key` changes the key and the counts before anything
+      always cut off. A view also reads them again after each of its messages, before it
+      is acted on: a view that stopped reading holds remora in its write, and what it
+      sent meanwhile must not reach a terminal once its access is gone. A write to a
+      view waits 30 s at most. Whenever the outside door shuts, for whatever reason,
+      its views are cut off. `ctl new-key` changes the key and the counts before anything
       that can fail. Then it deletes the kept key before it writes the new one; if the
       old one cannot be deleted, the error says that it is valid again after a restart.
     - **`remora outside` says what the running remora did**, not what the file says:
-      open, off and why, or no remora running. A running remora that did not take a
+      open, off and why, or no remora running. "No remora running" is said only when no remora
+      holds the state folder's lock: one that holds it but is not reached (its note
+      gone) may still have its door open, and the command fails and says so. A running remora that did not take a
       change is a failure, which says that the old door may still be open. A shut
       door also shows in the header: the window's user sees no error output.
     - Not tried with Tailscale itself yet; that is the owner's step.

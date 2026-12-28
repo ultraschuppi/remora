@@ -73,15 +73,18 @@ and after remora restarts.
   door shuts even if a file cannot be removed; then it says what is left in the state
   folder, and fails if anything is. `remora outside` shows what the running
   remora lets in, or that it is off and why. If the running remora does not take a
-  change, `remora outside` fails and says so: restart remora to be sure. A shut outside
-  door also shows in remora's header.
+  change, or that holds the state folder but cannot be reached, `remora outside` fails and
+  says so: restart remora to be sure. It says "no remora is running" only when none
+  holds the state folder. A shut outside door also shows in remora's header, and the
+  views that came in by it are cut off.
 
 remora keeps the address in `outside.json` in its state folder. It keeps the key in
 `web-key` next to it, readable by your user alone: mode 600 on macOS and Linux. On Windows
 the file has one access rule, your user's, and none inherited from the folder. It is
 made that way and checked before the key goes in. While an address is set,
 `instance.json`, which holds the key for `remora ctl`, is made yours alone the same way;
-if that fails, the outside address stays off.
+if that fails, the outside address stays off. If a kept key turns out readable by others at a
+start, it is not used: remora makes a new one and says so.
 
 While an address is set, the key lives for months, so remora prints no link but where
 you ask for one: not `remora serve`, `remora outside` or `remora ctl new-key`; `remora
@@ -92,6 +95,9 @@ link, `remora ctl link --outside` the outside one.
 
 ## The box itself
 
+- **A box of your own.** While remora is down, another user signed in on the box could
+  listen on the outside port, and a view trying to come back would hand them the key. A
+  box shared with people you do not trust is not for this.
 - **No sleep.** A box that sleeps stops its agents just as a laptop does. On Windows set
   sleep to "Never" when plugged in (Settings, System, Power). On macOS turn on
   preventing automatic sleep while the display is off (System Settings, Energy, or
