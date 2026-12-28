@@ -943,6 +943,14 @@ impl Session {
         !s.exited && s.agent.as_ref().is_some_and(busy)
     }
 
+    /// Whether subagents, commands or schedules went on when the agent's last turn ended.
+    /// None without an agent, and during a turn: only the end of a turn says it.
+    pub fn background(&self) -> Option<bool> {
+        let s = self.shared.lock().unwrap();
+        let agent = s.agent.as_ref().filter(|a| !s.exited && !a.working)?;
+        Some(agent.background)
+    }
+
     /// Marks an agent whose last turn was cut off when remora stopped. It counts as
     /// needing the user until the agent reports a new turn: looking at it does not
     /// finish the turn, and a resumed conversation does not continue on its own.

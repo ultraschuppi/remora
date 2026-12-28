@@ -971,3 +971,21 @@ Calls made by agents while building remora, newest last. One short entry each: w
       through it too, unless it only uses `read_exact`, `write_all` or
       `read_to_string`, which try again by themselves; a plain `read` and tungstenite
       do not.
+102. **The e-paper panel answers "what waits for me?" on one page** (the owner's call after a
+    look at a real board of 26 worktrees; replaces the four tiles of 96). The old page cut off
+    a working worktree, counted its own `+ 14 more` line as one ("+ 9" for 20 left out), and
+    showed the same work twice, as a session and as a pull request under another name. Now a
+    worktree or a pull request stands once: in **Your turn** with a reason, or in what works,
+    or among the other pull requests. The whole number is in the label, because only the panel
+    knows how many lines fit. Red is only an agent that waits (decision 15). A pull request is
+    the user's when no agent is in a turn there; work left in the background does not count as
+    one, since a server that never ends would hide it for ever. For the same reason `done +bg`
+    stays in **Your turn**. Drafts are left out there: on a board where most checks are red the
+    list would always be full. `merge` needs an approval or the ready label, green checks and
+    no auto-merge. The reason comes from the note through a fixed list of words, so the rule of
+    96 holds: the note itself never leaves. Since when is kept by the sender, by the wall clock:
+    remora does not know it, a line there before the first look has no time, and an age instead
+    of a time would redraw the panel for nothing. The pinned worktree and `pin` are gone.
+    `ctl list` gained `background`, left out during a turn, when nobody knows it. chrono came
+    in for the local time; only the sender has it. Left out on purpose: cost, load, the tool in
+    use (stale before it is drawn), titles, and a team program's alerts and logins.

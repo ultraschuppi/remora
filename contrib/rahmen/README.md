@@ -1,9 +1,9 @@
 # remora-rahmen: the board on an e-paper panel
 
 A small program beside remora. It shows what remora's board shows, on an e-paper panel on
-your desk: which terminals wait for you, your worktrees, your open pull requests. The
-panel is fed by [rahmen](https://github.com/ultraschuppi/rahmen), a home server for e-paper
-displays; this program fills four of its tiles.
+your desk: what waits for you, where agents work, your open pull requests. The panel is fed by
+[rahmen](https://github.com/ultraschuppi/rahmen), a home server for e-paper displays;
+this program fills three of its tiles.
 
 remora itself knows nothing of this and sends nothing anywhere. You start this program when
 you want it, and what it sends is listed below.
@@ -12,16 +12,34 @@ you want it, and what it sends is listed below.
 
 | Tile | Shows |
 |------|-------|
-| `remora.waits` | How many terminals wait for you. A problem as soon as one does. |
-| `remora.sessions` | One line per worktree, the ones that want you first, under a heading per repository when there is more than one. A mark says why: waiting for you, finished and not looked at, working. |
-| `remora.prs` | One line per open pull request: checks (how many passed), review, and the number of comments where remora knows it. One that stands on another is indented under it. |
-| `remora.watch.1` | The worktree you pinned, in detail: its terminals, its pull request line by line. |
+| `remora.turn` | **Your turn**: everything that waits for you, with the reason and since when. |
+| `remora.working` | The worktrees where an agent works, with their pull request's number. How many others are idle stands in the title. |
+| `remora.prs` | The other open pull requests, with the most pressing word for each. One that stands on another is indented under it. |
 
-When the lines run out, the quietest worktrees are left out first and the last line says
-how many. That holds for the lines this program sends, 16 at most. A panel that shows
-fewer cuts off at the bottom, and a quiet worktree can then stand where a working one is
-missing. So say how many lines your panel shows of the sessions: `--lines 8` for a
-7.3-inch panel lying on its side with the sessions as lead tile.
+A worktree stands in one of the first two tiles, a pull request in one of the first and the
+last. The number in each title is the whole number, however many lines the panel has room for.
+
+**Your turn**, most urgent first:
+
+| Mark | Word | Means |
+|------|------|-------|
+| red | `question`, `plan`, `allow?`, `input` | An agent waits for your answer. |
+| red | `error`, `cut off`, `waits` | Its turn stopped with an error or was interrupted; or it waits and remora did not say why. |
+| yellow | `asks you` | A question in the review waits for a person (needs a team program). |
+| yellow | `done` | It finished, and you have not looked. |
+| yellow | `done +bg` | The same, but something it started still runs: it may go on by itself. |
+| yellow | `conflict`, `changes`, `2 fail` | A pull request needs work, and no agent is on it. Not for drafts. |
+| green | `merge` | Approved, green, no conflict and no auto-merge: one click is left. |
+
+Red is only ever an agent that waits. A pull request whose worktree has an agent at work, or a
+line of its own in **Your turn**, stands in the last tile instead.
+
+A time is there only when this program saw it begin; what was there when it started has none.
+It is the time today, then the weekday, then the date, never "20 minutes ago": that would redraw
+the panel although nothing happened.
+
+In `remora.working` a yellow `quiet` is an agent from which nothing came for 20 minutes. It may
+hang, or wait for something long.
 
 ## Set it up
 
@@ -40,14 +58,11 @@ missing. So say how many lines your panel shows of the sessions: `--lines 8` for
 3. **Try it.** `remora-rahmen show` prints the tiles and sends nothing.
    `remora-rahmen run --url http://rahmen.local:8765 --once` sends them once.
 4. **Pages for the panel.** In rahmen under Settings › Frame › Pages and schedule, give the
-   panel a board with `remora.sessions` first and *lead tile* switched on, then
-   `remora.waits` and `remora.prs`. The sessions then take the left half at full height.
-   Beside a lead tile a list is short: on a 7.3-inch panel lying on its side about two
-   lines. So put what you want to read in full on a second page, for example
-   `remora.prs` as its lead tile with `remora.watch.1` beside it, and let the schedule
-   change between the two every few minutes. All four tiles on one page work too, only
-   tightly; a panel standing upright has more room. The panel only redraws when something
-   changed.
+   panel one board with `remora.turn` first and *lead tile* switched on, then
+   `remora.working` and `remora.prs`. **Your turn** then takes the left half at full height.
+   On a 7.3-inch panel lying on its side that is 8 lines, and 4 in each of the other two.
+   The panel only redraws when something changed, so one page is calmer than two that
+   take turns.
 5. **Let it run.** `remora-rahmen run --url …` and leave it, for example started at login.
    It asks remora every 20 seconds, sends a tile when it changed, and all of them every
    5 minutes.
@@ -56,29 +71,27 @@ missing. So say how many lines your panel shows of the sessions: `--lines 8` for
 
 Every tile is valid for 15 minutes. When this program, remora or the computer is off,
 nothing is sent, and rahmen shows the tiles as old rather than as the last good state.
-That is why the tile for the pinned worktree is filled even with nothing pinned.
-
-## Pinning a worktree
-
-    remora-rahmen pin            # inside the worktree; or: remora-rahmen pin FOLDER
-    remora-rahmen unpin
-
-You can ask an agent to do it ("keep this worktree in view on my panel"): it runs `pin` in
-its worktree. An agent cannot keep a tile fresh by itself, since it only writes while it
-works; this program does that.
 
 ## What leaves your computer
 
-Names of repositories, worktrees and branches, states, pull request numbers and the
-counts of checks and comments. For a terminal outside any repository, the name of its
-folder: for one in your home folder that is usually your login name. Never a terminal's
-title or note, which can carry text from a conversation.
+Names of worktrees and branches, states, times, pull request numbers and counts of checks.
+For a terminal outside any repository, the name of its folder: for one in your home folder
+that is usually your login name. Why an agent waits goes out as one of the words above, never
+as remora's own text. Never a terminal's title or note, which can carry text from a
+conversation.
 Names can say a lot too: `--short-names` sends initials in their place (`list-pr-fields`
 becomes `lpf`, a pull request only its number).
 
+## Coming from the four tiles
+
+Before, this program filled `remora.waits`, `remora.sessions`, `remora.prs` and
+`remora.watch.1`, and had `pin` and `unpin`. Restart remora and this program, change the
+panel's page as in step 4, then delete the first, second and fourth tile in rahmen under
+Info › Tiles: nobody fills them any more, and they would show as old.
+
 ## An older rahmen
 
-Lines with marks and cells, a state on the number and the lead tile need a rahmen that has
+Lines with marks and cells and the lead tile need a rahmen that has
 them. An older one refuses the first tile; this program then says so once and sends the
 same as plain lines of text for the rest of its run, 8 at most, as many as such a rahmen
 keeps. `--plain` does that from the start; it is not meant for a newer rahmen, which keeps
