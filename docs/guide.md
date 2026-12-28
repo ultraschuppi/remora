@@ -318,10 +318,12 @@ it needs one more step:
 
 When the connection breaks (the machine slept, its network changed, remora restarted)
 the view says so and tries again by itself, and the board comes back. Until then nothing
-of the board shows, and keys are not sent: they are dropped, not kept for later. If
-remora answers but no longer takes the link, as after a restart, which makes a new key,
-the view stops and says so; open a new link. A view whose page is older than the remora
-it reaches reloads itself once.
+of the board shows, and keys are not sent: they are dropped, not kept for later. A
+connection that has said nothing for 20 s counts as broken. If remora answers but no
+longer takes the link, as after a restart, which makes a new key, the view stops and
+says so; open a new link. A view whose page is older than the remora it reaches reloads
+itself once. A link with `s=` opens that terminal once: the number leaves the address,
+as after a restart it may name another terminal.
 
 Dictation needs one key more there. A canvas takes no dictation, so `Ctrl+;` hands the
 keys to a text field hidden under the terminal's cursor; the bottom line says dictation is

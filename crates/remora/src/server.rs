@@ -372,7 +372,7 @@ pub const FRAME_SCREEN: u8 = 2;
 ///
 /// To the browser: a text message with the list of sessions (and the header's `update`
 /// note, the worktrees off the board, and which build and run of remora this is) whenever
-/// it changed, `{}` when nothing was sent for 15 s, and binary frames per session (its
+/// it changed, `{}` when nothing was sent for 5 s, and binary frames per session (its
 /// screen once, then output and size changes). From the browser:
 /// binary input for a session (4 bytes id, then the bytes), and the text commands `new`,
 /// `agent`, `start ID shell|agent` (in a dormant tile), `bring KEY` (a worktree off the

@@ -24,7 +24,7 @@ use crate::board::{
 };
 use crate::gpu::WindowGpu;
 use crate::keys;
-use crate::link::{Linker, Next, BUILD};
+use crate::link::{Hung, Linker, Next, BUILD};
 use crate::ui::{Mode, Typed, Ui, BACKDROP};
 
 // The kinds of binary message, as in `server.rs`.
@@ -363,6 +363,8 @@ struct Board {
     /// Which run of remora this is; set when it differs from the run before (#163).
     instance: Option<String>,
     restarted: bool,
+    /// A list came since the socket opened: the connection may go live (`link::Linker`).
+    listed: bool,
 }
 
 impl Board {
@@ -376,6 +378,7 @@ impl Board {
         let Some(list) = value["sessions"].as_array() else {
             return;
         };
+        self.listed = true;
         let build = value["build"].as_str().map(str::to_string);
         if build != self.build {
             self.build = build;
@@ -510,8 +513,6 @@ struct Conn {
     generation: u32,
     /// When remora last said anything (ms since the epoch).
     heard: f64,
-    /// Set when a socket opens: the view tells the new connection what it looks at.
-    fresh: bool,
     /// The next try, called off when one starts sooner.
     timer: Option<i32>,
     /// The handlers of the socket now, kept until the next socket replaces them: never
@@ -549,7 +550,7 @@ impl Net {
             }
             c.handlers = None;
             c.generation = c.generation.wrapping_add(1);
-            c.linker.connecting();
+            c.linker.connecting(js_sys::Date::now());
             (c.url.clone(), c.key.clone(), c.generation)
         };
         let ws = match WebSocket::new_with_str(&url, &key) {
@@ -587,8 +588,9 @@ impl Net {
         let mut c = self.conn.borrow_mut();
         c.linker.opened();
         c.heard = js_sys::Date::now();
-        c.fresh = true;
         drop(c);
+        // Only a list that comes on this socket can make it live.
+        self.board.borrow_mut().listed = false;
         let _ = self.proxy.send_event(());
     }
 
@@ -615,7 +617,7 @@ impl Net {
         let next = {
             let mut c = self.conn.borrow_mut();
             c.ws = None;
-            c.linker.closed()
+            c.linker.closed(js_sys::Date::now())
         };
         self.follow(generation, next);
         let _ = self.proxy.send_event(());
@@ -666,27 +668,58 @@ impl Net {
     }
 
     /// The machine woke or came online, or the tab came into sight: a view that waits
-    /// tries now, and an open connection that has been quiet too long is made anew.
+    /// tries now, as does one whose try has been on its way for a while, and an open
+    /// connection that has been quiet too long is made anew.
     fn wake(&self) {
-        let (now, stale) = {
+        let (again, stale) = {
             let mut c = self.conn.borrow_mut();
-            let quiet = js_sys::Date::now() - c.heard;
-            (c.linker.woke(), c.linker.stale(quiet))
+            let now = js_sys::Date::now();
+            let quiet = now - c.heard;
+            (c.linker.woke(now), c.linker.stale(quiet))
         };
-        if now || stale {
+        if again || stale {
             self.open();
         }
     }
 
-    /// An open connection that has been quiet too long is made anew; one that waits
-    /// keeps its pause.
+    /// Now and then: an open connection that has been quiet too long is made anew, and a
+    /// try that hangs counts as a break. One that waits keeps its pause.
     fn watch(&self) {
-        let stale = {
+        let now = js_sys::Date::now();
+        let (stale, hung) = {
             let c = self.conn.borrow();
-            c.linker.stale(js_sys::Date::now() - c.heard)
+            (c.linker.stale(now - c.heard), c.linker.hung(now))
         };
         if stale {
-            self.open();
+            return self.open();
+        }
+        match hung {
+            None => {}
+            // The socket that neither opened nor failed: given up, as if it had closed.
+            Some(Hung::Socket) => {
+                let generation = {
+                    let mut c = self.conn.borrow_mut();
+                    if let Some(old) = c.ws.take() {
+                        old.set_onopen(None);
+                        old.set_onmessage(None);
+                        old.set_onclose(None);
+                        let _ = old.close();
+                    }
+                    c.generation
+                };
+                self.closed(generation);
+            }
+            // The probe that never answers: no answer. Its late answer, if one comes,
+            // belongs to a generation gone by.
+            Some(Hung::Probe) => {
+                let (generation, next) = {
+                    let mut c = self.conn.borrow_mut();
+                    c.generation = c.generation.wrapping_add(1);
+                    (c.generation, c.linker.probed(false))
+                };
+                self.follow(generation, next);
+                let _ = self.proxy.send_event(());
+            }
         }
     }
 
@@ -875,6 +908,10 @@ impl App {
         if heard.is_empty() {
             return;
         }
+        // Without a connection words are dropped, as keys are: none waits in a hidden line.
+        if self.ui.offline.is_some() {
+            return;
+        }
         for h in heard {
             match h {
                 Heard::Preedit(text) if self.ui.dictating => self.ui.ime_preedit(&text),
@@ -912,9 +949,11 @@ impl App {
             let news = std::mem::take(&mut board.build_news);
             board.build.clone().filter(|_| news)
         };
-        if build.is_some_and(|b| reload_for(&b)) {
+        if build.as_deref().is_some_and(reload_for) {
             return;
         }
+        // Still another build after its one reload: said, not hidden.
+        let still_other = build.is_some_and(|b| b != BUILD);
         // Another run of remora: its numbers name other terminals. Back on the board,
         // nothing selected, so no key goes where the user did not look.
         if std::mem::take(&mut self.board.borrow_mut().restarted) {
@@ -929,10 +968,19 @@ impl App {
             self.ui.go(Mode::Overview, 0, now);
             self.ui.message = Some("remora started again: this is its board now".into());
         }
-        // A new connection: the host knows nothing of this view yet.
+        if still_other {
+            self.ui.message = Some(crate::link::STILL_OTHER.into());
+        }
+        // The first list of a new connection is in, and a new run dealt with just now:
+        // live from here, and the host learns what this view looks at.
+        let listed = std::mem::take(&mut self.board.borrow_mut().listed);
         let (veil, fresh) = {
             let mut c = self.net.conn.borrow_mut();
-            (c.linker.veil(), std::mem::take(&mut c.fresh))
+            let fresh = listed && c.linker.link == crate::link::Link::Open && !c.linker.live();
+            if fresh {
+                c.linker.boarded();
+            }
+            (c.linker.veil(), fresh)
         };
         self.ui.offline = veil;
         if fresh {
@@ -1372,6 +1420,14 @@ pub fn start() -> Result<(), JsValue> {
         _ => "ws",
     };
     let url = format!("{scheme}://{}/ws", location.host()?);
+    // The terminal number has done its part once read: after a restart, a reload (by
+    // hand or for a new build) would open another terminal of that number.
+    if !field("s=").is_empty() {
+        let rest = crate::link::without_session(&hash);
+        if let Ok(history) = web_sys::window().ok_or("no window")?.history() {
+            let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&rest));
+        }
+    }
 
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -1387,7 +1443,6 @@ pub fn start() -> Result<(), JsValue> {
             linker: Linker::default(),
             generation: 0,
             heard: js_sys::Date::now(),
-            fresh: false,
             timer: None,
             handlers: None,
         })),
@@ -1396,7 +1451,8 @@ pub fn start() -> Result<(), JsValue> {
     };
     net.open();
     // After a sleep or a change of network the view tries at once, and a connection that
-    // went quiet without closing is made anew; a watch now and then finds one in between.
+    // went quiet without closing is made anew; a watch every two seconds finds one in
+    // between, and a try that hangs.
     let on_wake = {
         let net = net.clone();
         Closure::<dyn FnMut()>::new(move || net.wake())
@@ -1418,7 +1474,7 @@ pub fn start() -> Result<(), JsValue> {
     };
     window.set_interval_with_callback_and_timeout_and_arguments_0(
         on_watch.as_ref().unchecked_ref(),
-        5000,
+        2000,
     )?;
     on_watch.forget();
 

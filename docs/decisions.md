@@ -820,15 +820,28 @@ Calls made by agents while building remora, newest last. One short entry each: w
       it may no longer hold. A dimmed board was tried; at any veil short of opaque, text
       and red lights still read (blending happens in linear light). The tab is named
       `no connection · remora` or `refused · remora`.
-    - Keys, clicks and pastes while there is no connection are dropped, never kept for
-      later: by then they could land in another prompt.
+    - Keys, clicks, pastes and dictated words while there is no connection are dropped,
+      never kept for later: by then they could land in another prompt.
+    - An open socket is not yet a live connection. Keys go out and the veil lifts only
+      once the first list of that connection is in and a new run of remora (below) was
+      dealt with; the first `watch` and `line open` go out then. Until that list comes,
+      the selection may name a terminal of the run before, and the number may now belong
+      to another one.
     - remora sends `build` (version, commit, uncommitted changes) and `instance` (new at
       each start) with the board. A page of another build reloads, once for that build,
       noted in the tab's own storage; without that storage it never reloads, so it cannot
-      loop. Another instance means session numbers start again: the view goes back to the
+      loop. If the page is still of another build after that, the message line says so.
+      Another instance means session numbers start again: the view goes back to the
       board with nothing selected, so no key goes to a terminal the user did not choose.
-    - A quiet connection gets an empty `{}` every 15 s; a view that hears nothing for
-      45 s takes the connection for dead and opens another. After a sleep a socket can
-      look open long after the other end has gone.
+    - The link's `s=` (start on that terminal) leaves the address once the page has read
+      it. A reload after a restart, by hand or for a new build, would otherwise open the
+      terminal that now has that number.
+    - A quiet connection gets an empty `{}` every 5 s; a view that hears nothing for 20 s
+      takes the connection for dead, veils the board, stops sending and opens another.
+      After a sleep a socket can look open long after the other end has gone.
+    - A try may take 10 s, the socket's and the probe's alike; one that takes longer
+      counts as a break. After a sleep or a change of network either can hang for
+      minutes. Coming online or waking replaces a try that has been on its way for more
+      than 2 s.
     - Without a kept key (#163, second part) a restart still makes a new key, so a view
       open across a restart now says it was refused instead of only "no connection".
