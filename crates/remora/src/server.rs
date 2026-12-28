@@ -391,14 +391,15 @@ fn outside_and_key(state: Option<&std::path::Path>) -> Result<(Option<Outside>, 
         }
         return Ok((None, new_key()?));
     }
-    // A kept key that others may read is never used: a new one, and that is said.
-    let kept = crate::outside::read_kept_key(dir).unwrap_or_else(|e| {
-        eprintln!(
-            "remora: the kept key was not yours alone ({e}): a new key, old links are refused"
-        );
-        let _ = crate::outside::forget_key(dir);
-        None
-    });
+    let kept = match kept_key_at_start(dir) {
+        Ok(kept) => kept,
+        // Not used: a new one, and that is said.
+        Err(e) => {
+            eprintln!("remora: the kept key is not used, {e}: a new key, old links are refused");
+            let _ = crate::outside::forget_key(dir);
+            None
+        }
+    };
     let key = match kept {
         Some(key) => key,
         None => {
@@ -410,6 +411,21 @@ fn outside_and_key(state: Option<&std::path::Path>) -> Result<(Option<Outside>, 
         }
     };
     Ok((outside, key))
+}
+
+/// The kept key at a start. One that cannot be read, as while another program holds
+/// it, is tried again for 2 s before it is given up: links with it would all be dead.
+/// One that others may read is given up at once.
+fn kept_key_at_start(dir: &std::path::Path) -> Result<Option<String>, crate::outside::Unkept> {
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match crate::outside::read_kept_key(dir) {
+            Err(crate::outside::Unkept::Unreadable(_)) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Starts the listener on exactly this port, with the outside setting of `state`.

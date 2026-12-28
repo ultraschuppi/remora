@@ -178,20 +178,40 @@ pub fn kept_key(dir: &Path) -> Option<String> {
     read_kept_key(dir).ok().flatten()
 }
 
-/// The same, and an error for a key file that others may read: such a key is never
-/// used. A file that is not a key remora made counts as none.
-pub fn read_kept_key(dir: &Path) -> Result<Option<String>, String> {
+/// Why a kept key is not used.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unkept {
+    /// It could not be opened or read, as while another program holds it: it may be
+    /// fine, so it is worth trying again.
+    Unreadable(String),
+    /// Others may read it, or its rights could not be read: never used.
+    Shared(String),
+}
+
+impl std::fmt::Display for Unkept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unkept::Unreadable(e) => write!(f, "it could not be read: {e}"),
+            Unkept::Shared(e) => write!(f, "it was not yours alone: {e}"),
+        }
+    }
+}
+
+/// The same, and why a key file that is there is not used: one that others may read
+/// never is. A file that is not a key remora made counts as none.
+pub fn read_kept_key(dir: &Path) -> Result<Option<String>, Unkept> {
     use std::io::Read;
     let path = key_file(dir);
+    let show = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let mut file = match std::fs::File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(Unkept::Unreadable(show(&e))),
     };
-    is_private(&file).map_err(|e| format!("{}: {e}", path.display()))?;
+    is_private(&file).map_err(|e| Unkept::Shared(show(&e)))?;
     let mut text = String::new();
-    if file.read_to_string(&mut text).is_err() {
-        return Ok(None);
+    if let Err(e) = file.read_to_string(&mut text) {
+        return Err(Unkept::Unreadable(show(&e)));
     }
     let key = text.trim();
     Ok((key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.to_string()))
@@ -340,14 +360,21 @@ mod win {
     }
 
     /// Text Windows handed out, freed with `LocalFree`.
+    ///
+    /// # Safety
+    /// `text` is a NUL-terminated string Windows allocated with `LocalAlloc`, not used
+    /// after this.
     unsafe fn take_text(text: *mut u16) -> String {
         let mut n = 0;
-        while *text.add(n) != 0 {
-            n += 1;
+        // SAFETY: read up to its NUL, which Windows always writes; then freed once.
+        unsafe {
+            while *text.add(n) != 0 {
+                n += 1;
+            }
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+            LocalFree(text.cast());
+            out
         }
-        let out = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
-        LocalFree(text.cast());
-        out
     }
 
     /// A security descriptor Windows made, freed when dropped.
@@ -355,6 +382,8 @@ mod win {
 
     impl Drop for Descriptor {
         fn drop(&mut self) {
+            // SAFETY: only made from a descriptor Windows allocated for us (below and in
+            // `read`), and freed only here, once.
             unsafe { LocalFree(self.0) };
         }
     }
@@ -363,6 +392,8 @@ mod win {
         fn from_sddl(sddl: &str) -> Result<Self, String> {
             let mut sd = null_mut();
             let text = wide(sddl.as_ref());
+            // SAFETY: `text` is NUL-terminated and lives across the call; Windows writes
+            // `sd` only on success, and `Descriptor` then frees it.
             let ok = unsafe {
                 ConvertStringSecurityDescriptorToSecurityDescriptorW(
                     text.as_ptr(),
@@ -371,21 +402,32 @@ mod win {
                     null_mut(),
                 )
             };
-            match ok != 0 {
+            match ok != 0 && !sd.is_null() {
                 true => Ok(Descriptor(sd)),
                 false => Err(failed("security descriptor")),
             }
         }
 
-        fn dacl(&self) -> *mut ACL {
+        /// Its list of rules. An error when there is none, or a null one: given to a file,
+        /// a null list would let everyone in.
+        fn dacl(&self) -> Result<*mut ACL, String> {
             let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut());
-            unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted) };
-            dacl
+            // SAFETY: `self.0` is a valid descriptor; Windows writes the three outputs,
+            // and `dacl` points into the descriptor, which outlives its use.
+            let ok = unsafe {
+                GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted)
+            };
+            match ok != 0 && present != 0 && !dacl.is_null() {
+                true => Ok(dacl),
+                false => Err("no list of rules to set".into()),
+            }
         }
 
         /// Its rights as SDDL, to say what is wrong.
         fn sddl(&self) -> String {
             let mut text = null_mut();
+            // SAFETY: `self.0` is a valid descriptor; on success Windows hands out a
+            // string, which `take_text` frees.
             let ok = unsafe {
                 ConvertSecurityDescriptorToStringSecurityDescriptorW(
                     self.0,
@@ -395,7 +437,8 @@ mod win {
                     null_mut(),
                 )
             };
-            match ok != 0 {
+            match ok != 0 && !text.is_null() {
+                // SAFETY: a string Windows just handed out, used once.
                 true => unsafe { take_text(text) },
                 false => "?".into(),
             }
@@ -404,21 +447,30 @@ mod win {
 
     /// The security id of the user this process runs as, from its token.
     pub fn own_sid() -> Result<Vec<u8>, String> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the pseudo handle of this process needs no closing; the token is
+        // written on success and closed below on every path.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(failed("the user's token"));
+        }
+        let mut len = 0u32;
+        // SAFETY: asks only for the size; nothing is written but `len`.
+        unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len) };
+        // u64s, so that the TOKEN_USER at its start is aligned.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: `buf` holds `len` bytes, the size Windows asked for.
+        let ok = unsafe {
+            GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len)
+        };
+        let err = failed("the user's token");
+        // SAFETY: the token opened above, closed once.
+        unsafe { CloseHandle(token) };
+        if ok == 0 || (len as usize) < size_of::<TOKEN_USER>() {
+            return Err(err);
+        }
+        // SAFETY: Windows filled `buf` with a TOKEN_USER, whose SID points into `buf`
+        // itself; it is copied out while `buf` lives.
         unsafe {
-            let mut token: HANDLE = null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return Err(failed("the user's token"));
-            }
-            let mut len = 0u32;
-            GetTokenInformation(token, TokenUser, null_mut(), 0, &mut len);
-            // u64s, so that the TOKEN_USER at its start is aligned.
-            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
-            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
-            let err = failed("the user's token");
-            CloseHandle(token);
-            if ok == 0 {
-                return Err(err);
-            }
             let sid = (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
             let n = GetLengthSid(sid) as usize;
             Ok(std::slice::from_raw_parts(sid.cast::<u8>(), n).to_vec())
@@ -427,8 +479,11 @@ mod win {
 
     pub fn sid_text(sid: &[u8]) -> Result<String, String> {
         let mut text = null_mut();
+        // SAFETY: `sid` holds a whole SID (from `own_sid`); Windows only reads it, and on
+        // success hands out a string.
         match unsafe { ConvertSidToStringSidW(sid.as_ptr() as *mut c_void, &mut text) } {
             0 => Err(failed("security id")),
+            // SAFETY: a string Windows just handed out, used once.
             _ => Ok(unsafe { take_text(text) }),
         }
     }
@@ -447,6 +502,8 @@ mod win {
             bInheritHandle: 0,
         };
         let name = wide(path.as_os_str());
+        // SAFETY: `name` is NUL-terminated, `attributes` and the descriptor it points to
+        // live across the call, which only reads them.
         let handle = unsafe {
             CreateFileW(
                 name.as_ptr(),
@@ -462,14 +519,18 @@ mod win {
         if handle == INVALID_HANDLE_VALUE {
             return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: a handle just opened and owned by no one else: the file closes it.
         Ok(unsafe { std::fs::File::from_raw_handle(handle) })
     }
 
     /// Gives a file there already the rights in `sddl`, replacing all it had. Without
-    /// `P` its folder's rights are inherited again.
+    /// `P` its folder's rights are inherited again. Never a null list (`dacl`).
     pub fn set_sddl(path: &Path, sddl: &str) -> Result<(), String> {
         let sd = Descriptor::from_sddl(sddl)?;
+        let dacl = sd.dacl()?;
         let name = wide(path.as_os_str());
+        // SAFETY: `name` is NUL-terminated; `dacl` is a list inside `sd`, which lives
+        // across the call; Windows only reads both.
         let e = unsafe {
             SetNamedSecurityInfoW(
                 name.as_ptr(),
@@ -481,7 +542,7 @@ mod win {
                     },
                 null_mut(),
                 null_mut(),
-                sd.dacl(),
+                dacl,
                 null_mut(),
             )
         };
@@ -766,8 +827,10 @@ mod tests {
             let me = win::sid_text(&win::own_sid().unwrap()).unwrap();
             win::set_sddl(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;WD)")).unwrap();
         }
-        let e = read_kept_key(&dir).unwrap_err();
-        assert!(e.contains("others may still read it"), "{e}");
+        match read_kept_key(&dir) {
+            Err(Unkept::Shared(e)) => assert!(e.contains("others may still read it"), "{e}"),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(kept_key(&dir), None);
     }
 }

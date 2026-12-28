@@ -911,7 +911,10 @@ fn a_kept_key_that_others_may_read_is_replaced_at_the_start() {
             .unwrap();
         assert!(out.status.success());
     }
-    assert!(outside::read_kept_key(&dir).is_err());
+    assert!(matches!(
+        outside::read_kept_key(&dir),
+        Err(outside::Unkept::Shared(_))
+    ));
     let second = listen(Some(&dir)).key();
     assert_ne!(second, first);
     // The new one is kept, and is the user's alone.
@@ -1013,4 +1016,45 @@ fn a_door_shut_because_ctls_key_is_not_private_cuts_its_views() {
     // The outside view goes with the door; the one on the box stays.
     assert!(cut_off(&mut there));
     assert!(!cut_off(&mut here));
+}
+
+#[test]
+fn a_kept_key_held_by_another_program_for_a_moment_is_still_used() {
+    let dir = state("held-key");
+    set(&dir);
+    let first = listen(Some(&dir)).key();
+    let file = dir.join("web-key");
+    // Another program holds it, so that it cannot be opened, and lets go after a moment.
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    let held = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        file.clone()
+    };
+    assert!(matches!(
+        outside::read_kept_key(&dir),
+        Err(outside::Unkept::Unreadable(_))
+    ));
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    });
+    // The start waits for it, and the links with it go on working.
+    assert_eq!(listen(Some(&dir)).key(), first);
+    letting_go.join().unwrap();
 }

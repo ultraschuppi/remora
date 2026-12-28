@@ -518,6 +518,10 @@ struct Conn {
     /// The handlers of the socket now, kept until the next socket replaces them: never
     /// dropped while one of them runs.
     handlers: Option<Handlers>,
+    /// The page reloads itself for another build: `location.reload()` returns before
+    /// it is gone, and until then this page sends nothing and acts on nothing, so the
+    /// next page gets the keys typed through, and the note it is to find.
+    leaving: bool,
 }
 
 struct Handlers {
@@ -734,6 +738,7 @@ impl Net {
     fn send_bytes(&self, bytes: &[u8]) -> bool {
         let c = self.conn.borrow();
         c.linker.may_send()
+            && !c.leaving
             && c.ws
                 .as_ref()
                 .is_some_and(|ws| ws.send_with_u8_array(bytes).is_ok())
@@ -742,6 +747,7 @@ impl Net {
     fn send_str(&self, text: &str) -> bool {
         let c = self.conn.borrow();
         c.linker.may_send()
+            && !c.leaving
             && c.ws
                 .as_ref()
                 .is_some_and(|ws| ws.send_with_str(text).is_ok())
@@ -866,6 +872,10 @@ impl App {
         self.net.send_str(text)
     }
 
+    fn leaving(&self) -> bool {
+        self.net.conn.borrow().leaving
+    }
+
     /// `Ctrl+;`: the hidden field takes the keys, for the system's dictation (#144). Its
     /// words go where a typed key would: a terminal in focus, or an open line.
     fn dictate(&mut self) {
@@ -926,6 +936,9 @@ impl App {
         if heard.is_empty() {
             return;
         }
+        if self.leaving() {
+            return;
+        }
         // Without a connection words are dropped, as keys are: none waits in a hidden line.
         if self.ui.offline.is_some() {
             return;
@@ -960,6 +973,10 @@ impl App {
 
     /// Brings the view in line with the host's list and tells the host what is watched.
     fn reconcile(&mut self) {
+        // Going: the page after this one takes over (`Conn::leaving`).
+        if self.leaving() {
+            return;
+        }
         // Dictation only goes where a key would be typed.
         if self.ui.dictating && !(self.ui.mode == Mode::Focus || self.ui.input.is_some()) {
             self.stop_dictating();
@@ -972,6 +989,7 @@ impl App {
             board.build.clone().filter(|_| news)
         };
         if build.as_deref().is_some_and(reload_for) {
+            self.net.conn.borrow_mut().leaving = true;
             return;
         }
         // Still another build after its one reload: said, not hidden.
@@ -993,9 +1011,6 @@ impl App {
             // quiet second, or a click.
             self.hush.restarted(js_sys::Date::now());
         }
-        if still_other {
-            self.ui.message = Some(crate::link::STILL_OTHER.into());
-        }
         // The first list of a new connection is in, and a new run dealt with just now:
         // live from here, and the host learns what this view looks at.
         let listed = std::mem::take(&mut self.board.borrow_mut().listed);
@@ -1015,6 +1030,10 @@ impl App {
                 .reloaded(take_reload_note().as_deref(), js_sys::Date::now())
         {
             self.ui.message = Some("remora started again: this is its board now".into());
+        }
+        // Said last, so that nothing above hides it.
+        if still_other {
+            self.ui.message = Some(crate::link::STILL_OTHER.into());
         }
         self.ui.offline = veil;
         if fresh {
@@ -1278,7 +1297,7 @@ impl ApplicationHandler<()> for App {
         self.heard();
         let pasted = self.pasted.borrow_mut().take();
         // Without a connection a paste goes nowhere, as a key does.
-        let pasted = pasted.filter(|_| self.ui.offline.is_none());
+        let pasted = pasted.filter(|_| self.ui.offline.is_none() && !self.leaving());
         let pasted = pasted.filter(|_| self.hush.input(js_sys::Date::now()));
         // An open line takes the paste: a link for `l`, say.
         let pasted = pasted.filter(|text| !self.ui.paste(text));
@@ -1299,7 +1318,7 @@ impl ApplicationHandler<()> for App {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
         );
-        if input && self.ui.offline.is_some() {
+        if input && (self.ui.offline.is_some() || self.leaving()) {
             return;
         }
         // Right after remora started again a key is dropped until a quiet second; a click
@@ -1494,6 +1513,7 @@ pub fn start() -> Result<(), JsValue> {
             heard: js_sys::Date::now(),
             timer: None,
             handlers: None,
+            leaving: false,
         })),
         board: board.clone(),
         proxy: proxy.clone(),
