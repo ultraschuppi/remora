@@ -73,6 +73,9 @@ remora ctl COMMAND
       overview               zoom the window out
       next                   zoom the window into the next terminal that waits for you
       link [N]               the browser link to the overview, or to terminal N
+      link --outside         the link through the outside address (remora outside)
+      new-key                a new key for the browser view: every view open now is
+                             cut off, and links with the old key are refused
       update                 pull remora's own source checkout and build it again; the
                              header says when it is ready to restart into
       restart [--when-idle | --yes]
@@ -92,6 +95,15 @@ remora auto-update on | off  let remora do that by itself: new commits on its br
 remora costs on | off        show on each agent's tile an estimate of what its
                              conversation cost so far, at list prices (~$1.42; off
                              unless turned on)
+
+remora outside [ADDRESS [--login LOGIN] | off]
+    The browser view from another machine, through an HTTPS proxy on this one such as
+    Tailscale Serve (docs/box.md). ADDRESS is the one outside address, such as
+    https://box.example.ts.net, and LOGIN the one login let in (needed for a .ts.net
+    address). The listener still binds 127.0.0.1 only; through the address it also
+    needs the key, refuses requests marked as public and refuses `remora ctl`. While an
+    address is set the key is kept across restarts. `off` takes the address and the
+    kept key away; with nothing, it shows what is set.
 
 remora login ID              a team program's login (docs/team-programs.md): runs it in a
                              new terminal of the running remora, where a device code or
@@ -286,7 +298,12 @@ fn run(a: Args) -> Result<(), String> {
             hub.resize_all(a.cols, a.rows);
             hub.set_all_worktrees(a.all_worktrees);
             // Listen first: a port that is taken stops remora before anything starts.
-            let web = server::start_on(hub.clone(), a.port)?;
+            // Only remora's own run has an outside address and a kept key (#163).
+            let state = match scenario {
+                None => Some(server::state_dir()?),
+                Some(_) => None,
+            };
+            let web = server::start_on_in(hub.clone(), a.port, state.as_deref())?;
             match scenario {
                 Some(scenario) => scenario.play_live(&hub),
                 None => {
@@ -314,7 +331,14 @@ fn run(a: Args) -> Result<(), String> {
                     }
                 }
             }
-            println!("web view: {}", web.overview_link());
+            // A kept key lives long: not printed where a log may keep it.
+            match web.outside() {
+                Some(_) => println!(
+                    "web view: http://127.0.0.1:{}/ (remora ctl link prints the link)",
+                    web.port
+                ),
+                None => println!("web view: {}", web.overview_link()),
+            }
             // Once a terminal has run: until the last is closed, or nothing runs and no view
             // is open. Before that it waits, however long, for work to be started.
             let mut ran = false;
@@ -447,10 +471,15 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             }
             body
         }
+        "link" if rest.first().is_some_and(|a| a == "--outside") => {
+            json!({"cmd": "link", "outside": true})
+        }
         "link" if rest.is_empty() => json!({"cmd": "link"}),
         "link" => json!({"cmd": "link", "id": id()?}),
+        "new-key" => json!({"cmd": "new-key"}),
         _ => return Err(
-            "ctl needs list, new, worktree, close, focus, overview, next, link, update or restart"
+            "ctl needs list, new, worktree, close, focus, overview, next, link, new-key, update \
+             or restart"
                 .into(),
         ),
     };
@@ -484,6 +513,48 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             Some(id) => println!("{id}  {link}"),
             None => println!("{link}"),
         }
+    }
+    Ok(())
+}
+
+/// `remora outside`: the one outside address and login (#163). Written to the state
+/// folder; a running remora takes it at once.
+fn outside_command(args: &[String]) -> Result<(), String> {
+    use remora_ui::outside;
+    let dir = server::state_dir()?;
+    // The running remora, if there is one: it takes the change now and knows the link.
+    let tell = |cmd: serde_json::Value| {
+        server::registered()
+            .ok()
+            .and_then(|(port, key)| server::ctl_request(port, &key, &cmd).ok())
+    };
+    match args.first().map(String::as_str) {
+        None => {
+            match outside::load(&dir)? {
+                None => println!("no outside address"),
+                Some(o) => {
+                    let login = o.login.as_deref().unwrap_or("anyone with the link");
+                    println!("{} lets {login} in", o.origin);
+                    if let Some(link) = tell(json!({"cmd": "link", "outside": true})) {
+                        println!("{}", link["link"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        Some("off") if args.len() == 1 => outside::remove(&dir)?,
+        Some(address) => {
+            let login = match args.get(1..).unwrap_or(&[]) {
+                [] => None,
+                [flag, login] if flag == "--login" => Some(login.as_str()),
+                _ => return Err("remora outside ADDRESS [--login LOGIN]".into()),
+            };
+            outside::save(&dir, &outside::Outside::parse(address, login)?)?;
+        }
+    }
+    match tell(json!({"cmd": "outside"})) {
+        Some(answer) => println!("{}", answer["said"].as_str().unwrap_or("")),
+        None => println!("set; remora takes it when it starts"),
     }
     Ok(())
 }
@@ -605,6 +676,15 @@ fn main() -> ExitCode {
                     println!("{said}");
                     ExitCode::SUCCESS
                 }
+                Err(e) => {
+                    eprintln!("remora: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Some("outside") => {
+            return match outside_command(&args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("remora: {e}");
                     ExitCode::FAILURE

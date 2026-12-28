@@ -316,6 +316,9 @@ it needs one more step:
     cargo install wasm-bindgen-cli --version 0.2.130 --locked
     cargo xtask web
 
+From another machine, through Tailscale or another HTTPS proxy on this one, see
+[remora on a machine of its own](box.md).
+
 Dictation needs one key more there. A canvas takes no dictation, so `Ctrl+;` hands the
 keys to a text field hidden under the terminal's cursor; the bottom line says dictation is
 on. Then start your system's dictation (`Win+H` on Windows, `Fn Fn` on macOS) and speak.
@@ -334,4 +337,6 @@ Tried in Chrome and Edge on Windows; not yet in Safari or Firefox.
 `REMORA_STATE_DIR` picks another. One remora runs per state folder; to run two, give the
 second its own. It holds `settings.json`, `launchers.json`, `team-programs.json`,
 `remora.log`, the remembered terminals and the key for `ctl` (`instance.json`, readable
-only by you). The listener uses port 47391, or any free port when that is taken.
+only by you). With an outside address it holds `outside.json` and the kept key
+(`web-key`, readable only by you too; see [remora on a machine of its own](box.md)).
+The listener uses port 47391, or any free port when that is taken.

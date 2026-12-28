@@ -803,3 +803,39 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - The colour strip follows the board order, so a worktree's colour can change after
       a move. Pins, folds, groups and sort modes were proposed in #159 and left out.
     Not verified: real key events in the window.
+100. **One outside address, one login, on top of the key; the listener still binds
+    127.0.0.1 only** (#163 step 1, second part; the owner chose the login check). The
+    browser view from another machine goes through an HTTPS proxy on the box, such as
+    Tailscale Serve. remora never listens on the network itself: one mistake there lets
+    someone else type into the terminals. `remora outside ADDRESS --login LOGIN` names the
+    one other Host the listener answers. It is kept in `outside.json` in the state folder.
+    A `.ts.net` address without a login is an error. Only remora's own run reads it, never
+    a scenario or a test (`server::start_on_in`).
+    - Without the setting nothing changes: the local path is the code as it was, and
+      `tests/outside.rs` pins its answers with and without a setting.
+    - Through the address (its Host, said once) every path needs exactly one
+      `Tailscale-User-Login` equal to the one set. A request with
+      `Tailscale-Funnel-Request`, whatever its value, is refused, as is `/ctl` with any
+      key. `/ws` needs exactly one Origin equal to the address, and the key.
+      `X-Forwarded-*` is never read.
+    - The login comes on top of the key and never replaces it: a program on the box can
+      send the same header to 127.0.0.1. It keeps out the people a machine was shared
+      with, even with the link.
+    - While an address is set the key is kept across restarts in `web-key`, so a bookmark
+      goes on working. It is kept in no other case: at a start without the setting a kept
+      key is deleted, and `remora outside off` deletes it and makes a new key at once.
+      `remora ctl new-key` makes a new key, re-registers it for `ctl` and cuts off every
+      view opened with the old one. A changed address cuts them off too.
+    - Readable only by the user: unix 0600 at creation. On Windows `icacls` replaces the
+      folder's inherited rights with one rule, the user's own SID (from `whoami /user`),
+      full control. If that fails, the file is removed and the key is not kept, so a key
+      never lies where others may read it. `instance.json`, which holds the key too, is
+      written the same way now. Administrators can still take any file; that is outside
+      what a program can stop.
+    - Never in a log: with an address set, `remora serve` prints the listener without the
+      key, and `remora ctl link` (or `--outside`) prints the link.
+    - Not tried with Tailscale itself yet; that is the owner's step. remora expects Serve
+      to pass the client's Host on. If Serve sent 127.0.0.1 instead, requests through it
+      would carry a foreign Origin and be refused, so it fails closed.
+    - Found on the way: an error the browser view caused ("nowhere to move it") was
+      written but not sent until the next change of the board. It is sent at once now.

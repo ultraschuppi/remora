@@ -477,7 +477,15 @@ pub fn run(
     hub.set_all_worktrees(all_worktrees);
     let web = match with_web {
         // A port asked for that is taken stops remora; the default falls back to any.
-        true => match server::start_on(hub.clone(), port) {
+        true => match server::start_on_in(
+            hub.clone(),
+            port,
+            // A scenario's terminals are made up: no outside address, no kept key.
+            server::state_dir()
+                .ok()
+                .filter(|_| scenario.is_none())
+                .as_deref(),
+        ) {
             Ok(web) => {
                 println!(
                     "web view on 127.0.0.1:{}   (Ctrl+Shift+O opens the selected terminal)",

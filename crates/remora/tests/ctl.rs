@@ -29,7 +29,7 @@ fn board() -> (Arc<Hub>, Arc<Web>) {
 }
 
 fn ask(web: &Web, body: Value) -> Result<Value, String> {
-    server::ctl_request(web.port, web.key(), &body)
+    server::ctl_request(web.port, &web.key(), &body)
 }
 
 /// Sends raw HTTP and returns the status line.
@@ -217,12 +217,15 @@ fn outsiders_are_refused() {
     let (_hub, web) = board();
     let ok = "HTTP/1.1 200 OK";
     let no = "HTTP/1.1 403 Forbidden";
-    assert_eq!(post(&web, "", web.key()), ok);
+    assert_eq!(post(&web, "", &web.key()), ok);
     // A wrong key, or a web page (which always sends an Origin on a POST).
     assert_eq!(post(&web, "", "0123456789abcdef0123456789abcdef"), no);
     let origin = format!("Origin: http://127.0.0.1:{}\r\n", web.port);
-    assert_eq!(post(&web, &origin, web.key()), no);
-    assert_eq!(post(&web, "Origin: http://evil.example\r\n", web.key()), no);
+    assert_eq!(post(&web, &origin, &web.key()), no);
+    assert_eq!(
+        post(&web, "Origin: http://evil.example\r\n", &web.key()),
+        no
+    );
     // Another name for the same address (DNS rebinding).
     let rebound = format!(
         "POST /ctl HTTP/1.1\r\nHost: evil.example:{}\r\nX-Remora-Key: {}\r\nContent-Length: 2\r\n\r\n{{}}",
@@ -243,8 +246,8 @@ fn outsiders_are_refused() {
     };
     let here = format!("http://127.0.0.1:{}", web.port);
     assert_eq!(ws(&here, "wrong"), no);
-    assert_eq!(ws("http://evil.example", web.key()), no);
-    assert_eq!(ws(&here, web.key()), "HTTP/1.1 101 Switching Protocols");
+    assert_eq!(ws("http://evil.example", &web.key()), no);
+    assert_eq!(ws(&here, &web.key()), "HTTP/1.1 101 Switching Protocols");
 }
 
 #[test]
