@@ -74,7 +74,19 @@ struct OpenDoor {
     /// The port the setting asked for, which it listens on.
     port: u16,
     stop: Arc<AtomicBool>,
+    /// Ends once its listener is closed.
+    ended: std::sync::mpsc::Receiver<()>,
 }
+
+/// The listener for this computer, until `Web::close`.
+struct Listening {
+    stop: Arc<AtomicBool>,
+    /// Ends once the listener is closed.
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+/// How long `Web::close` waits for a listener to let go of its port.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// The running listener: where it is and the key its links carry.
 pub struct Web {
@@ -87,6 +99,8 @@ pub struct Web {
     outside_generation: AtomicU64,
     /// The one outside address, if one is set (`outside.rs`).
     outside: Mutex<Option<Outside>>,
+    /// The listener on `port`, until it is closed.
+    listening: Mutex<Option<Listening>>,
     /// The outside door, open while an address is set and nothing stood in its way.
     door: Mutex<Option<OpenDoor>>,
     /// Why the outside door is shut although an address is set.
@@ -289,7 +303,7 @@ impl Web {
                 return self.shut_door(Some(format!("the key for ctl is not yours alone: {e}")));
             }
         }
-        let listener = match TcpListener::bind(("127.0.0.1", outside.port)) {
+        let listener = match bind(outside.port) {
             Ok(listener) => listener,
             Err(e) => {
                 let why = format!("cannot listen on 127.0.0.1:{}: {e}", outside.port);
@@ -298,18 +312,26 @@ impl Web {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (me, until) = (self.me.clone(), stop.clone());
-        std::thread::spawn(move || door_loop(listener, me, until));
+        let (ended_tx, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            door_loop(listener, me, until);
+            drop(ended_tx);
+        });
         *self.door.lock().unwrap() = Some(OpenDoor {
             port: outside.port,
             stop,
+            ended,
         });
     }
 
     /// Shuts the outside door, if it is open. With a reason, the address is still set
     /// but off, and remora says so.
     fn shut_door(&self, why: Option<String>) {
-        if let Some(door) = self.door.lock().unwrap().take() {
+        let door = self.door.lock().unwrap().take();
+        if let Some(door) = door {
             door.stop.store(true, Ordering::SeqCst);
+            // Its port is free once this returns: the door listens on it no more.
+            let _ = door.ended.recv_timeout(CLOSE_WAIT);
             // The views that came in by it go with it, whatever shut it.
             self.outside_generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -428,14 +450,35 @@ fn kept_key_at_start(dir: &std::path::Path) -> Result<Option<String>, crate::out
     }
 }
 
+/// How long a remora started by a restart waits for a port the one before still holds.
+const PORT_WAIT: Duration = Duration::from_secs(5);
+
+/// Listens on this port of 127.0.0.1 (0: any free one). A remora a restart started gives
+/// a taken port a few seconds: the one before may not have let go of it yet. Otherwise,
+/// and after that, a taken port is an error.
+fn bind(port: u16) -> std::io::Result<TcpListener> {
+    let until = std::time::Instant::now() + PORT_WAIT;
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && restarted()
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Starts the listener on exactly this port, with the outside setting of `state`.
 pub fn start_in(
     hub: Arc<Hub>,
     port: u16,
     state: Option<&std::path::Path>,
 ) -> Result<Arc<Web>, String> {
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
+    let listener = bind(port).map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let (outside, key) = outside_and_key(state)?;
     let instance = new_key()?;
@@ -445,6 +488,7 @@ pub fn start_in(
         generation: AtomicU64::new(0),
         outside_generation: AtomicU64::new(0),
         outside: Mutex::new(outside),
+        listening: Mutex::new(None),
         door: Mutex::new(None),
         shut: Mutex::new(None),
         state: state.map(PathBuf::from),
@@ -453,14 +497,29 @@ pub fn start_in(
         instance,
     });
     let shared = web.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (ended_tx, ended) = std::sync::mpsc::channel::<()>();
+    *web.listening.lock().unwrap() = Some(Listening {
+        stop: stop.clone(),
+        ended,
+    });
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in listener.incoming() {
+            // `close` connects once to wake this: then it ends, and the port is free.
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(stream) = stream else {
+                continue;
+            };
             let hub = hub.clone();
             let web = shared.clone();
             std::thread::spawn(move || {
                 let _ = handle(stream, &web, &hub, Door::Local);
             });
         }
+        drop(listener);
+        drop(ended_tx);
     });
     // With an address set, its door too; if it cannot open, all here still works.
     web.open_door();
@@ -1456,6 +1515,14 @@ pub fn lock_state() -> Result<StateLock, String> {
 /// the state folder before giving up.
 const RESTART_WAIT: &str = "REMORA_RESTART_WAIT_MS";
 
+/// Set when a restart started this remora: it waits for what the one before holds.
+static RESTARTED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a restart started this remora.
+fn restarted() -> bool {
+    RESTARTED.load(Ordering::SeqCst)
+}
+
 /// Starts this program again with the same arguments, to pick up the terminals the
 /// saved list names. The new one waits for this one to let go of the state folder.
 /// `--fresh` is left out: a restart is meant to bring everything back.
@@ -1504,6 +1571,9 @@ pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
         .unwrap_or(0);
     // Read once, at start: the terminals of this remora must not inherit it.
     std::env::remove_var(RESTART_WAIT);
+    if wait > 0 {
+        RESTARTED.store(true, Ordering::SeqCst);
+    }
     let start = std::time::Instant::now();
     loop {
         match lock_state_once(dir) {
@@ -1591,6 +1661,22 @@ impl Web {
         f.write_all(text.to_string().as_bytes())
             .map_err(|e| format!("{show}: {e}"))?;
         Ok(())
+    }
+
+    /// Stops listening, on this computer and at the outside door, and returns once both
+    /// ports are free, or after a short wait. Before a restart: the remora it starts
+    /// listens on the same ports, and this one lets go of them only here, not when its
+    /// process ends (#172).
+    pub fn close(&self) {
+        self.shut_door(None);
+        let listening = self.listening.lock().unwrap().take();
+        if let Some(listening) = listening {
+            listening.stop.store(true, Ordering::SeqCst);
+            // The listener waits in `accept`: one connection wakes it.
+            let at = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+            let _ = std::net::TcpStream::connect_timeout(&at, CLOSE_WAIT);
+            let _ = listening.ended.recv_timeout(CLOSE_WAIT);
+        }
     }
 
     /// Takes the note away again, unless another remora has replaced it since.

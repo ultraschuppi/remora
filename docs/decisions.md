@@ -989,3 +989,15 @@ Calls made by agents while building remora, newest last. One short entry each: w
     `ctl list` gained `background`, left out during a turn, when nobody knows it. chrono came
     in for the local time; only the sender has it. Left out on purpose: cost, load, the tool in
     use (stale before it is drawn), titles, and a team program's alerts and logins.
+
+104. **Before a restart, remora lets go of its ports itself; the next one waits a little
+    for them** (#172). The next remora waited for the state folder's lock, which the old
+    one let go of before its process ended, while its listeners stayed until the very
+    end. So the new one found its port taken and gave up: `remora serve --port` was
+    gone, the window moved to another port and its links broke, and the outside door
+    stayed shut. Now `Web::close` shuts both listeners and returns once their ports are
+    free, before the next remora starts. A remora that a restart started also gives a
+    taken port 5 s. A port another program holds is still an error, after those 5 s. A
+    remora started any other way still says so at once. Each half alone fixes the case
+    seen. Do not drop one because the other suffices: closing guards what the next one
+    cannot see, and waiting guards a slow end.
