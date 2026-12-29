@@ -38,11 +38,13 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
 - `render.rs`: the renderer (wgpu). Rectangles, text and terminal screens are instanced
   quads in one draw call; glyphs are rasterized on the CPU into one texture.
 - `session.rs`: one terminal: a program on a pty the app owns, or a script.
-- `hub.rs`: all sessions. `scenario.rs`: scripted sessions on a timeline.
+- `hub.rs`: all sessions. `hub/removal.rs`: the plan to remove a worktree and its removal
+  (#170). `scenario.rs`: scripted sessions on a timeline.
 - `hooks.rs`: the `remora hook` command and the Claude Code settings entries.
 - `cost.rs`: what a conversation cost so far, from its transcript and list prices.
 - `model.rs`: what `default` means (no `--model`): from Claude Code's settings, read only.
-- `git.rs`: worktrees and branches from git's files, pull requests from `gh`.
+- `git.rs`: worktrees and branches from git's files, pull requests from `gh`. Its
+  removal checks (`removal_facts`) run git through `git_strict`, which fails closed.
 - `control.rs`: what the user can do, as commands. Keys, tests and shots all go through it.
 - `dictation.rs` (macOS only): lets the system's dictation into winit's view (#125).
 - `icon.rs`: the app's icon, drawn in code at any size, and as a Windows `.ico`. The

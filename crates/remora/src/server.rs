@@ -1229,6 +1229,13 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
     }
     let wait = when_idle && !holding.is_empty();
     hub.request_restart(wait);
+    // Git removing a worktree is never cut off: the restart waits for it.
+    if let Some(dir) = hub.removal_running() {
+        return Ok(json!({ "said": format!(
+            "restarting once the removal of {} is done",
+            crate::git::shown(&dir.to_string_lossy())
+        )}));
+    }
     Ok(json!({ "said": match wait {
         true => format!(
             "restarting once no agent is mid-turn or has work in the background (now: {})",
@@ -1370,6 +1377,27 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             let session = hub.await_worktree(&dir, std::time::Duration::from_secs(600))?;
             let dir = session.dir().map(|d| d.to_string_lossy().to_string());
             Ok(json!({ "id": session.id, "dir": dir, "link": web.link_to_show(session.id) }))
+        }
+        // Without a confirm it only says the plan; with the word and the plan's id it
+        // removes the worktree if that is still the plan (#170).
+        "remove-worktree" => {
+            let text = |key: &str| body.get(key).and_then(Value::as_str);
+            let path = PathBuf::from(text("path").ok_or("remove-worktree needs a folder")?);
+            match (text("confirm"), text("plan")) {
+                (None, _) => {
+                    let (plan, lines, can_go) = hub.removal_plan_for_ctl(&path);
+                    let lines: Vec<String> = lines.into_iter().map(|(l, _)| l).collect();
+                    Ok(json!({ "plan": lines, "id": plan.id(), "can_go": can_go, "path": path }))
+                }
+                (Some(word), Some(id)) => {
+                    let said = hub.remove_for_ctl(&path, word, id)?;
+                    hub.wake();
+                    Ok(json!({ "said": said }))
+                }
+                (Some(_), None) => {
+                    Err("--confirm needs --plan with the id the plan printed".into())
+                }
+            }
         }
         "close" => {
             let target = session(id()?)?;
@@ -1731,7 +1759,8 @@ pub fn ctl_reach(port: u16, key: &str, body: &Value) -> Result<Value, Unanswered
     // A new worktree waits for git, which can take minutes (#112): past the server's
     // own limit, so its answer says what happened rather than "gone".
     let wait = match body["cmd"].as_str() {
-        Some("worktree") => 620,
+        // Removing a large worktree can take long too.
+        Some("worktree" | "remove-worktree") => 620,
         _ => 10,
     };
     stream

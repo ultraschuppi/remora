@@ -13,6 +13,9 @@ use crate::hooks;
 use crate::session::{default_command, Clock, Kind, Session};
 use serde_json::{json, Value};
 
+mod removal;
+pub use removal::{plan_lines, Plan as RemovalPlan, WORD as REMOVE_WORD};
+
 /// Something only the window can do, asked for from outside.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
@@ -138,6 +141,25 @@ pub struct Hub {
     /// How each worktree `start_worktree` began came out: the terminal's id, or why
     /// not. For `ctl worktree`, which waits for it (`await_worktree`).
     made: Mutex<HashMap<PathBuf, Result<u32, String>>>,
+    /// The plan to remove a worktree that the window has open, and its removal (#170).
+    removal: Mutex<Option<removal::Removal>>,
+    /// Counts the plans opened: a worker of an older one changes nothing.
+    removal_gen: std::sync::atomic::AtomicU64,
+    /// The folders of worktrees being removed: nothing starts there meanwhile.
+    removing: Mutex<Vec<PathBuf>>,
+    /// Since when (the clock's ms) a removal holds its folder: a restart waits, and the
+    /// header says for what and how long.
+    removing_since: Mutex<Option<u64>>,
+    /// What the last removal the window asked for came to, until it is said.
+    removal_said: Mutex<Option<String>>,
+    /// Plans a scenario states, by folder: used in place of what git would say.
+    staged_removals: Mutex<HashMap<PathBuf, (RemovalPlan, git::Sizes)>>,
+    /// Where Claude Code keeps a file for each session it runs (`sessions/PID.json`):
+    /// a removal refuses a folder one works in (#171 M5). None when there is no home.
+    agent_sessions: Mutex<Option<PathBuf>>,
+    /// Held by a terminal from its check until it is in the list, and by a removal to
+    /// claim its folder: each sees the other (#171 S7).
+    spawn_gate: std::sync::RwLock<()>,
 }
 
 /// Where updating this remora from its source checkout stands.
@@ -420,6 +442,18 @@ impl Hub {
             update_source: Mutex::new(None),
             making: Mutex::new(Vec::new()),
             made: Mutex::new(HashMap::new()),
+            removal: Mutex::new(None),
+            removal_gen: std::sync::atomic::AtomicU64::new(0),
+            removing: Mutex::new(Vec::new()),
+            removing_since: Mutex::new(None),
+            removal_said: Mutex::new(None),
+            staged_removals: Mutex::new(HashMap::new()),
+            // Tests never look at this machine's Claude Code; one that needs it sets it.
+            agent_sessions: Mutex::new(match cfg!(test) {
+                true => None,
+                false => hooks::claude_dir().map(|d| d.join("sessions")),
+            }),
+            spawn_gate: std::sync::RwLock::new(()),
         })
     }
 
@@ -1112,6 +1146,13 @@ impl Hub {
         };
         // Without a folder it starts where remora did; say so, so the tile knows its place.
         let cwd = cwd.or(self.home.as_deref());
+        // A worktree being removed: no terminal starts there, not even a restart.
+        // Held until the terminal is in the list, so a removal that claims the folder
+        // meanwhile sees it.
+        let gate = self.spawn_gate.read().unwrap();
+        if cwd.is_some_and(|d| self.being_removed(d)) {
+            return Err("this worktree is being removed".into());
+        }
         let (cols, rows) = *self.grid.lock().unwrap();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let env: Vec<(String, String)> = self
@@ -1139,6 +1180,7 @@ impl Hub {
         s.refresh();
         self.sessions.lock().unwrap().push(s.clone());
         self.ran.store(true, Ordering::Relaxed);
+        drop(gate);
         self.regroup();
         Ok(s)
     }
@@ -1556,6 +1598,22 @@ impl Hub {
     /// `ctl list`: the countdown before a restart, else where an update stands. An update
     /// that waits says so when no agent is in a turn and background work alone holds it.
     pub fn header_note(&self) -> Option<String> {
+        // A restart never cuts git off while it removes a worktree: it waits, and says so.
+        // Quitting is not held up; git then finishes on its own.
+        if self.restart.lock().unwrap().is_some() {
+            if let Some(dir) = self.removal_running() {
+                let since = self
+                    .removing_since
+                    .lock()
+                    .unwrap()
+                    .unwrap_or(self.clock.now());
+                let secs = self.clock.now().saturating_sub(since) / 1000;
+                let dir = git::shown(&dir.to_string_lossy());
+                return Some(format!(
+                    "restart waits for git to remove {dir} ({secs} s so far)"
+                ));
+            }
+        }
         if let Some(warning) = self.restart_note() {
             return Some(warning);
         }
@@ -1712,6 +1770,10 @@ impl Hub {
     /// warning in the header with none either.
     pub fn restart_due(&self) -> bool {
         let wanted = *self.restart.lock().unwrap();
+        // Never while git removes a worktree: that waits, whatever was asked.
+        if wanted.is_some() && self.removal_running().is_some() {
+            return false;
+        }
         match wanted {
             Some(false) => return true,
             None => return false,

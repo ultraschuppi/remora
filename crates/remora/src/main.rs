@@ -464,6 +464,37 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             json!({"cmd": "worktree", "name": name, "from": from, "prompt": prompt, "model": model,
                    "base": base})
         }
+        "remove-worktree" => {
+            // A folder of its own, as the shell gave it; after `--` one that starts with `-`.
+            let (mut path, mut confirm, mut plan, mut ended) = (None, None, None, false);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--" if !ended => ended = true,
+                    "--confirm" if !ended => {
+                        confirm = Some(it.next().ok_or("--confirm needs the word remove")?.clone())
+                    }
+                    "--plan" if !ended => {
+                        plan = Some(
+                            it.next()
+                                .ok_or("--plan needs the id the plan printed")?
+                                .clone(),
+                        )
+                    }
+                    other if path.is_none() && (ended || !other.starts_with('-')) => {
+                        path = Some(other.to_string())
+                    }
+                    other => return Err(format!("unknown option {other}")),
+                }
+            }
+            let path = path.ok_or("ctl remove-worktree needs the worktree's folder")?;
+            let path = std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(path);
+            // One kind of separator, as the system writes it: `shop-wt/fix` on Windows too.
+            let path: PathBuf = path.components().collect();
+            json!({"cmd": "remove-worktree", "path": path, "confirm": confirm, "plan": plan})
+        }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" | "update" => json!({"cmd": word}),
         "login" => {
@@ -515,6 +546,21 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 text("place"),
                 s["badge"]["text"].as_str().unwrap_or("")
             );
+        }
+    } else if let Some(plan) = answer["plan"].as_array() {
+        for line in plan {
+            println!("{}", line.as_str().unwrap_or(""));
+        }
+        println!();
+        let (id, path) = (
+            answer["id"].as_str().unwrap_or(""),
+            answer["path"].as_str().unwrap_or(""),
+        );
+        match answer["can_go"].as_bool() {
+            Some(true) => println!(
+                "plan {id}; to remove it:\n  remora ctl remove-worktree --confirm remove --plan {id} -- \"{path}\""
+            ),
+            _ => println!("plan {id}: it cannot go now, nothing was removed"),
         }
     } else if let Some(said) = answer["said"].as_str() {
         println!("{said}");
