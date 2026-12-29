@@ -1631,7 +1631,7 @@ pub(crate) mod tests {
     }
 
     /// A link at `link` to the folder `to`: a junction on Windows, else a symbolic link.
-    fn link_to(to: &Path, link: &Path) {
+    pub fn link_to(to: &Path, link: &Path) {
         #[cfg(windows)]
         {
             let out = std::process::Command::new("cmd")
