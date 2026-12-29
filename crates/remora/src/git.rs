@@ -820,25 +820,41 @@ pub fn fetch_origin_default(dir: &Path) -> Result<String, String> {
     Ok(full)
 }
 
-// Removing one worktree on request (#170). Everything here refuses when in doubt: a
-// check that fails, times out or reads something it does not expect is a reason
-// against, never a pass. `unfinished` above is the opposite on purpose (decision 67).
+// Removing one worktree on request (#170, decision 103). Everything here refuses when in
+// doubt: a check that fails, times out, warns or reads something it does not expect is a
+// reason against, never a pass. `unfinished` above is the opposite on purpose (decision 67).
 
 /// How long a git command that only reads may take while a removal is planned.
 pub const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Runs git in `dir` strictly: anything but a clean exit within `limit` is an error that
-/// says why. Never waits for a password or an answer: stdin is closed.
-pub fn git_strict(
+/// What git is never told from outside while it checks or removes a worktree: these
+/// would make it look at another repository, index or work tree than the one named.
+const FOREIGN_GIT: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+/// Runs git in `dir`: what it wrote to stdout and stderr when it ended well within
+/// `limit`, else an error that says why. Never waits for a password or an answer: stdin
+/// is closed. A daemon's idea of what changed (fsmonitor) is not asked: git looks itself.
+fn git_run(
     dir: &Path,
     args: &[&str],
     limit: Option<std::time::Duration>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
     use std::process::Stdio;
     let mut git = std::process::Command::new("git");
+    for var in FOREIGN_GIT {
+        git.env_remove(var);
+    }
     git.arg("-C")
         .arg(dir)
+        .args(["-c", "core.fsmonitor=false", "-c", "core.safecrlf=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         // Reading the status must not write git's files (an index refresh).
@@ -855,13 +871,14 @@ pub fn git_strict(
     let mut child = git
         .spawn()
         .map_err(|e| format!("git could not be started: {e}"))?;
+    // A pipe that cannot be read to its end is no answer, never an empty one.
     let take = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
+        std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
+                pipe.read_to_end(&mut bytes)?;
             }
-            bytes
+            Ok(bytes)
         })
     };
     let out = take(
@@ -890,13 +907,20 @@ pub fn git_strict(
             Err(e) => return Err(format!("git {what} could not be waited for: {e}")),
         }
     };
-    let out = out.join().unwrap_or_default();
-    let said = err.join().unwrap_or_default();
+    let unread = |e: String| format!("what git {what} said could not be read: {e}");
+    let out = out
+        .join()
+        .map_err(|_| unread("the reader stopped".into()))?
+        .map_err(|e| unread(e.to_string()))?;
+    let said = err
+        .join()
+        .map_err(|_| unread("the reader stopped".into()))?
+        .map_err(|e| unread(e.to_string()))?;
     if status.success() {
-        return Ok(out);
+        return Ok((out, said));
     }
-    let said = String::from_utf8_lossy(&said);
-    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty());
+    let text = String::from_utf8_lossy(&said);
+    let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty());
     Err(match last {
         Some(l) => l
             .trim_start_matches("fatal: ")
@@ -904,6 +928,31 @@ pub fn git_strict(
             .to_string(),
         None => format!("git {what} failed"),
     })
+}
+
+/// Runs git in `dir` strictly: anything but a clean exit within `limit` is an error that
+/// says why. What it says on stderr besides is left aside: for git that changes things.
+pub fn git_strict(
+    dir: &Path,
+    args: &[&str],
+    limit: Option<std::time::Duration>,
+) -> Result<Vec<u8>, String> {
+    git_run(dir, args, limit).map(|(out, _)| out)
+}
+
+/// Runs git in `dir` to read, within `READ_LIMIT`: stricter still, anything it says on
+/// stderr is an error too. Git that cannot open a folder only warns and exits well; its
+/// answer then leaves out what it could not see.
+pub fn git_read(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let (out, said) = git_run(dir, args, Some(READ_LIMIT))?;
+    let text = String::from_utf8_lossy(&said);
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        None => Ok(out),
+        Some(line) => Err(format!(
+            "git {} warned: {line}",
+            args.first().copied().unwrap_or("")
+        )),
+    }
 }
 
 /// One worktree as `git worktree list --porcelain -z` names it.
@@ -924,11 +973,7 @@ pub struct Listed {
 /// The worktrees of the repository `dir` belongs to, the main one first, as git lists
 /// them. Anything git says that is not understood is an error.
 pub fn listed_worktrees(dir: &Path) -> Result<Vec<Listed>, String> {
-    let out = git_strict(
-        dir,
-        &["worktree", "list", "--porcelain", "-z"],
-        Some(READ_LIMIT),
-    )?;
+    let out = git_read(dir, &["worktree", "list", "--porcelain", "-z"])?;
     let text = String::from_utf8(out).map_err(|_| "git listed a path that is not UTF-8")?;
     let mut all = Vec::new();
     let mut fields = text.split('\0').peekable();
@@ -973,7 +1018,8 @@ pub fn listed_worktrees(dir: &Path) -> Result<Vec<Listed>, String> {
     Ok(all)
 }
 
-/// Whether `inner` is `outer` or inside it, both as they are on disk.
+/// Whether `inner` is `outer` or inside it, both as they are on disk; as written when
+/// either cannot be resolved.
 pub fn within(inner: &Path, outer: &Path) -> bool {
     let (Ok(inner), Ok(outer)) = (inner.canonicalize(), outer.canonicalize()) else {
         return inner.starts_with(outer);
@@ -981,10 +1027,30 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
     inner.starts_with(outer)
 }
 
+/// Whether `inner` is in `outer` for a removal's checks: None when either cannot be
+/// resolved, which the caller counts against.
+pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
+    let inner = inner.canonicalize().ok()?;
+    let outer = outer.canonicalize().ok()?;
+    Some(inner.starts_with(outer))
+}
+
+/// A path as people read it: the system's separators, without Windows' `\\?\`.
+pub fn shown(path: &str) -> String {
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+    // Git writes `C:/Users/...` on Windows; a path without a drive stays as written.
+    match cfg!(windows) && plain.get(1..2) == Some(":") {
+        true => plain.replace('/', "\\"),
+        false => plain.to_string(),
+    }
+}
+
 /// What git says about a worktree that the user asked to remove, and what is against it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// All of it is what a yes is given to (`Plan::id`): any difference is another plan.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Facts {
-    /// The worktree as git spells it in its list: what the removal is given.
+    /// The worktree as git spells it in its list: what the removal is given. This is the
+    /// folder that goes, whatever link it was reached by.
     pub spelled: String,
     /// The main worktree (or bare repository) as git spells it: where git is run.
     pub main: String,
@@ -1006,27 +1072,51 @@ pub struct Facts {
     pub against: Vec<String>,
 }
 
+/// Up to `n` names, and how many more: `a, b and 3 more`.
+fn some_of(names: &[String], n: usize) -> String {
+    let shown = names[..names.len().min(n)].join(", ");
+    match names.len().saturating_sub(n) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Whether something is at `path`: an error when that cannot be told.
+fn there(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{} cannot be looked at: {e}", path.display())),
+    }
+}
+
 /// Reads everything a removal of the worktree at `dir` depends on. An error when git
-/// cannot answer: the caller refuses then.
+/// cannot answer, or warns: the caller refuses then.
 pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
     let text = |args: &[&str]| -> Result<String, String> {
-        let out = git_strict(dir, args, Some(READ_LIMIT))?;
+        let out = git_read(dir, args)?;
         String::from_utf8(out).map_err(|_| format!("git {} said what is not UTF-8", args[0]))
     };
     let real = dir
         .canonicalize()
         .map_err(|e| format!("{} cannot be read: {e}", dir.display()))?;
     let top = text(&["rev-parse", "--show-toplevel"])?;
-    if !within(Path::new(top.trim()), &real) || !within(&real, Path::new(top.trim())) {
+    if surely_within(Path::new(top.trim()), &real) != Some(true)
+        || surely_within(&real, Path::new(top.trim())) != Some(true)
+    {
         return Err(format!(
             "{} is not the top folder of a worktree",
             dir.display()
         ));
     }
     let listed = listed_worktrees(dir)?;
+    let same = |l: &Listed| {
+        surely_within(Path::new(&l.path), &real) == Some(true)
+            && surely_within(&real, Path::new(&l.path)) == Some(true)
+    };
     let at = listed
         .iter()
-        .position(|l| within(Path::new(&l.path), &real) && within(&real, Path::new(&l.path)))
+        .position(same)
         .ok_or("git does not list it among the repository's worktrees")?;
     let me = &listed[at];
     let mut against = Vec::new();
@@ -1046,8 +1136,11 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
         against.push("git says its folder is gone already (git worktree prune)".to_string());
     }
     for other in listed.iter().filter(|l| l.path != me.path) {
-        if within(Path::new(&other.path), &real) {
-            against.push(format!("another worktree is inside it: {}", other.path));
+        // One that cannot be resolved may be inside: no.
+        match surely_within(Path::new(&other.path), &real) {
+            Some(false) => {}
+            Some(true) => against.push(format!("another worktree is inside it: {}", other.path)),
+            None => against.push(format!("another worktree may be inside it: {}", other.path)),
         }
     }
     let head = me
@@ -1066,7 +1159,7 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
         ("sequencer", "a cherry-pick or revert"),
     ];
     for (file, what) in underway {
-        if gitdir.join(file).exists() {
+        if there(&gitdir.join(file))? {
             against.push(format!("{what} is under way in it"));
         }
     }
@@ -1081,6 +1174,46 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
     if changed > 0 {
         let what = if changed == 1 { "file" } else { "files" };
         against.push(format!("{changed} changed or untracked {what}"));
+    }
+    // Files git is told not to look at: their edits are not in the status (#171 M1).
+    // Lower case is assume-unchanged, `S` skip-worktree; a sparse checkout marks files
+    // that are not there with `S` too, and those lose nothing.
+    let flagged = text(&["ls-files", "-v", "-z"])?;
+    let mut unseen = Vec::new();
+    for entry in flagged.split('\0').filter(|e| !e.is_empty()) {
+        let (tag, path) = entry
+            .split_once(' ')
+            .ok_or_else(|| format!("git ls-files said \"{entry}\""))?;
+        let hidden = match tag {
+            "H" | "M" => false,
+            "S" => true,
+            t if t.len() == 1 && t.chars().all(|c| c.is_ascii_lowercase()) => true,
+            other => return Err(format!("git ls-files said \"{other}\" about a file")),
+        };
+        if hidden && there(&real.join(path))? {
+            unseen.push(path.to_string());
+        }
+    }
+    if !unseen.is_empty() {
+        against.push(format!(
+            "git is told not to look at {} (skip-worktree or assume-unchanged): edits there \
+             would go unseen: {}",
+            match unseen.len() {
+                1 => "1 file".to_string(),
+                n => format!("{n} files"),
+            },
+            some_of(&unseen, 5)
+        ));
+    }
+    // A submodule with its own checkout: git refuses it, and the plan says so first.
+    let staged = text(&["ls-files", "--stage", "-z"])?;
+    for entry in staged.split('\0').filter(|e| e.starts_with("160000 ")) {
+        let path = entry.split_once('\t').map_or("", |(_, p)| p);
+        if there(&real.join(path).join(".git"))? {
+            against.push(format!(
+                "submodule {path} is checked out in it: git does not remove a worktree with one"
+            ));
+        }
     }
     let count = |args: &[&str]| -> Result<usize, String> {
         let said = text(args)?;
@@ -1134,9 +1267,11 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
     ])?;
     let (mut files, mut folders, mut links) = (Vec::new(), Vec::new(), Vec::new());
     for entry in ignored.split('\0').filter(|e| !e.is_empty()) {
-        let on_disk = std::fs::symlink_metadata(real.join(entry.trim_end_matches('/')));
-        match on_disk {
-            Ok(m) if m.file_type().is_symlink() => links.push(entry.to_string()),
+        let path = real.join(entry.trim_end_matches('/'));
+        let on_disk = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("{} cannot be looked at: {e}", path.display()))?;
+        match () {
+            _ if on_disk.file_type().is_symlink() => links.push(entry.to_string()),
             _ if entry.ends_with('/') => folders.push(entry.to_string()),
             _ => files.push(entry.to_string()),
         }
@@ -1160,10 +1295,14 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
 pub enum Removed {
     /// Git removed it and the folder is gone.
     Done,
-    /// Git refused, and still lists it: nothing was removed. Git's reason.
+    /// Git refused and the folder is whole, as the plan showed it: nothing was removed.
+    /// Git's reason.
     Refused(String),
-    /// Git no longer lists it, but its folder is still there, in part: what is left
-    /// stays for the user. Git's reason, if it gave one.
+    /// The folder is gone, but git still lists it (`git worktree prune` tidies that up).
+    /// Git's reason, if it gave one.
+    Listed(Option<String>),
+    /// Part of the folder is still there: what is left stays for the user. Git's
+    /// reason, if it gave one.
     Halfway(Option<String>),
 }
 
@@ -1174,31 +1313,60 @@ pub fn remove_worktree(facts: &Facts) -> Removed {
     // `--`: whatever the path looks like, it is never taken for an option.
     let said = git_strict(main, &["worktree", "remove", "--", &facts.spelled], None).err();
     let path = Path::new(&facts.spelled);
-    let listed = listed_worktrees(main).map(|all| {
-        all.iter()
-            .any(|l| l.path == facts.spelled || (path.exists() && within(Path::new(&l.path), path)))
-    });
-    match listed {
-        Ok(true) => Removed::Refused(said.unwrap_or("git still lists it".into())),
-        Ok(false) if std::fs::symlink_metadata(path).is_err() => Removed::Done,
-        Ok(false) => Removed::Halfway(said),
-        Err(e) => Removed::Halfway(Some(format!("git could not say what is left: {e}"))),
+    let listed = listed_worktrees(main).map(|all| all.iter().any(|l| l.path == facts.spelled));
+    match (listed, there(path)) {
+        (Ok(false), Ok(false)) => Removed::Done,
+        (Ok(true), Ok(false)) => Removed::Listed(said),
+        (Ok(true), Ok(true)) if whole(facts) => {
+            Removed::Refused(said.unwrap_or("git still lists it".into()))
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            Removed::Halfway(Some(format!("git could not say what is left: {e}")))
+        }
+        _ => Removed::Halfway(said),
     }
+}
+
+/// Whether the worktree of `facts` is all there still: every file git has, and every
+/// ignored file, folder and link the plan named. Anything that cannot be told is a no.
+fn whole(facts: &Facts) -> bool {
+    let root = Path::new(&facts.spelled);
+    let ignored = facts.files.iter().chain(&facts.folders).chain(&facts.links);
+    let kept = ignored
+        .map(|e| there(&root.join(e.trim_end_matches('/'))))
+        .all(|t| t == Ok(true));
+    let deleted = git_read(root, &["ls-files", "--deleted", "-z"]);
+    kept && deleted.is_ok_and(|d| d.is_empty())
 }
 
 /// What a worktree holds on disk, read while a plan to remove it is open: in all, and
 /// in each of its ignored folders. On Unix by blocks, as `du` counts; on Windows by file
-/// sizes. Links are counted as links, never followed.
+/// sizes. Links are counted as links, never followed. On the way it finds what a yes
+/// must wait for: repositories of their own inside, and folders it cannot open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sizes {
+    /// None until all is read.
     pub total: Option<u64>,
     /// In the order of `Facts::folders`; None until read.
     pub folders: Vec<Option<u64>>,
+    /// Folders below it with a `.git` of their own, relative to it: they would go too.
+    pub repos: Vec<String>,
+    /// What could not be opened or looked at, relative to it: sizes are at least.
+    pub unread: Vec<String>,
+    /// True once all of it was walked.
+    pub done: bool,
+}
+
+impl Sizes {
+    /// Whether the walk is done and found nothing that is against removing.
+    pub fn clean(&self) -> bool {
+        self.done && self.repos.is_empty() && self.unread.is_empty()
+    }
 }
 
 /// Walks `root` once and fills `sizes` as it goes, each folder of `folders` (as git
 /// lists them, relative to `root`) when it is done and the whole at the end. Stops
-/// without a total as soon as `stop` is set.
+/// without a total, and not done, as soon as `stop` is set.
 pub fn read_sizes(
     root: &Path,
     folders: &[String],
@@ -1210,38 +1378,78 @@ pub fn read_sizes(
         .enumerate()
         .map(|(i, f)| (root.join(f.trim_end_matches('/')), i))
         .collect();
-    sizes.lock().unwrap().folders = vec![None; folders.len()];
-    let total = walk(root, &parts, stop, sizes);
-    if let Some(total) = total {
-        sizes.lock().unwrap().total = Some(total);
+    *sizes.lock().unwrap() = Sizes {
+        folders: vec![None; folders.len()],
+        ..Sizes::default()
+    };
+    let walker = Walker {
+        root,
+        parts: &parts,
+        stop,
+        sizes,
+    };
+    if let Some(total) = walker.walk(root) {
+        let mut sizes = sizes.lock().unwrap();
+        sizes.total = Some(total);
+        sizes.done = true;
     }
 }
 
-fn walk(
-    path: &Path,
-    parts: &std::collections::HashMap<PathBuf, usize>,
-    stop: &std::sync::atomic::AtomicBool,
-    sizes: &std::sync::Mutex<Sizes>,
-) -> Option<u64> {
-    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
+struct Walker<'a> {
+    root: &'a Path,
+    parts: &'a std::collections::HashMap<PathBuf, usize>,
+    stop: &'a std::sync::atomic::AtomicBool,
+    sizes: &'a std::sync::Mutex<Sizes>,
+}
+
+impl Walker<'_> {
+    fn name(&self, path: &Path) -> String {
+        let rel = path.strip_prefix(self.root).unwrap_or(path);
+        rel.to_string_lossy().replace('\\', "/")
     }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return Some(0);
-    };
-    let own = on_disk(&meta);
-    // A link (a junction too) is not followed: what it points to is not in the worktree.
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Some(own);
+
+    fn walk(&self, path: &Path) -> Option<u64> {
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            // Gone while walking: nothing there to count.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(0),
+            Err(_) => {
+                self.sizes.lock().unwrap().unread.push(self.name(path));
+                return Some(0);
+            }
+        };
+        let own = on_disk(&meta);
+        // A link (a junction too) is not followed: what it points to is not in the worktree.
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Some(own);
+        }
+        let entries = match std::fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(_) => {
+                self.sizes.lock().unwrap().unread.push(self.name(path));
+                return Some(own);
+            }
+        };
+        let mut sum = own;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                self.sizes.lock().unwrap().unread.push(self.name(path));
+                continue;
+            };
+            // A `.git` below the top: a repository of its own, which goes with it.
+            if entry.file_name() == ".git" && path != self.root {
+                self.sizes.lock().unwrap().repos.push(self.name(path));
+            }
+            sum += self.walk(&entry.path())?;
+        }
+        if let Some(i) = self.parts.get(path) {
+            self.sizes.lock().unwrap().folders[*i] = Some(sum);
+        }
+        Some(sum)
     }
-    let mut sum = own;
-    for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
-        sum += walk(&entry.path(), parts, stop, sizes)?;
-    }
-    if let Some(i) = parts.get(path) {
-        sizes.lock().unwrap().folders[*i] = Some(sum);
-    }
-    Some(sum)
 }
 
 #[cfg(unix)]
@@ -1560,6 +1768,193 @@ pub(crate) mod tests {
         // Left as it was left: remora deleted nothing of it itself.
         assert!(linked.join(".env").exists());
         assert!(!run_git(&main, &["worktree", "list"]).contains("fix"));
+    }
+
+    /// A folder nobody may open (by this user), for as long as the guard lives. None
+    /// when the system lets this user in anyway (root on Unix): nothing to test then.
+    pub(crate) struct Shut(PathBuf);
+
+    impl Shut {
+        pub(crate) fn new(dir: &Path) -> Option<Shut> {
+            #[cfg(windows)]
+            {
+                let user = std::env::var("USERNAME").unwrap();
+                let out = std::process::Command::new("icacls")
+                    .arg(dir)
+                    .args(["/deny", &format!("{user}:(OI)(CI)(RD)")])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let shut = Shut(dir.to_path_buf());
+            std::fs::read_dir(dir).is_err().then_some(shut)
+        }
+    }
+
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            #[cfg(windows)]
+            {
+                let user = std::env::var("USERNAME").unwrap();
+                let _ = std::process::Command::new("icacls")
+                    .arg(&self.0)
+                    .args(["/remove:d", &user])
+                    .output();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    #[test]
+    fn files_git_is_told_not_to_look_at_are_against_it_unless_they_are_not_there() {
+        let (_, linked) = real_repo("rm-unseen");
+        // Edits git does not report: the status is clean, the edits would go.
+        run_git(&linked, &["update-index", "--skip-worktree", "cart.txt"]);
+        std::fs::write(linked.join("cart.txt"), "mine\n").unwrap();
+        run_git(
+            &linked,
+            &["update-index", "--assume-unchanged", ".gitignore"],
+        );
+        std::fs::write(linked.join(".gitignore"), ".env\ntarget/\nmine/\n").unwrap();
+        assert_eq!(run_git(&linked, &["status", "--porcelain"]), "");
+        let against = facts(&linked).against;
+        let said = against.join("\n");
+        assert!(said.contains("told not to look at 2 files"), "{said}");
+        assert!(
+            said.contains("cart.txt") && said.contains(".gitignore"),
+            "{said}"
+        );
+        // As a sparse checkout leaves it: marked, and not there. Nothing to lose.
+        run_git(
+            &linked,
+            &["update-index", "--no-assume-unchanged", ".gitignore"],
+        );
+        run_git(&linked, &["checkout", "--", ".gitignore"]);
+        std::fs::remove_file(linked.join("cart.txt")).unwrap();
+        assert_eq!(facts(&linked).against, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_folder_git_cannot_open_is_no_answer_and_the_walk_says_it_was_not_read() {
+        let (_, linked) = real_repo("rm-shut");
+        let locked = linked.join("notes");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("draft.txt"), "mine\n").unwrap();
+        let Some(shut) = Shut::new(&locked) else {
+            return;
+        };
+        // Git only warns and calls it clean; that is no answer.
+        let e = removal_facts(&linked).unwrap_err();
+        assert!(e.contains("warned"), "{e}");
+        // The walk does not pass over it either.
+        let sizes = std::sync::Mutex::new(Sizes::default());
+        read_sizes(&linked, &[], &Default::default(), &sizes);
+        let sizes = sizes.into_inner().unwrap();
+        assert!(sizes.done && !sizes.clean(), "{sizes:?}");
+        assert_eq!(sizes.unread, vec!["notes".to_string()]);
+        drop(shut);
+        assert!(locked.join("draft.txt").exists());
+    }
+
+    #[test]
+    fn a_repository_of_its_own_or_a_submodule_inside_is_found_before_the_word() {
+        let (main, linked) = real_repo("rm-repos");
+        // A clone kept in an ignored folder: git would delete it without a word.
+        let inner = linked.join("target").join("vendor").join("lib");
+        std::fs::create_dir_all(&inner).unwrap();
+        run_git(&inner, &["init", "-q"]);
+        let f = facts(&linked);
+        assert_eq!(f.against, Vec::<String>::new(), "git does not see it");
+        assert_eq!(f.folders, vec!["target/".to_string()]);
+        let sizes = std::sync::Mutex::new(Sizes::default());
+        read_sizes(&linked, &f.folders, &Default::default(), &sizes);
+        let sizes = sizes.into_inner().unwrap();
+        assert_eq!(sizes.repos, vec!["target/vendor/lib".to_string()]);
+        assert!(sizes.done && !sizes.clean());
+        std::fs::remove_dir_all(linked.join("target")).unwrap();
+        // A submodule that is checked out: in the plan, before git refuses.
+        let lib = main.parent().unwrap().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        run_git(&lib, &["init", "-q", "-b", "main"]);
+        std::fs::write(lib.join("a.txt"), "a\n").unwrap();
+        run_git(&lib, &["add", "."]);
+        run_git(&lib, &["commit", "-q", "-m", "lib"]);
+        let from = lib.to_string_lossy().to_string();
+        run_git(
+            &linked,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &from,
+                "lib",
+            ],
+        );
+        run_git(&linked, &["commit", "-q", "-m", "lib"]);
+        let against = facts(&linked).against;
+        assert!(
+            against
+                .iter()
+                .any(|a| a.starts_with("submodule lib is checked out")),
+            "{against:?}"
+        );
+    }
+
+    #[test]
+    fn whole_means_every_file_git_has_and_every_ignored_one_the_plan_named() {
+        let (_, linked) = real_repo("rm-whole");
+        std::fs::write(linked.join(".env"), "TOKEN=x\n").unwrap();
+        let f = facts(&linked);
+        assert!(whole(&f));
+        std::fs::remove_file(linked.join(".env")).unwrap();
+        assert!(!whole(&f), "an ignored file the plan named is gone");
+        std::fs::write(linked.join(".env"), "TOKEN=x\n").unwrap();
+        std::fs::remove_file(linked.join("cart.txt")).unwrap();
+        assert!(!whole(&f), "a file git has is gone");
+        // Refused and whole: nothing was removed. Git's own words.
+        run_git(&linked, &["checkout", "--", "cart.txt"]);
+        std::fs::write(linked.join("note.txt"), "mine\n").unwrap();
+        let removed = remove_worktree(&f);
+        assert!(
+            matches!(removed, Removed::Refused(ref w) if w.contains("untracked")),
+            "{removed:?}"
+        );
+        assert!(linked.join("note.txt").exists());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn git_that_fails_on_its_own_entry_after_the_folder_went_says_it_is_gone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (main, linked) = real_repo("rm-entry");
+        let f = facts(&linked);
+        // Another program holds git's own entry for it: git deletes the folder first,
+        // then cannot delete the entry.
+        let entry = main
+            .join(".git")
+            .join("worktrees")
+            .join("fix")
+            .join("gitdir");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&entry)
+            .unwrap();
+        let removed = remove_worktree(&f);
+        drop(held);
+        assert!(matches!(removed, Removed::Listed(_)), "{removed:?}");
+        assert!(!linked.exists());
     }
 
     /// A repository with one linked worktree, as git lays it out.

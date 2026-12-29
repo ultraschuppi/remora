@@ -1,4 +1,4 @@
-//! Removing one worktree on request (#170, decision 102). remora never removes a
+//! Removing one worktree on request (#170, decision 103). remora never removes a
 //! worktree on its own judgment: only when the user asks, after a plan and the typed
 //! word, and only when a fresh check right before the call still says what the plan
 //! said. Git does the removing, never with `--force`; remora deletes nothing itself and
@@ -15,12 +15,10 @@ use crate::git::{self, Facts, Removed, Sizes};
 /// The word the user types to remove a worktree.
 pub const WORD: &str = "remove";
 
-/// How many ignored files and folders a plan names; it says how many more there are.
+/// How many ignored files and folders the window's plan names; it says how many more
+/// there are. `ctl` names all.
 const FILES_SHOWN: usize = 10;
 const FOLDERS_SHOWN: usize = 8;
-
-/// How long `remora ctl remove-worktree` reads sizes before it prints the plan.
-const CTL_SIZES: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A plan to remove one worktree: what git says, what remora knows against it, and what
 /// the user should know before saying yes.
@@ -36,18 +34,19 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether the word removes it.
+    /// Whether git and remora have nothing against it. The word also waits for the walk
+    /// through what it holds (`Sizes::clean`).
     pub fn can_go(&self) -> bool {
         self.facts.is_some() && self.against.is_empty()
     }
 
-    /// What a yes is given to: the path, the commit, the branch and the ignored files
-    /// by name. Another id is another plan.
+    /// What a yes is given to: all git said, which folder, which commit and branch, and
+    /// every ignored file, folder and link by name. Another id is another plan.
     pub fn id(&self) -> String {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match &self.facts {
-            Some(f) => (&f.spelled, &f.head, &f.branch, &f.files, &f.links).hash(&mut h),
+            Some(f) => f.hash(&mut h),
             None => self.dir.hash(&mut h),
         }
         self.can_go().hash(&mut h);
@@ -71,9 +70,11 @@ pub(super) struct Removal {
     key: String,
     dir: PathBuf,
     step: Step,
-    /// Stops the size walk when the plan closes.
+    /// Stops the walk through what it holds when the plan closes.
     stop: Arc<AtomicBool>,
     sizes: Arc<Mutex<Sizes>>,
+    /// When that walk began: the plan says for how long it reads.
+    walked: std::time::Instant,
     /// Said once above the plan: why it is another plan than before.
     note: Option<String>,
     /// False once the user closed it while git removes: the outcome is still said.
@@ -84,6 +85,12 @@ enum Step {
     Checking,
     Planned(Box<Plan>),
     Removing,
+}
+
+/// Whether `place` is in `dir`, as a removal's checks count: one that cannot be resolved
+/// may be.
+fn maybe_in(place: &Path, dir: &Path) -> bool {
+    git::surely_within(place, dir) != Some(false)
 }
 
 impl Hub {
@@ -113,20 +120,17 @@ impl Hub {
 
     /// What remora knows against the plan, or that the user should know: where it
     /// started (`home`), terminals and agents in it, a worktree still made or removed.
+    /// A place that cannot be resolved counts as in it.
     fn add_reasons(&self, plan: &mut Plan, home: Option<&Path>, mine: bool) {
         let dir = plan.dir.clone();
         let dir = dir.as_path();
         let (against, points) = (&mut plan.against, &mut plan.points);
-        if home.is_some_and(|h| git::within(h, dir)) {
+        if home.is_some_and(|h| maybe_in(h, dir)) {
             against.push("remora started in it".into());
         }
-        if self
-            .making
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|d| git::within(d, dir))
-        {
+        // Copied first: the disk is never read while these are locked.
+        let making = self.making.lock().unwrap().clone();
+        if making.iter().any(|d| maybe_in(d, dir)) {
             against.push("it is still being made".into());
         }
         if !mine && self.being_removed(dir) {
@@ -136,23 +140,30 @@ impl Hub {
         for s in self.list() {
             let key = PathBuf::from(s.group().key);
             let places = [s.dir(), s.start_dir.clone(), Some(key)];
-            if !places.iter().flatten().any(|p| git::within(p, dir)) {
-                continue;
-            }
-            if let Some(pid) = s.outside() {
-                against.push(format!("agent runs outside remora, pid {pid}"));
-            }
-            if !s.dormant && !s.dismissed() {
-                open.push(s.title());
-            }
-            if let Some(pr) = s.pr().filter(|p| p.state == "open" || p.state == "draft") {
-                let said = format!(
-                    "pull request #{} is open: it and its branch stay",
-                    pr.number
-                );
-                if !points.contains(&said) {
-                    points.push(said);
+            let found: Vec<Option<bool>> = places
+                .iter()
+                .flatten()
+                .map(|p| git::surely_within(p, dir))
+                .collect();
+            let live = !s.dormant && !s.dismissed();
+            if found.contains(&Some(true)) {
+                if let Some(pid) = s.outside() {
+                    against.push(format!("agent runs outside remora, pid {pid}"));
                 }
+                if live {
+                    open.push(s.title());
+                }
+                if let Some(pr) = s.pr().filter(|p| p.state == "open" || p.state == "draft") {
+                    let said = format!(
+                        "pull request #{} is open: it and its branch stay",
+                        pr.number
+                    );
+                    if !points.contains(&said) {
+                        points.push(said);
+                    }
+                }
+            } else if live && found.contains(&None) {
+                against.push(format!("where terminal {} works cannot be told", s.title()));
             }
         }
         match open.len() {
@@ -160,20 +171,43 @@ impl Hub {
             1 => against.push(format!("a terminal is open in it: {}", open[0])),
             n => against.push(format!("{n} terminals are open in it: {}", open.join(", "))),
         }
+        // Claude Code wherever it runs, by the file it keeps for each session (#171 M5).
+        let sessions = self.agent_sessions.lock().unwrap().clone();
+        if let Some(sessions) = sessions {
+            let read = crate::hooks::claude_folders(&sessions)
+                .and_then(|found| Ok((found, crate::hooks::running_pids()?)));
+            match read {
+                Err(e) => against.push(format!("Claude Code's sessions cannot be told: {e}")),
+                Ok((found, running)) => {
+                    for (pid, cwd) in found.iter().filter(|(pid, _)| running.contains(pid)) {
+                        match cwd {
+                            Some(cwd) if !maybe_in(cwd, dir) => {}
+                            Some(_) => against.push(format!("Claude Code runs in it, pid {pid}")),
+                            None => against.push(format!(
+                                "Claude Code runs as pid {pid}, and its session file names no folder"
+                            )),
+                        }
+                    }
+                }
+            }
+        }
         against.dedup();
     }
 
     /// Whether a removal holds the folder `dir` is in: no terminal starts there.
     pub(super) fn being_removed(&self, dir: &Path) -> bool {
-        self.removing
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|d| git::within(dir, d))
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let held = self.removing.lock().unwrap().clone();
+        held.iter().any(|d| real.starts_with(d))
+    }
+
+    /// The folder of a removal that runs now, if any: a restart waits for it.
+    pub fn removal_running(&self) -> Option<PathBuf> {
+        self.removing.lock().unwrap().first().cloned()
     }
 
     /// Opens a plan to remove the worktree at `dir` (`D` on the board): git is read on a
-    /// worker, then the sizes, while the plan is open.
+    /// worker, then what it holds, while the plan is open.
     pub fn open_removal(self: &Arc<Self>, dir: &Path, key: &str) -> Result<(), String> {
         let mut held = self.removal.lock().unwrap();
         if let Some(r) = held.as_ref().filter(|r| matches!(r.step, Step::Removing)) {
@@ -193,6 +227,7 @@ impl Hub {
             step: Step::Checking,
             stop: Arc::new(AtomicBool::new(false)),
             sizes: Arc::new(Mutex::new(Sizes::default())),
+            walked: std::time::Instant::now(),
             note: None,
             shown: true,
         });
@@ -227,7 +262,7 @@ impl Hub {
     }
 
     /// Puts a plan in place of whatever was read for the open removal `gen`, and starts
-    /// reading its sizes.
+    /// the walk through what it holds.
     fn planned(self: &Arc<Self>, gen: u64, plan: Plan, note: Option<String>) {
         let mut held = self.removal.lock().unwrap();
         let Some(r) = held.as_mut().filter(|r| r.gen == gen) else {
@@ -240,6 +275,7 @@ impl Hub {
         r.stop.store(true, Ordering::Relaxed);
         r.stop = Arc::new(AtomicBool::new(false));
         r.sizes = Arc::new(Mutex::new(Sizes::default()));
+        r.walked = std::time::Instant::now();
         if let Some(folders) = folders {
             let (stop, sizes, dir) = (r.stop.clone(), r.sizes.clone(), r.dir.clone());
             let hub = Arc::downgrade(self);
@@ -269,16 +305,20 @@ impl Hub {
     }
 
     /// The user typed `word` and Enter. Anything but the word removes nothing. The word
-    /// removes the worktree of the plan shown, if a fresh check says the same; else the
-    /// fresh plan is shown, with a note.
+    /// removes the worktree of the plan shown, once all it holds is read, if a fresh
+    /// check says the same; else the fresh plan is shown, with a note.
     pub fn confirm_removal(self: &Arc<Self>, word: &str) -> Result<(), String> {
         if word.trim() != WORD {
             return Err(format!("type {WORD}, then enter: nothing was removed"));
         }
         let mut held = self.removal.lock().unwrap();
         let r = held.as_mut().ok_or("no plan is open")?;
+        let walked = r.sizes.lock().unwrap().clone();
         let id = match &r.step {
-            Step::Planned(plan) if plan.can_go() => plan.id(),
+            Step::Planned(plan) if plan.can_go() && walked.clean() => plan.id(),
+            Step::Planned(plan) if plan.can_go() && !walked.done => {
+                return Err("the word works once all it holds is read".into())
+            }
             Step::Planned(_) => return Err("it cannot go: see what is against it".into()),
             Step::Checking => return Err("the plan is still being read".into()),
             Step::Removing => return Err("it is being removed".into()),
@@ -339,9 +379,14 @@ impl Hub {
             }
             Step::Planned(plan) => {
                 let sizes = r.sizes.lock().unwrap().clone();
-                let reading = !r.stop.load(Ordering::Relaxed);
-                lines.extend(plan_lines(plan, &sizes, reading));
-                (plan.can_go(), None)
+                let reading = !r.stop.load(Ordering::Relaxed) && !sizes.done;
+                lines.extend(plan_lines(plan, &sizes, reading, false));
+                // The word waits for the walk: a repository of its own may be inside.
+                let busy = (plan.can_go() && !sizes.done).then(|| {
+                    let ms = r.walked.elapsed().as_millis() as u64;
+                    ("reading what it holds".to_string(), ms)
+                });
+                (plan.can_go() && sizes.clean(), busy)
             }
             Step::Removing => {
                 lines.push((r.dir.display().to_string(), false));
@@ -362,28 +407,18 @@ impl Hub {
         })
     }
 
-    /// `remora ctl remove-worktree PATH`: the plan as it is now, with the sizes read for
-    /// a few seconds at most, and its id for the confirm.
-    pub fn removal_plan_for_ctl(&self, dir: &Path) -> (Plan, Vec<(String, bool)>) {
+    /// `remora ctl remove-worktree PATH`: the plan as it is now, everything it holds
+    /// read, every file and folder named; its id for the confirm, and whether it can go.
+    pub fn removal_plan_for_ctl(&self, dir: &Path) -> (Plan, Vec<(String, bool)>, bool) {
         let plan = self.removal_plan(dir);
         let sizes = Mutex::new(Sizes::default());
         if let Some(f) = &plan.facts {
-            let (stop, done) = (AtomicBool::new(false), AtomicBool::new(false));
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    git::read_sizes(dir, &f.folders, &stop, &sizes);
-                    done.store(true, Ordering::Relaxed);
-                });
-                let start = std::time::Instant::now();
-                while !done.load(Ordering::Relaxed) && start.elapsed() < CTL_SIZES {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                stop.store(true, Ordering::Relaxed);
-            });
+            git::read_sizes(dir, &f.folders, &AtomicBool::new(false), &sizes);
         }
         let sizes = sizes.into_inner().unwrap();
-        let lines = plan_lines(&plan, &sizes, false);
-        (plan, lines)
+        let lines = plan_lines(&plan, &sizes, false, true);
+        let can_go = plan.can_go() && sizes.clean();
+        (plan, lines, can_go)
     }
 
     /// `remora ctl remove-worktree PATH --confirm remove --plan ID`: removes it if the
@@ -396,16 +431,17 @@ impl Hub {
             Ok(said) => Ok(said),
             Err(Refusal::Failed(e)) => Err(e),
             Err(Refusal::Changed(_)) => {
-                // As the plan is now, sizes too.
-                let (now, lines) = self.removal_plan_for_ctl(dir);
+                // As the plan is now, all of it read.
+                let (now, lines, can_go) = self.removal_plan_for_ctl(dir);
                 let text: Vec<String> = lines.into_iter().map(|(l, _)| l).collect();
-                let next = match now.can_go() {
-                    true => "plan {id} is not what it is now; nothing was removed. The plan now",
-                    false => "it cannot go now; nothing was removed",
+                let next = match can_go {
+                    true => format!(
+                        "plan {id} is not what it is now; nothing was removed. The plan now"
+                    ),
+                    false => "it cannot go now; nothing was removed".to_string(),
                 };
                 Err(format!(
-                    "{}:\n\n{}\n\nplan {}",
-                    next.replace("{id}", id),
+                    "{next}:\n\n{}\n\nplan {}",
                     text.join("\n"),
                     now.id()
                 ))
@@ -417,17 +453,31 @@ impl Hub {
     /// the user said yes to (`id`). Holds the folder meanwhile: nothing starts there,
     /// and no other removal takes it. Its tiles say what happens, with the time.
     fn carry_out(&self, dir: &Path, id: &str) -> Result<String, Refusal> {
+        let real = dir
+            .canonicalize()
+            .map_err(|e| Refusal::Failed(format!("{} cannot be read: {e}", dir.display())))?;
         {
+            // A terminal that passed its check before this is in the list by now: the
+            // check below sees it (#171 S7).
+            let _gate = self.spawn_gate.write().unwrap();
             let mut removing = self.removing.lock().unwrap();
-            if removing.iter().any(|d| git::within(dir, d)) {
+            if removing
+                .iter()
+                .any(|d| real.starts_with(d) || d.starts_with(&real))
+            {
                 return Err(Refusal::Failed("it is being removed already".into()));
             }
-            removing.push(dir.to_path_buf());
+            removing.push(real.clone());
         }
         let tiles: Vec<_> = self
             .list()
             .into_iter()
-            .filter(|s| s.dormant && s.start_dir.as_deref().is_some_and(|d| git::within(d, dir)))
+            .filter(|s| {
+                s.dormant
+                    && s.start_dir
+                        .as_deref()
+                        .is_some_and(|d| git::surely_within(d, &real) == Some(true))
+            })
             .collect();
         let step = |s: Option<&str>| {
             for t in &tiles {
@@ -436,11 +486,11 @@ impl Hub {
             self.wake();
         };
         step(Some("checking again"));
-        let fresh = self.plan_with(dir, true);
         let release = || {
             step(None);
-            self.removing.lock().unwrap().retain(|d| d != dir);
+            self.removing.lock().unwrap().retain(|d| *d != real);
         };
+        let fresh = self.plan_with(dir, true);
         let facts = match (&fresh.facts, fresh.can_go() && fresh.id() == id) {
             (Some(f), true) => f.clone(),
             _ => {
@@ -448,11 +498,19 @@ impl Hub {
                 return Err(Refusal::Changed(Box::new(fresh)));
             }
         };
+        // All it holds once more: a repository of its own may have come since.
+        let walked = Mutex::new(Sizes::default());
+        git::read_sizes(dir, &facts.folders, &AtomicBool::new(false), &walked);
+        if !walked.into_inner().unwrap().clean() {
+            release();
+            return Err(Refusal::Changed(Box::new(fresh)));
+        }
         // `making` keeps the time from the first step on.
         step(Some("removing"));
         let removed = git::remove_worktree(&facts);
         release();
-        let shown = dir.display();
+        let shown = git::shown(&facts.spelled);
+        let reason = |why: Option<String>| why.map(|w| format!(" ({w})")).unwrap_or_default();
         match removed {
             Removed::Done => {
                 for t in &tiles {
@@ -466,20 +524,48 @@ impl Hub {
             Removed::Refused(why) => Err(Refusal::Failed(format!(
                 "git refused, nothing was removed: {why}"
             ))),
-            Removed::Halfway(why) => Err(Refusal::Failed(format!(
-                "git stopped halfway{}: {shown} is still there in part, and remora deletes none of it",
-                why.map(|w| format!(" ({w})")).unwrap_or_default()
+            Removed::Listed(why) => Err(Refusal::Failed(format!(
+                "{shown} is gone, but git still lists it{}: git worktree prune tidies that up",
+                reason(why)
             ))),
+            Removed::Halfway(why) => {
+                let root = Path::new(&facts.spelled);
+                let links: Vec<&String> = facts
+                    .links
+                    .iter()
+                    .filter(|l| std::fs::symlink_metadata(root.join(l)).is_ok())
+                    .collect();
+                let at = match links.first() {
+                    Some(link) => format!(", at the link {link}"),
+                    None => String::new(),
+                };
+                Err(Refusal::Failed(format!(
+                    "git stopped halfway{at}{}: {shown} is still there in part, and remora \
+                     deletes none of it",
+                    reason(why)
+                )))
+            }
         }
     }
 }
 
 /// The plan in lines, for the window and for `ctl`: the text, and whether it is against
-/// removing. `reading` while the sizes are still being read.
-pub fn plan_lines(plan: &Plan, sizes: &Sizes, reading: bool) -> Vec<(String, bool)> {
-    let mut lines = vec![(plan.dir.display().to_string(), false)];
+/// removing. `reading` while what it holds is still read; `all` names every file and
+/// folder (`ctl`), else a few and how many more.
+pub fn plan_lines(plan: &Plan, sizes: &Sizes, reading: bool, all: bool) -> Vec<(String, bool)> {
+    // The folder that goes, as git names it, not the link it may have been reached by.
+    let folder = match &plan.facts {
+        Some(f) => git::shown(&f.spelled),
+        None => plan.dir.display().to_string(),
+    };
+    let mut lines = vec![(folder, false)];
+    let at_least = if sizes.unread.is_empty() {
+        ""
+    } else {
+        "at least "
+    };
     let said = |n: Option<u64>| match (n, reading) {
-        (Some(n), _) => size(n),
+        (Some(n), _) => format!("{at_least}{}", size(n)),
         (None, true) => "reading\u{2026}".into(),
         (None, false) => "not read".into(),
     };
@@ -511,37 +597,61 @@ pub fn plan_lines(plan: &Plan, sizes: &Sizes, reading: bool) -> Vec<(String, boo
     for a in &plan.against {
         lines.push((format!("against: {a}"), true));
     }
+    for repo in &sizes.repos {
+        lines.push((
+            format!("against: a repository of its own is inside it, and would go: {repo}"),
+            true,
+        ));
+    }
+    for gap in &sizes.unread {
+        lines.push((
+            format!("against: {gap} cannot be read, so what would go there is not known"),
+            true,
+        ));
+    }
     let Some(f) = &plan.facts else {
         return lines;
     };
     let total = match sizes.total {
-        Some(n) => format!("it holds {} in all", size(n)),
-        None if reading => "it holds \u{2026} (reading sizes)".into(),
-        None => "its size was not read".into(),
+        Some(n) => format!("it holds {at_least}{} in all", size(n)),
+        None if reading => "it holds \u{2026} (reading)".into(),
+        None => "what it holds was not all read".into(),
     };
     if f.files.is_empty() && f.folders.is_empty() && f.links.is_empty() {
         lines.push(("nothing ignored: git has all it holds".into(), false));
         lines.push((total, false));
         return lines;
     }
+    let (files, folders) = match all {
+        true => (usize::MAX, usize::MAX),
+        false => (FILES_SHOWN, FOLDERS_SHOWN),
+    };
     lines.push(("goes with it, and git does not have it:".into(), false));
-    for file in f.files.iter().take(FILES_SHOWN) {
+    for file in f.files.iter().take(files) {
         lines.push((format!("  {file}"), false));
     }
-    if f.files.len() > FILES_SHOWN {
-        let more = f.files.len() - FILES_SHOWN;
+    if f.files.len() > files {
+        let more = f.files.len() - files;
         lines.push((format!("  and {more} more files, not shown"), false));
     }
-    for (i, folder) in f.folders.iter().enumerate().take(FOLDERS_SHOWN) {
+    for (i, folder) in f.folders.iter().enumerate().take(folders) {
         let n = sizes.folders.get(i).copied().flatten();
         lines.push((format!("  {folder}  {}", said(n)), false));
     }
-    if f.folders.len() > FOLDERS_SHOWN {
-        let more = f.folders.len() - FOLDERS_SHOWN;
+    if f.folders.len() > folders {
+        let more = f.folders.len() - folders;
         lines.push((format!("  and {more} more folders, not shown"), false));
     }
+    // On Windows git can stop at a link and leave the rest (#171 S3).
+    let stops = match cfg!(windows) {
+        true => "; git can stop there and leave the rest",
+        false => "",
+    };
     for link in &f.links {
-        lines.push((format!("  {link}  a link: what it points to stays"), false));
+        lines.push((
+            format!("  {link}  a link: what it points to stays{stops}"),
+            false,
+        ));
     }
     lines.push((total, false));
     lines
@@ -599,6 +709,10 @@ mod tests {
     fn board(name: &str) -> (Arc<Hub>, PathBuf, PathBuf, String) {
         let (main, linked) = real_repo(name);
         let hub = Hub::new(Clock::real(), || {});
+        // Its own folder of Claude Code sessions, empty: never this machine's.
+        let sessions = main.parent().unwrap().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        *hub.agent_sessions.lock().unwrap() = Some(sessions);
         let tile = hub.add_dormant(&linked, None);
         (hub, main, linked, tile.group().key)
     }
@@ -680,14 +794,14 @@ mod tests {
         assert!(linked.join(".env").exists(), "nothing was removed");
         assert_eq!(hub.take_removal_said(), None);
         // `ctl` too: an id of an older plan removes nothing.
-        let (plan, _) = hub.removal_plan_for_ctl(&linked);
+        let (plan, _, _) = hub.removal_plan_for_ctl(&linked);
         let old = plan.id();
         std::fs::write(linked.join("cart.txt"), "two\n").unwrap();
         run_git(&linked, &["commit", "-q", "-am", "a new commit"]);
         let stale = hub.remove_for_ctl(&linked, "remove", &old).unwrap_err();
         assert!(stale.contains("is not what it is now"), "{stale}");
         assert!(linked.exists());
-        let (plan, _) = hub.removal_plan_for_ctl(&linked);
+        let (plan, _, _) = hub.removal_plan_for_ctl(&linked);
         let wrong = hub
             .remove_for_ctl(&linked, "delete", &plan.id())
             .unwrap_err();
@@ -747,7 +861,10 @@ mod tests {
     #[test]
     fn nothing_starts_in_a_worktree_while_it_is_being_removed() {
         let (hub, _, linked, _) = board("hub-rm-hold");
-        hub.removing.lock().unwrap().push(linked.clone());
+        hub.removing
+            .lock()
+            .unwrap()
+            .push(linked.canonicalize().unwrap());
         let refused = hub.spawn(&[], Some(&linked)).err().unwrap();
         assert!(refused.contains("being removed"), "{refused}");
         let plan = hub.removal_plan(&linked);
@@ -756,6 +873,103 @@ mod tests {
         assert!(hub.removal_plan(&linked).can_go());
     }
 
+    #[test]
+    fn a_new_ignored_folder_after_the_plan_is_another_plan() {
+        let (hub, _, linked, key) = board("hub-rm-folder");
+        let (plan, _, can_go) = hub.removal_plan_for_ctl(&linked);
+        assert!(can_go);
+        let old = plan.id();
+        // Results that came after the plan, in a folder git ignores.
+        std::fs::create_dir_all(linked.join("target")).unwrap();
+        std::fs::write(linked.join("target/results.db"), "rows").unwrap();
+        let stale = hub.remove_for_ctl(&linked, "remove", &old).unwrap_err();
+        assert!(stale.contains("is not what it is now"), "{stale}");
+        assert!(stale.contains("  target/"), "{stale}");
+        assert!(linked.join("target/results.db").exists());
+        // The window: the same.
+        std::fs::remove_dir_all(linked.join("target")).unwrap();
+        hub.open_removal(&linked, &key).unwrap();
+        ready(&hub);
+        std::fs::create_dir_all(linked.join("target")).unwrap();
+        std::fs::write(linked.join("target/results.db"), "rows").unwrap();
+        hub.confirm_removal("remove").unwrap();
+        wait_for("the new plan", || {
+            hub.removal_view()
+                .is_some_and(|v| text(&v).contains("something changed"))
+        });
+        assert!(linked.join("target/results.db").exists());
+    }
+
+    #[test]
+    fn claude_code_working_in_it_anywhere_is_against_it() {
+        let (hub, _, linked, _) = board("hub-rm-claude");
+        let sessions = hub.agent_sessions.lock().unwrap().clone().unwrap();
+        let write = |pid: u32, body: String| {
+            std::fs::write(sessions.join(format!("{pid}.json")), body).unwrap()
+        };
+        // A session that ended long ago, its pid gone: nothing.
+        let gone = u32::MAX - 3;
+        let cwd = serde_json::to_string(&linked.join("src")).unwrap();
+        write(gone, format!(r#"{{"pid":{gone},"cwd":{cwd}}}"#));
+        assert!(hub.removal_plan(&linked).can_go());
+        // One that runs, in a subfolder of it.
+        let pid = std::process::id();
+        write(
+            pid,
+            format!(r#"{{"pid":{pid},"sessionId":"x","cwd":{cwd}}}"#),
+        );
+        let against = hub.removal_plan(&linked).against;
+        assert!(
+            against.contains(&format!("Claude Code runs in it, pid {pid}")),
+            "{against:?}"
+        );
+        // Elsewhere: nothing.
+        let other = serde_json::to_string(&std::env::temp_dir()).unwrap();
+        write(pid, format!(r#"{{"pid":{pid},"cwd":{other}}}"#));
+        assert!(hub.removal_plan(&linked).can_go());
+        // A file that is there and cannot be understood: no.
+        write(pid, "{\"pid\":".into());
+        let against = hub.removal_plan(&linked).against;
+        assert!(
+            against
+                .iter()
+                .any(|a| a.starts_with("Claude Code's sessions cannot be told")),
+            "{against:?}"
+        );
+    }
+
+    #[test]
+    fn the_word_waits_for_the_walk_and_a_repository_inside_stops_it() {
+        let (hub, _, linked, key) = board("hub-rm-walk");
+        let inner = linked.join("target").join("lib");
+        std::fs::create_dir_all(&inner).unwrap();
+        run_git(&inner, &["init", "-q"]);
+        hub.open_removal(&linked, &key).unwrap();
+        wait_for("the walk", || {
+            hub.removal_view()
+                .is_some_and(|v| v.busy.is_none() && text(&v).contains(" in all"))
+        });
+        let view = hub.removal_view().unwrap();
+        assert!(!view.ready, "{}", text(&view));
+        assert!(text(&view).contains("a repository of its own is inside it"));
+        assert!(hub.confirm_removal("remove").is_err());
+        let (_, lines, can_go) = hub.removal_plan_for_ctl(&linked);
+        assert!(!can_go, "{lines:?}");
+        assert!(inner.join(".git").exists());
+    }
+
+    #[test]
+    fn a_restart_waits_while_git_removes_a_worktree() {
+        let (hub, _, linked, _) = board("hub-rm-restart");
+        hub.removing
+            .lock()
+            .unwrap()
+            .push(linked.canonicalize().unwrap());
+        hub.request_restart(false);
+        assert!(!hub.restart_due());
+        hub.removing.lock().unwrap().clear();
+        assert!(hub.restart_due());
+    }
     #[test]
     fn sizes_read_as_people_say_them() {
         assert_eq!(size(512), "512 B");

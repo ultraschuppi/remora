@@ -123,26 +123,40 @@ pauses it, and the header says why. It never switches a branch.
   (it stays on disk; find brings it back), unless it holds work that is nowhere else; then
   it stays as a hollow tile that says `3 uncommitted` or `2 unpushed`. remora never
   removes a worktree on its own.
-- **Removing:** `Shift+D` on the board opens a plan for the selected worktree, read on the
-  spot: the folder, its branch (it stays, with all its commits; remora deletes no branch),
-  the last commit, commits on no remote, an open pull request (it stays too), and what goes
-  that git does not have: ignored files by name first (`.env`), then ignored folders with
-  their size, and links (what a link points to stays). Sizes say what the folder holds,
-  not what removing frees: on macOS and Linux they count blocks on disk, on Windows file
-  sizes. They are read only while the plan is open; until then a folder says `reading…`.
-  It cannot go while it is the main worktree or the folder remora started in, holds a
-  terminal or an agent running outside remora, has changed or untracked files, has commits
-  on no branch, remote branch or tag, is in a rebase, merge, cherry-pick or bisect, is
-  locked, or holds another worktree; nor when git fails or does not answer. Typing
-  `remove` and `Enter` reads everything again first; if anything differs, you get the new
-  plan instead and nothing is removed. Then `git worktree remove` runs, without `--force`,
-  and no terminal can start there meanwhile. If git refuses, remora says why. If it stops
-  halfway (on Windows a file held open can do that), remora names the folder that is left
-  and deletes none of it.
-
-  ![the plan to remove a worktree](shots/removing.png)
 
   ![a worktree that keeps its tile](shots/leaving.png)
+- **Removing:** `Shift+D` on the board opens a plan for the selected worktree, read on the
+  spot: the folder that goes (as git names it, not a link you reached it by), its branch
+  (it stays, with all its commits; remora deletes no branch), the last commit, commits on
+  no remote, an open pull request (it stays too), and what goes that git does not have:
+  ignored files by name first (`.env`), then ignored folders with their size, and links
+  (what a link points to stays; on Windows git can stop at a link and leave the rest).
+  Sizes say what the folder holds, not what removing frees: on macOS and Linux they count
+  blocks on disk, on Windows file sizes. They are read only while the plan is open; until
+  then a folder says `reading…`, and `at least` when part of it could not be opened.
+
+  It cannot go while it is the main worktree or the folder remora started in; while a
+  terminal of remora's works in it, or Claude Code runs in it anywhere on this computer
+  (read from the file Claude Code keeps for each session); while it has changed or
+  untracked files, files git is told not to look at (`skip-worktree`, `assume-unchanged`),
+  commits on no branch, remote branch or tag, a checked-out submodule, a rebase, merge,
+  cherry-pick or bisect under way, another worktree inside, or a repository of its own
+  inside an ignored folder; while it is locked; and whenever git fails, warns, does not
+  answer, or a folder cannot be opened. A terminal that started elsewhere and only `cd`-ed
+  into the folder is not seen: remora knows where a terminal started and where its agent
+  says it works.
+
+  The word works once all it holds is read. Typing `remove` and `Enter` reads everything
+  again first; if anything differs, you get the new plan instead and nothing is removed.
+  Then `git worktree remove` runs, without `--force`; no terminal can start there
+  meanwhile, and a restart waits for it. If git refuses, remora says why. If the folder is
+  gone but git still lists it, remora says so (`git worktree prune` tidies that up). If
+  git stops halfway (on Windows a file held open can do that), remora names the folder that
+  is left and deletes none of it. With `remora ctl remove-worktree`, `--confirm remove`
+  stands for the word: a script can give it as well as a person can, so give it only when
+  you mean it.
+
+  ![the plan to remove a worktree](shots/removing.png)
 - **Colour strip:** a thin strip (light mint, dark violet, light pink, in turn) marks
   each worktree's heading and its terminals, so a terminal in focus shows where it is
   from. No state uses these hues.

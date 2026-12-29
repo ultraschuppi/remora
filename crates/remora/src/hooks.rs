@@ -561,6 +561,58 @@ pub fn session_files(sessions: &Path) -> Vec<(u32, String)> {
         .collect()
 }
 
+/// Where each Claude Code session runs, from the files it keeps in `sessions`: (pid,
+/// folder), the folder None when a file names none. No folder of sessions: none. A file
+/// that is there and cannot be read or understood is an error: whoever asks for a
+/// removal counts it against (#171 M5).
+pub fn claude_folders(sessions: &Path) -> Result<Vec<(u32, Option<PathBuf>)>, String> {
+    let dir = match std::fs::read_dir(sessions) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} cannot be read: {e}", sessions.display())),
+    };
+    let mut found = Vec::new();
+    for entry in dir {
+        let entry = entry.map_err(|e| format!("{} cannot be read: {e}", sessions.display()))?;
+        let path = entry.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let name = path.display();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // Its session ended while this looked.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{name} cannot be read: {e}")),
+        };
+        let file: Value =
+            serde_json::from_str(&text).map_err(|_| format!("{name} is not understood"))?;
+        let pid = file
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|p| u32::try_from(p).ok())
+            .ok_or_else(|| format!("{name} names no pid"))?;
+        let cwd = file.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+        found.push((pid, cwd));
+    }
+    Ok(found)
+}
+
+/// The pids of every process that runs now; an error when they cannot be read.
+pub fn running_pids() -> Result<std::collections::HashSet<u32>, String> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let Ok(mut system) = System::new() else {
+        return Err("the running processes cannot be read".into());
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let pids: std::collections::HashSet<u32> =
+        system.processes().keys().map(|p| p.as_u32()).collect();
+    match pids.is_empty() {
+        true => Err("no running process could be read".into()),
+        false => Ok(pids),
+    }
+}
+
 /// The Claude Code process that already runs conversation `id`, if any: one whose
 /// `sessions/PID.json` names it and that still runs as Claude Code, or one started
 /// with `--resume ID` or `--session-id ID`. Session ids are long and random, so a match

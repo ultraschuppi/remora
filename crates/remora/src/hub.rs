@@ -151,6 +151,12 @@ pub struct Hub {
     removal_said: Mutex<Option<String>>,
     /// Plans a scenario states, by folder: used in place of what git would say.
     staged_removals: Mutex<HashMap<PathBuf, (RemovalPlan, git::Sizes)>>,
+    /// Where Claude Code keeps a file for each session it runs (`sessions/PID.json`):
+    /// a removal refuses a folder one works in (#171 M5). None when there is no home.
+    agent_sessions: Mutex<Option<PathBuf>>,
+    /// Held by a terminal from its check until it is in the list, and by a removal to
+    /// claim its folder: each sees the other (#171 S7).
+    spawn_gate: std::sync::RwLock<()>,
 }
 
 /// Where updating this remora from its source checkout stands.
@@ -438,6 +444,12 @@ impl Hub {
             removing: Mutex::new(Vec::new()),
             removal_said: Mutex::new(None),
             staged_removals: Mutex::new(HashMap::new()),
+            // Tests never look at this machine's Claude Code; one that needs it sets it.
+            agent_sessions: Mutex::new(match cfg!(test) {
+                true => None,
+                false => hooks::claude_dir().map(|d| d.join("sessions")),
+            }),
+            spawn_gate: std::sync::RwLock::new(()),
         })
     }
 
@@ -1131,6 +1143,9 @@ impl Hub {
         // Without a folder it starts where remora did; say so, so the tile knows its place.
         let cwd = cwd.or(self.home.as_deref());
         // A worktree being removed: no terminal starts there, not even a restart.
+        // Held until the terminal is in the list, so a removal that claims the folder
+        // meanwhile sees it.
+        let gate = self.spawn_gate.read().unwrap();
         if cwd.is_some_and(|d| self.being_removed(d)) {
             return Err("this worktree is being removed".into());
         }
@@ -1161,6 +1176,7 @@ impl Hub {
         s.refresh();
         self.sessions.lock().unwrap().push(s.clone());
         self.ran.store(true, Ordering::Relaxed);
+        drop(gate);
         self.regroup();
         Ok(s)
     }
@@ -1734,6 +1750,10 @@ impl Hub {
     /// warning in the header with none either.
     pub fn restart_due(&self) -> bool {
         let wanted = *self.restart.lock().unwrap();
+        // Never while git removes a worktree: that waits, whatever was asked.
+        if wanted.is_some() && self.removal_running().is_some() {
+            return false;
+        }
         match wanted {
             Some(false) => return true,
             None => return false,

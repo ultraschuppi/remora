@@ -1170,6 +1170,12 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
     }
     let wait = when_idle && !holding.is_empty();
     hub.request_restart(wait);
+    // Git removing a worktree is never cut off: the restart waits for it.
+    if let Some(dir) = hub.removal_running() {
+        return Ok(json!({ "said": format!(
+            "restarting once the removal of {} is done", dir.display()
+        )}));
+    }
     Ok(json!({ "said": match wait {
         true => format!(
             "restarting once no agent is mid-turn or has work in the background (now: {})",
@@ -1319,11 +1325,9 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             let path = PathBuf::from(text("path").ok_or("remove-worktree needs a folder")?);
             match (text("confirm"), text("plan")) {
                 (None, _) => {
-                    let (plan, lines) = hub.removal_plan_for_ctl(&path);
+                    let (plan, lines, can_go) = hub.removal_plan_for_ctl(&path);
                     let lines: Vec<String> = lines.into_iter().map(|(l, _)| l).collect();
-                    Ok(
-                        json!({ "plan": lines, "id": plan.id(), "can_go": plan.can_go(), "path": path }),
-                    )
+                    Ok(json!({ "plan": lines, "id": plan.id(), "can_go": can_go, "path": path }))
                 }
                 (Some(word), Some(id)) => {
                     let said = hub.remove_for_ctl(&path, word, id)?;

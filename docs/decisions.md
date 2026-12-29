@@ -1004,3 +1004,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
     stops, without following links; by blocks on Unix, by file size on Windows, where the
     blocks are not to be had cheaply. The browser view does not remove: its protocol is
     unchanged, and `D` there says where it works.
+    After review (#171): git that warns is no answer either, since `status` that cannot open
+    a folder warns and calls it clean. Files under `skip-worktree` or `assume-unchanged` are
+    against it when they are on disk, since their edits are not in the status. The plan's id
+    covers all git said, ignored folders and the main worktree too. The same walk that reads
+    sizes looks for a `.git` below an ignored folder and for folders it cannot open; the
+    word waits for it, and runs it again before git does. Claude Code running in the folder
+    anywhere on the machine is read from its `sessions/PID.json`; a file that is there and
+    cannot be read counts against. A place that cannot be resolved counts as inside. A
+    terminal's start and a removal's claim on the folder pass one gate, so neither misses
+    the other. A restart waits while git removes. "Refused" is said only when the folder is
+    whole; gone but still listed, and halfway, have words of their own. Through `ctl` the
+    word does not prove that a person typed it: a script can pass `--confirm remove`; the
+    plan id only proves that someone read that plan.

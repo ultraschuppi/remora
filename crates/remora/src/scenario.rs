@@ -628,6 +628,8 @@ fn staged_removal(
             _ => against.push(rest.to_string()),
         }
     }
+    // As if all it holds was read: a scenario's plan waits for nothing.
+    sizes.done = true;
     let plan = crate::hub::RemovalPlan {
         dir: dir.to_path_buf(),
         facts: Some(facts),
