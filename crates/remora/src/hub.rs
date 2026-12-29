@@ -5,12 +5,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::board::{Group, Parent, State};
 use crate::git;
 use crate::hooks;
-use crate::session::{default_command, Clock, Kind, Session};
+use crate::session::{default_command, Clock, Kind, Saved, Session};
 use serde_json::{json, Value};
 
 mod removal;
@@ -27,6 +27,9 @@ pub enum Request {
 
 pub struct Hub {
     sessions: Mutex<Vec<Arc<Session>>>,
+    /// Terminals that left the list once their program ended, with where they stood and
+    /// when it ended: a quit asked for soon after still saves them (#180).
+    reaped: Mutex<Vec<(usize, Instant, Saved)>>,
     pub clock: Arc<Clock>,
     next_id: AtomicU32,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -115,6 +118,8 @@ pub struct Hub {
     frozen: AtomicBool,
     /// True once a restart is decided: no terminal starts any more (#174).
     restarting: AtomicBool,
+    /// True once quitting is decided: no terminal starts any more either (#180).
+    quitting: AtomicBool,
     /// Where `persist` writes.
     save_file: Mutex<Option<PathBuf>>,
     /// Which worktree came from which, by folder.
@@ -411,6 +416,7 @@ impl Hub {
     ) -> Arc<Hub> {
         Arc::new(Hub {
             sessions: Mutex::new(Vec::new()),
+            reaped: Mutex::new(Vec::new()),
             clock,
             next_id: AtomicU32::new(1),
             wake: Arc::new(wake),
@@ -448,6 +454,7 @@ impl Hub {
             scripted_model: Mutex::new(None),
             frozen: AtomicBool::new(false),
             restarting: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
             parents_file: Mutex::new(None),
@@ -497,8 +504,8 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         let plan = self.plan_worktree(from, name, from_base)?;
         make_worktree(&plan)?;
@@ -531,8 +538,8 @@ impl Hub {
             // Under the gate: a restart is either decided before, and this is refused, or
             // it sees this worktree and waits for it (#179).
             let _gate = self.spawn_gate.read().unwrap();
-            if self.restarting() {
-                return Err(RESTARTING.into());
+            if let Some(why) = self.refusal() {
+                return Err(why.into());
             }
             let since = self.clock.now();
             self.starting
@@ -1207,8 +1214,8 @@ impl Hub {
         // Held until the terminal is in the list, so a removal that claims the folder
         // meanwhile sees it.
         let gate = self.spawn_gate.read().unwrap();
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         if cwd.is_some_and(|d| self.being_removed(d)) {
             return Err("this worktree is being removed".into());
@@ -1289,8 +1296,8 @@ impl Hub {
         model: Option<&str>,
         restarted: bool,
     ) -> Result<Arc<Session>, String> {
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         let named = self.agent_program.lock().unwrap().clone();
         let mut command = named
@@ -1391,7 +1398,7 @@ impl Hub {
         }
         // The user closed it: forget it at once, not only after it has been gone a while.
         if let Some(file) = self.save_file.lock().unwrap().as_ref() {
-            let _ = std::fs::write(file, self.saved_without(session.id));
+            let _ = std::fs::write(file, self.saved_without(session.id, Duration::ZERO));
         }
         session.kill();
     }
@@ -1481,7 +1488,19 @@ impl Hub {
     pub fn reap(&self) -> usize {
         let mut list = self.sessions.lock().unwrap();
         let before = list.len();
-        list.retain(|s| !s.gone());
+        let mut reaped = self.reaped.lock().unwrap();
+        reaped.retain(|(_, at, _)| at.elapsed() <= RECENTLY_ENDED);
+        let mut kept = 0;
+        list.retain(|s| {
+            if !s.gone() {
+                kept += 1;
+                return true;
+            }
+            if let (Some(saved), Some(at)) = (s.saved_counting(RECENTLY_ENDED), s.ended_at()) {
+                reaped.push((kept, at, saved));
+            }
+            false
+        });
         before - list.len()
     }
 
@@ -1512,15 +1531,56 @@ impl Hub {
 
     /// What to start again next time, as text for the state folder.
     pub fn saved(&self) -> String {
-        self.saved_without(0)
+        self.saved_without(0, Duration::ZERO)
     }
 
-    fn saved_without(&self, id: u32) -> String {
-        let list: Vec<Value> = self
-            .list()
+    /// As `saved`, and what ended within `recent` counts as still running, unless the
+    /// user closed it: for a quit asked for from outside, which at a shutdown or logout
+    /// often comes after the programs were asked to end (#180).
+    pub fn saved_counting(&self, recent: Duration) -> String {
+        self.saved_without(0, recent)
+    }
+
+    fn saved_without(&self, id: u32, recent: Duration) -> String {
+        let sessions: Vec<Arc<Session>> = self.list().into_iter().filter(|s| s.id != id).collect();
+        // A conversation that ended in one terminal and runs in another now was moved
+        // there: it comes back once, where it runs (#180).
+        let running: Vec<(u32, String)> = sessions
             .iter()
-            .filter(|s| s.id != id)
-            .filter_map(|s| s.saved())
+            .filter_map(|s| Some((s.id, s.running_conversation()?)))
+            .collect();
+        let elsewhere = |id: u32, conversation: &str| {
+            running
+                .iter()
+                .any(|(other, c)| *other != id && c == conversation)
+        };
+        let mut list: Vec<Option<Saved>> = sessions
+            .iter()
+            .map(|s| {
+                let saved = s.saved_counting(recent)?;
+                match &saved.resume {
+                    Some(c) if elsewhere(s.id, c) && s.running_conversation().is_none() => {
+                        s.saved_counting_without_left(recent)
+                    }
+                    _ => Some(saved),
+                }
+            })
+            .collect();
+        if !recent.is_zero() {
+            for (at, when, saved) in self.reaped.lock().unwrap().iter() {
+                if when.elapsed() <= recent {
+                    let mut saved = saved.clone();
+                    if saved.resume.as_deref().is_some_and(|c| elsewhere(0, c)) {
+                        saved.resume = None;
+                        saved.agent = false;
+                    }
+                    list.insert((*at).min(list.len()), Some(saved));
+                }
+            }
+        }
+        let list: Vec<Value> = list
+            .into_iter()
+            .flatten()
             .map(|s| {
                 json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume,
                         "turn_open": s.turn_open, "model": s.model })
@@ -1914,6 +1974,23 @@ impl Hub {
         self.restarting.load(Ordering::SeqCst)
     }
 
+    /// Decides to quit, as a restart is decided (#180): what is starting now is in the list
+    /// when this returns, and from then on no terminal starts. It waits for nothing else:
+    /// not for a worktree being made, nor for agents (the window asked before), nor for git
+    /// removing a worktree, which then finishes on its own.
+    pub fn decide_quit(&self) {
+        let _gate = self.spawn_gate.write().unwrap();
+        self.quitting.store(true, Ordering::SeqCst);
+    }
+
+    /// Why no terminal starts now: remora restarts or quits. None while it may.
+    fn refusal(&self) -> Option<&'static str> {
+        if self.restarting() {
+            return Some(RESTARTING);
+        }
+        self.quitting.load(Ordering::SeqCst).then_some(QUITTING)
+    }
+
     /// A key or click in remora (the window or a browser view): a restart when idle
     /// waits for calm again, and a warning that runs stops.
     pub fn note_input(&self) {
@@ -2017,37 +2094,61 @@ impl Hub {
         }
     }
 
+    /// Stops `persist` as remora ends, and writes the list down as the ending needs:
+    /// before the programs are ended, so that they come back (#180).
+    pub fn save_at_end(&self, ending: Ending) {
+        match ending {
+            Ending::Restart => self.freeze_and_save(Duration::ZERO),
+            // A program that just ended was likely asked to end with remora.
+            Ending::Asked => self.freeze_and_save(RECENTLY_ENDED),
+            // Every program had ended: what `persist` last wrote stays.
+            Ending::ByItself => self.freeze(),
+        }
+    }
+
     /// Stops writing the saved list as terminals end, and writes it down as it is now:
     /// for a restart, which must find every terminal that runs at this moment.
-    pub fn freeze_and_save(&self) {
+    /// `recent` as for `saved_counting`.
+    pub fn freeze_and_save(&self, recent: Duration) {
         self.find_agents();
         self.freeze();
         if let Some(file) = self.save_file.lock().unwrap().clone() {
             let temp = file.with_extension("json.new");
-            if std::fs::write(&temp, self.saved()).is_ok() {
+            if std::fs::write(&temp, self.saved_counting(recent)).is_ok() {
                 let _ = std::fs::rename(&temp, &file);
             }
         }
     }
 
-    /// Ends every program of this remora, once its list is saved for a restart: the next
-    /// remora starts them again from that list (#174). First as closing its terminal
-    /// does, all at once, so that each can save; once all have ended, or after
-    /// `END_WAIT`, what still runs is ended at once, with all it started. Says how many
-    /// that was.
-    pub fn end_terminals(&self) -> usize {
+    /// Ends every program of this remora, once its list is saved for a restart or for
+    /// quitting: the next remora starts them again from that list (#174, #180). First as
+    /// closing its terminal does, all at once, so that each can save; once all have ended,
+    /// or after `wait`, what still runs is ended at once, with all it started. `wait` is
+    /// asked again as it goes: a console closing meanwhile leaves less time. After the
+    /// hard end it waits up to `settle` for the system to say they ended. `tell` hears
+    /// how long it waits for how many programs, when there are any. Says how many it
+    /// ended at once.
+    pub fn end_terminals(
+        &self,
+        wait: impl Fn() -> Duration,
+        settle: impl Fn() -> Duration,
+        tell: impl FnOnce(usize, Duration),
+    ) -> usize {
         let live: Vec<Arc<Session>> = self
             .list()
             .into_iter()
             .filter(|s| s.pid().is_some() && !s.program_ended())
             .collect();
+        if !live.is_empty() {
+            tell(live.len(), wait());
+        }
         for s in &live {
             let s = s.clone();
             std::thread::spawn(move || s.hang_up());
         }
         let start = std::time::Instant::now();
         // By the programs, not their terminals: a closed console ends its output at once.
-        while start.elapsed() < END_WAIT && live.iter().any(|s| !s.program_ended()) {
+        while start.elapsed() < wait() && live.iter().any(|s| !s.program_ended()) {
             std::thread::sleep(Duration::from_millis(50));
         }
         let left: Vec<&Arc<Session>> = live.iter().filter(|s| !s.program_ended()).collect();
@@ -2055,6 +2156,11 @@ impl Hub {
             let procs = hooks::processes_born();
             for s in &left {
                 s.end_tree(&procs);
+            }
+            // Ended now, but the system takes a moment to say so.
+            let ended = Instant::now();
+            while ended.elapsed() < settle() && left.iter().any(|s| !s.program_ended()) {
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
         left.len()
@@ -2451,8 +2557,31 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 /// ends it): the hard end is left for programs that do not react at all (#177 C1).
 pub const END_WAIT: Duration = Duration::from_secs(7);
 
+/// Why remora ends, for `Hub::save_at_end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Restart,
+    /// Quitting asked for: the window closed (by the user, or by the system at a
+    /// logout), a signal, the console closing.
+    Asked,
+    /// Nothing left to run: `serve` with every program ended and no view open, or the
+    /// window once the program named on the command line ended.
+    ByItself,
+}
+
+/// How long `end_terminals` waits after the hard end for the system to say the programs
+/// ended, when there is time for it.
+pub const SETTLE: Duration = Duration::from_secs(1);
+
+/// How long ago a program may have ended and still be saved as running, when remora is
+/// asked to quit from outside (`Hub::saved_counting`, #180).
+pub const RECENTLY_ENDED: Duration = Duration::from_secs(5);
+
 /// What a terminal asked for while remora restarts is told: a script can try again.
 pub const RESTARTING: &str = "remora is restarting: try again in a moment";
+
+/// What a terminal asked for while remora quits is told.
+pub const QUITTING: &str = "remora is quitting";
 
 /// How long a pull request that was looked up counts as known.
 /// How long remora waits after the last key in it before a restart when idle.
@@ -3572,6 +3701,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_agent_that_signs_off_just_before_a_quit_from_outside_comes_back_with_its_conversation() {
+        // At a logout Claude Code gets its signal first and says SessionEnd (#180).
+        let hub = Hub::new(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let event =
+            |name: &str| json!({"hook_event_name": name, "session_id": "left-1"}).to_string();
+        let hooked = hub.spawn(&[], Some(&dir)).unwrap();
+        hooked.hook(&event("SessionStart"));
+        hooked.hook(&event("SessionEnd"));
+        // One typed by hand, found below the shell, gone at the next look.
+        let found = hub.spawn(&[], Some(&dir)).unwrap();
+        found.set_found_agent(Some("found-1".into()), Some("opus".into()));
+        found.set_found_agent(None, None);
+        // The user closed this one after Claude Code signed off.
+        let closed = hub.spawn(&[], Some(&dir)).unwrap();
+        closed.hook(
+            &json!({"hook_event_name": "SessionStart", "session_id": "closed-1"}).to_string(),
+        );
+        closed.hook(&json!({"hook_event_name": "SessionEnd"}).to_string());
+        closed.kill();
+
+        // Quit from outside: within the 5 s, they are agents again.
+        let saved = hooked.saved_counting(RECENTLY_ENDED).unwrap();
+        assert!(saved.agent, "{saved:?}");
+        assert_eq!(saved.resume.as_deref(), Some("left-1"));
+        let saved = found.saved_counting(RECENTLY_ENDED).unwrap();
+        assert_eq!(saved.resume.as_deref(), Some("found-1"));
+        assert_eq!(saved.model.as_deref(), Some("opus"));
+        wait_for("the closed one ended", || closed.exited());
+        let list = hub.saved_counting(RECENTLY_ENDED);
+        assert!(
+            list.contains("left-1") && list.contains("found-1"),
+            "{list}"
+        );
+        assert!(!list.contains("closed-1"), "{list}");
+        // Otherwise, and once that time is over, the user left Claude Code: a shell.
+        assert_eq!(hooked.saved().unwrap().resume, None);
+        std::thread::sleep(Duration::from_millis(300));
+        let saved = hooked.saved_counting(Duration::from_millis(250)).unwrap();
+        assert!(!saved.agent && saved.resume.is_none(), "{saved:?}");
+        assert_eq!(
+            found
+                .saved_counting(Duration::from_millis(250))
+                .unwrap()
+                .resume,
+            None
+        );
+        hooked.kill();
+        found.kill();
+        hub.cleanup();
+    }
+
+    #[test]
     fn a_claude_started_by_hand_in_a_shell_comes_back_as_that_conversation() {
         let hub = Hub::with_hooks(Clock::real(), || {});
         let dir = std::env::temp_dir();
@@ -3989,6 +4171,112 @@ pub(crate) mod tests {
         for s in hub.list().iter().chain(next.list().iter()) {
             s.kill();
         }
+    }
+
+    #[test]
+    fn a_quit_asked_from_outside_saves_what_ended_just_before_unless_the_user_closed_it() {
+        // At a shutdown the agents are often asked to end before remora (#180).
+        let hub = Hub::new(Clock::real(), || {});
+        let shells: Vec<Arc<Session>> = (0..4).map(|_| hub.spawn(&[], None).unwrap()).collect();
+        let count = |text: String| {
+            serde_json::from_str::<Value>(&text).unwrap()["sessions"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(hub.saved()), 4);
+        // Ended from outside without anyone looking: stays in the list, ended.
+        let procs = hooks::processes_born();
+        shells[1].end_tree(&procs);
+        // Ended in front of the user: leaves the list.
+        shells[2].set_watched(9, true);
+        shells[2].end_tree(&procs);
+        // The user closes it.
+        shells[3].kill();
+        wait_for("the three ended", || shells[1..].iter().all(|s| s.exited()));
+        hub.reap();
+        assert_eq!(hub.list().len(), 2);
+        assert_eq!(count(hub.saved()), 1);
+        assert_eq!(count(hub.saved_counting(RECENTLY_ENDED)), 3);
+        // Not what ended longer ago.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 1);
+        hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
+    }
+
+    #[test]
+    fn a_conversation_moved_to_another_terminal_just_before_a_quit_is_saved_once() {
+        // Left in one terminal, resumed in another, then Ctrl+C within the 5 s (#180).
+        let hub = Hub::new(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let event =
+            |name: &str| json!({"hook_event_name": name, "session_id": "moved-1"}).to_string();
+        let first = hub.spawn(&[], Some(&dir)).unwrap();
+        let other = hub.spawn(&[], Some(&dir)).unwrap();
+        let then = hub.spawn(&[], Some(&dir)).unwrap();
+        first.hook(&event("SessionStart"));
+        first.hook(&event("SessionEnd"));
+        then.hook(&event("SessionStart"));
+        let text = hub.saved_counting(RECENTLY_ENDED);
+        assert_eq!(text.matches("moved-1").count(), 1, "{text}");
+        let list: Value = serde_json::from_str(&text).unwrap();
+        let list = list["sessions"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["agent"], false, "{text}");
+        assert_eq!(list[2]["resume"], "moved-1", "{text}");
+        // Not moved: it still comes back where it ended.
+        then.hook(&json!({"hook_event_name": "SessionStart", "session_id": "new-1"}).to_string());
+        let text = hub.saved_counting(RECENTLY_ENDED);
+        assert_eq!(text.matches("moved-1").count(), 1, "{text}");
+        assert!(text.contains("new-1"), "{text}");
+        for s in [first, other, then] {
+            s.kill();
+        }
+        hub.cleanup();
+    }
+
+    #[test]
+    fn remora_that_ends_by_itself_leaves_the_list_as_it_was_written() {
+        // `serve` ends once every program ended, at a logout too: nothing is lost (#180).
+        let dir = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("save-at-end");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sessions.json");
+        let hub = Hub::new(Clock::real(), || {});
+        let shell = hub.spawn(&[], None).unwrap();
+        *hub.save_file.lock().unwrap() = Some(file.clone());
+        let before = hub.saved();
+        std::fs::write(&file, &before).unwrap();
+        shell.end_tree(&hooks::processes_born());
+        wait_for("the shell ended", || shell.exited());
+        hub.save_at_end(Ending::ByItself);
+        assert!(hub.frozen.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        // Asked to quit, the list is written, with what just ended.
+        hub.save_at_end(Ending::Asked);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        hub.save_at_end(Ending::Restart);
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains(r#""sessions":[]"#));
+    }
+
+    #[test]
+    fn once_quitting_is_decided_no_terminal_starts() {
+        // As for a restart, under the same gate (#180); a scenario's tile is no program.
+        let hub = Arc::new(Hub::new(Clock::real(), || {}));
+        let before = hub.spawn(&[], None).unwrap();
+        hub.decide_quit();
+        assert_eq!(hub.spawn(&[], None).err().unwrap(), QUITTING);
+        assert_eq!(hub.spawn_agent(None).err().unwrap(), QUITTING);
+        assert_eq!(hub.list().len(), 1);
+        // What was there is ended as closing its terminal does, and told how many.
+        let mut told = 0;
+        hub.end_terminals(|| END_WAIT, || SETTLE, |n, _| told = n);
+        assert_eq!(told, 1);
+        assert!(before.program_ended());
     }
 
     #[test]
@@ -4635,6 +4923,42 @@ pub(crate) mod tests {
         for s in [first, made] {
             s.kill();
         }
+        hub.cleanup();
+    }
+
+    #[test]
+    fn quitting_does_not_wait_for_a_worktree_being_made_as_a_restart_does() {
+        // The same worktree being made: a restart waits for it (#179), quitting does not,
+        // and its terminal does not start after all (#180).
+        let (main, go) = held_checkouts("quit-not-waits-making");
+        struct Go(PathBuf);
+        impl Drop for Go {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, "");
+            }
+        }
+        let _go = Go(go.clone());
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        hub.set_agent_program(Some(lasting_agent()));
+        let tile = hub
+            .start_worktree(Some(&main), "feat/held", None, None, Base::Here)
+            .unwrap();
+        hub.request_restart(false);
+        assert!(!hub.decide_restart(), "the restart did not wait");
+        assert!(hub.worktree_starting().is_some());
+        let asked = std::time::Instant::now();
+        hub.decide_quit();
+        assert!(asked.elapsed() < Duration::from_secs(2), "quitting waited");
+        assert!(hub.worktree_starting().is_some(), "git is still at work");
+        std::fs::write(&go, "").unwrap();
+        wait_for("git is done", || hub.worktree_starting().is_none());
+        assert!(
+            !hub.list()
+                .iter()
+                .any(|s| !s.dormant && s.start_dir == tile.start_dir),
+            "its terminal started while quitting"
+        );
+        hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
         hub.cleanup();
     }
 

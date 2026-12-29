@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
@@ -173,6 +173,12 @@ struct Shared {
     parser: vt100::Parser<Titles>,
     subs: Vec<Sender<Msg>>,
     exited: bool,
+    /// When the program ended; and whether the user closed the terminal (#180).
+    ended_at: Option<Instant>,
+    closed: bool,
+    /// The conversation that last ended here, with its model and when: an agent that
+    /// signs off just before a quit from outside still comes back with it (#180).
+    left: Option<(String, Option<String>, Instant)>,
     last_output: Option<u64>,
     burst_start: u64,
     unseen: bool,
@@ -278,6 +284,9 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         ),
         subs: Vec::new(),
         exited: false,
+        ended_at: None,
+        closed: false,
+        left: None,
         last_output: None,
         burst_start: 0,
         unseen: false,
@@ -530,12 +539,18 @@ impl Session {
 
     /// Lets the session leave the board as soon as its program ends.
     pub fn close_when_ended(&self) {
-        self.shared.lock().unwrap().dismissed = true;
+        let mut s = self.shared.lock().unwrap();
+        s.dismissed = true;
+        s.closed = true;
     }
 
     /// Closes the session for good: ends the program and lets the session leave the board.
     pub fn kill(&self) {
-        self.shared.lock().unwrap().dismissed = true;
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.dismissed = true;
+            s.closed = true;
+        }
         match &self.pty {
             Some(pty) => {
                 let _ = pty.killer.lock().unwrap().kill();
@@ -880,11 +895,44 @@ impl Session {
     /// started with, when one runs.
     pub fn set_found_agent(&self, id: Option<String>, model: Option<String>) {
         let mut s = self.shared.lock().unwrap();
+        if id.is_none() {
+            if let Some(gone) = s.found_agent.take() {
+                s.left = Some((gone, s.found_model.clone(), Instant::now()));
+            }
+        }
         s.found_agent = id;
         s.found_model = model;
     }
 
+    /// When the program ended, once it has.
+    pub fn ended_at(&self) -> Option<Instant> {
+        self.shared.lock().unwrap().ended_at
+    }
+
     pub fn saved(&self) -> Option<Saved> {
+        self.saved_counting(Duration::ZERO)
+    }
+
+    /// As `saved`, and a program that ended within `recent` counts as running, unless
+    /// the user closed its terminal: when remora is asked to quit at a shutdown or a
+    /// logout, the agents are often asked to end first (#180).
+    pub fn saved_counting(&self, recent: Duration) -> Option<Saved> {
+        self.saved_from(recent, true)
+    }
+
+    /// As `saved_counting`, without a conversation that ended here: it was moved to
+    /// another terminal, which runs it now.
+    pub fn saved_counting_without_left(&self, recent: Duration) -> Option<Saved> {
+        self.saved_from(recent, false)
+    }
+
+    /// The conversation that runs here, as the hooks said or as found below the shell.
+    pub fn running_conversation(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        s.agent_id.clone().or_else(|| s.found_agent.clone())
+    }
+
+    fn saved_from(&self, recent: Duration, with_left: bool) -> Option<Saved> {
         if self.dormant || self.pty.is_none() {
             return None;
         }
@@ -892,13 +940,24 @@ impl Session {
         let s = self.shared.lock().unwrap();
         // A shell in which an agent runs comes back as that agent.
         // What the hooks said, else what was found running below the terminal.
-        let resume = s.agent_id.clone().or_else(|| s.found_agent.clone());
+        // A conversation that ended within `recent` too, unless the user closed it.
+        let left = s
+            .left
+            .as_ref()
+            .filter(|(_, _, at)| with_left && !s.closed && at.elapsed() <= recent);
+        let resume = s
+            .agent_id
+            .clone()
+            .or_else(|| s.found_agent.clone())
+            .or_else(|| left.map(|(id, _, _)| id.clone()));
         let agent = s.kind == Kind::Agent || resume.is_some();
         let turn_open = s
             .agent
             .as_ref()
             .is_some_and(|a| a.working || a.need.as_deref() == Some(INTERRUPTED));
-        (!s.exited && s.kind != Kind::Other).then(|| Saved {
+        let running =
+            !s.exited || (!s.closed && s.ended_at.is_some_and(|at| at.elapsed() <= recent));
+        (running && s.kind != Kind::Other).then(|| Saved {
             dir,
             agent,
             resume,
@@ -909,7 +968,8 @@ impl Session {
                 .iter()
                 .position(|a| a == "--model")
                 .and_then(|i| self.command.get(i + 1).cloned())
-                .or_else(|| s.found_model.clone()),
+                .or_else(|| s.found_model.clone())
+                .or_else(|| left.and_then(|(_, model, _)| model.clone())),
         })
     }
 
@@ -1072,7 +1132,9 @@ impl Session {
         }
         if name == "SessionEnd" {
             s.agent = None;
-            s.agent_id = None;
+            if let Some(gone) = s.agent_id.take() {
+                s.left = Some((gone, s.found_model.clone(), Instant::now()));
+            }
             return;
         }
         let watched = s.watched();
@@ -1168,6 +1230,7 @@ fn finish(shared: &Mutex<Shared>) {
     let mut s = shared.lock().unwrap();
     if !s.exited {
         s.exited = true;
+        s.ended_at = Some(Instant::now());
         // Ended in front of the user: nothing left to show. Otherwise it stays, so the
         // user can read how it ended.
         s.dismissed |= s.watched();

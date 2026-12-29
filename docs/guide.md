@@ -45,6 +45,24 @@ is. `--when-idle` waits until no agent has either, and names the ones it waits f
 already ended (see auto update below). A line that is open at a restart (`a`, `w`, `l`,
 find, parent) opens again with what you had typed.
 
+Quitting ends what runs in remora's terminals. Once quitting is decided no terminal starts
+any more, the list is saved, and the window goes. Then each program is told its terminal
+closes and gets up to 7 seconds, all together, to save and end; what still runs then is
+ended, with everything it started, servers left running in the background too. A remora
+started again meanwhile waits for the one before. `remora serve` quits the same way on
+Ctrl+C, and on SIGTERM or SIGHUP on macOS and Linux, unless that signal was ignored when
+it started (as `nohup` does). It says in its terminal what it waits for; a second Ctrl+C
+ends it at once and leaves the programs running. Asked to quit that way, or by closing
+the window, a terminal whose program ended in the 5 seconds before still counts as
+running, and an agent that signed off in that time keeps its conversation, unless you
+closed the terminal: at a shutdown or logout the agents are often told to end first, and
+so they come back. So a shell left with `exit` just before may come back once; that is on
+purpose. When every program has ended and `serve` ends by itself, the list stays as it
+was. When
+its console window is closed on Windows, Windows ends remora within about 5 seconds, so
+the programs get 3. Logging off or shutting down Windows does not reach remora: Windows
+ends the programs, and the list comes back as remora last wrote it down while running.
+
 Once a restart is under way, no terminal starts until the next remora is there: a
 terminal, agent or worktree asked for in the window, a browser view or `remora ctl` is
 refused with "remora is restarting: try again in a moment", so a script can try again.

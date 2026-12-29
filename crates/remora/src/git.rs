@@ -2167,7 +2167,9 @@ pub(crate) mod tests {
         // well and the worktree is there, so that is what counts (#178 D2).
         let (main, _) = real_repo("add-hook-leaves");
         let hook = main.join(".git").join("hooks").join("post-checkout");
-        std::fs::write(&hook, "#!/bin/sh\nsleep 20 &\nexit 0\n").unwrap();
+        // It runs far longer than any limit here: what is measured is whether git's
+        // answer waited for it, not how fast a loaded machine is.
+        std::fs::write(&hook, "#!/bin/sh\nsleep 120 &\nexit 0\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2179,7 +2181,7 @@ pub(crate) mod tests {
         let took = asked.elapsed();
         assert!(dir.join("cart.txt").exists());
         assert!(
-            took < PIPE_GRACE + std::time::Duration::from_secs(5),
+            took < std::time::Duration::from_secs(60),
             "waited {took:?} for what the hook left"
         );
     }

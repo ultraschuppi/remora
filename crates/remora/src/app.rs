@@ -466,6 +466,7 @@ pub fn run(
     scenario: Option<Scenario>,
     restore: bool,
     all_worktrees: bool,
+    held: Option<&server::StateLock>,
 ) -> Result<(), String> {
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -536,6 +537,25 @@ pub fn run(
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
     let restart = hub.restarting();
+    // Closed by the user (or by the system, as at a logout), not ended by itself.
+    let by_user = app.ctl.quit;
+    // Quitting is decided as a restart is: no terminal starts from here on (#180). What
+    // asks the user first (an agent mid-turn) was asked before the loop ended.
+    if !restart {
+        // No remora stays behind unseen once its window is gone, whatever it waits for.
+        crate::signals::end_within(crate::signals::QUIT_LIMIT);
+        // A remora opened again meanwhile waits for the state folder.
+        if let Some(held) = held {
+            held.note_quitting();
+        }
+        hub.decide_quit();
+    }
+    // The window goes now: it must not seem to hang while the programs end. Hidden
+    // first: dropping it alone left it on screen until remora ended.
+    if let Some(gpu) = &app.gpu {
+        gpu.window.set_visible(false);
+    }
+    app.gpu = None;
     if let Some(web) = web {
         web.unregister();
         // Both ports free before the next remora asks for them (#172), and no request
@@ -547,11 +567,20 @@ pub fn run(
         if let Ok(dir) = crate::server::state_dir() {
             app.ctl.save_line(&dir.join("line.json"));
         }
-        hub.freeze_and_save();
-        hub.end_terminals();
-    } else {
-        hub.freeze();
     }
+    // Saved before the programs end, so that they come back (#180).
+    use crate::hub::Ending;
+    hub.save_at_end(match (restart, by_user) {
+        (true, _) => Ending::Restart,
+        (false, true) => Ending::Asked,
+        // The program named on the command line ended, or the window could not open.
+        (false, false) => Ending::ByItself,
+    });
+    if by_user && !restart {
+        // Counted anew once the list is saved.
+        crate::signals::end_within(crate::signals::QUIT_LIMIT);
+    }
+    hub.end_terminals(|| crate::hub::END_WAIT, || crate::hub::SETTLE, |_, _| {});
     hub.cleanup();
     if restart {
         server::start_successor()?;

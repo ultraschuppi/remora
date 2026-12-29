@@ -1560,6 +1560,15 @@ pub fn state_dir() -> Result<PathBuf, String> {
 /// folder. The system lets go of it when the process ends, also after a crash.
 pub struct StateLock {
     _file: std::fs::File,
+    dir: PathBuf,
+}
+
+impl StateLock {
+    /// Notes that this remora quits and still holds the state folder for a few seconds,
+    /// while its programs end: one started meanwhile waits for it (#180).
+    pub fn note_quitting(&self) {
+        let _ = std::fs::write(self.dir.join(QUITTING_NOTE), std::process::id().to_string());
+    }
 }
 
 /// Takes the state folder for this run, or says which remora has it. Writes nothing in a
@@ -1632,12 +1641,24 @@ pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
     // Read once, at start: the terminals of this remora must not inherit it.
     std::env::remove_var(RESTART_WAIT);
     let start = std::time::Instant::now();
+    // One that quits holds the folder while its programs end: started again meanwhile,
+    // this one waits for it rather than failing (#180).
+    let quitting = dir.join(QUITTING_NOTE);
     loop {
         match lock_state_once(dir) {
             Err(e) if start.elapsed() < Duration::from_millis(wait) && e.contains("another") => {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            Err(e)
+                if start.elapsed() < SUCCESSOR_WAIT
+                    && e.contains("another")
+                    && quitting.exists() =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Ok(lock) => {
+                // Left by the one before, which has let go now.
+                let _ = std::fs::remove_file(&quitting);
                 if wait > 0 {
                     // From now on, for a few seconds, the ports of the one before.
                     let _ = RESTARTED_AT.set(std::time::Instant::now());
@@ -1649,6 +1670,11 @@ pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
     }
 }
 
+/// The note a remora that quits leaves in its state folder while it ends its programs:
+/// one started meanwhile waits for the folder (`lock_state_in`). Removed by the next one
+/// to hold the folder.
+const QUITTING_NOTE: &str = "quitting";
+
 fn lock_state_once(dir: &std::path::Path) -> Result<StateLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("lock");
@@ -1659,7 +1685,10 @@ fn lock_state_once(dir: &std::path::Path) -> Result<StateLock, String> {
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(StateLock { _file: file }),
+        Ok(()) => Ok(StateLock {
+            _file: file,
+            dir: dir.to_path_buf(),
+        }),
         Err(std::fs::TryLockError::WouldBlock) => {
             let pid = std::fs::read_to_string(dir.join("instance.json"))
                 .ok()
@@ -2029,6 +2058,32 @@ mod tests {
         drop(held);
         let again = lock_state_in(&one).unwrap();
         drop((two, again));
+    }
+
+    #[test]
+    fn a_remora_started_while_one_quits_waits_for_the_state_folder() {
+        // The one before still ends its programs: the next waits, then has the folder,
+        // and the note is gone (#180). Without the note it stops at once, as before.
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("state-lock-quitting");
+        let _ = std::fs::remove_dir_all(&root);
+        let held = lock_state_in(&root).unwrap();
+        held.note_quitting();
+        let asked = std::time::Instant::now();
+        let next = std::thread::spawn({
+            let root = root.clone();
+            move || lock_state_in(&root)
+        });
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(!next.is_finished(), "it did not wait");
+        drop(held);
+        let next = next.join().unwrap().unwrap();
+        assert!(asked.elapsed() >= Duration::from_millis(800));
+        assert!(!root.join(QUITTING_NOTE).exists());
+        let refused = lock_state_in(&root).err().unwrap();
+        assert!(refused.contains("another remora"), "{refused}");
+        drop(next);
     }
 
     #[test]
