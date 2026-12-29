@@ -463,6 +463,11 @@ pub trait Tile {
     /// True when the grid never follows the window (a scripted session).
     fn fixed_size(&self) -> bool;
     fn screen(&self, f: &mut dyn FnMut(&vt100::Screen));
+    /// True when its program lays out the whole screen (an editor, a monitor): its last
+    /// lines alone would say nothing, so a tile keeps the miniature. Never for an agent.
+    fn whole_screen(&self) -> bool {
+        false
+    }
     /// What its processes burn, in percent of one core, once that stayed above one core
     /// long enough to say (`resources::BUSY_SECS`).
     fn busy(&self) -> Option<u32> {

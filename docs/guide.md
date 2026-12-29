@@ -138,6 +138,14 @@ pauses it, and the header says why. It never switches a branch.
   large; the order is kept for the next start.
 
   ![many worktrees, each with one large tile](shots/parallel.png)
+- **What a tile shows:** its terminal in miniature. Where that would be too small to read,
+  it shows the terminal's last lines instead, at the size of its title and wrapped to the
+  tile, so you can read what an agent answered or asks without opening it. An agent's
+  input box is left out while nothing is typed in it. A program that lays out the whole
+  screen (an editor, a monitor) stays a miniature, and so does a tile with no room for a
+  sentence. Opened, a terminal always looks as its program drew it.
+
+  ![tiles that show the last lines](shots/previews.png)
 - **Nesting:** a worktree made off another stands under it, and its heading names it
   (`beta › gamma`). remora learns this from `w`, from an agent's `git worktree add`, from
   folders inside folders, or from names (`shop-auth-tests` under `shop-auth`). `p` on the

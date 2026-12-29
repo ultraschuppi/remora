@@ -37,6 +37,7 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
 
 - `render.rs`: the renderer (wgpu). Rectangles, text and terminal screens are instanced
   quads in one draw call; glyphs are rasterized on the CPU into one texture.
+- `preview.rs`: the last lines of a terminal, wrapped to a tile too small for a miniature.
 - `session.rs`: one terminal: a program on a pty the app owns, or a script.
 - `hub.rs`: all sessions. `hub/removal.rs`: the plan to remove a worktree and its removal
   (#170). `hub/worktrees.rs`: the list of worktrees that could go (#170 step 2), read on a

@@ -276,6 +276,7 @@ struct Mirror {
     note: Option<String>,
     cost: Option<Option<u64>>,
     busy: Option<u32>,
+    whole: bool,
     outside: Option<u32>,
     making: Option<(String, u64)>,
     place: Option<String>,
@@ -305,6 +306,9 @@ impl Tile for Mirror {
     }
     fn busy(&self) -> Option<u32> {
         self.busy
+    }
+    fn whole_screen(&self) -> bool {
+        self.whole
     }
     fn outside(&self) -> Option<u32> {
         self.outside
@@ -441,6 +445,7 @@ impl Board {
                     .filter(|c| !c.is_null())
                     .map(|c| c.as_u64()),
                 busy: item["busy"].as_u64().map(|n| n.min(100_000) as u32),
+                whole: item["whole"].as_bool() == Some(true),
                 outside: item["outside"].as_u64().and_then(|n| u32::try_from(n).ok()),
                 making: item["making"]["step"].as_str().map(|step| {
                     let step: String = step.chars().take(60).collect();

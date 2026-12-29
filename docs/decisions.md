@@ -1206,3 +1206,29 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - Known, not done: on macOS and Linux the programs remora runs for git share its
       process group, so a Ctrl+C in the terminal of `serve` reaches a git removing a
       worktree as well. A process group of their own would keep them out of it.
+
+110. **A tile too small for a readable miniature shows the terminal's last lines** (#182;
+    the owner chose this over filling the empty space on the board). On a board of nine
+    worktrees a tile is about a fifth of the window, so its text was 3 px high, and no
+    packing changes that: filling the lines before a family made tiles at most 12 %
+    wider, and no wider at the owner's window size. Narrows decisions 6 and 91.
+    - Under `READABLE_PX` (9 px before scaling) a tile shows what `preview::tail` picks,
+      at the size of its title. Above it the miniature stays. A tile with no room for 16
+      columns and 3 lines keeps the miniature too: there the light and title speak.
+    - It wraps the cells on the screen and changes nothing in the terminal: its grid, and
+      so what the program draws, stays as in focus. Lines the terminal wrapped are joined
+      first. Rules and borders are cut, not wrapped; blank lines in a row become one.
+    - An agent's input box is left out while it is empty (a prompt between two rules, a
+      dim suggestion counts as empty). With it, the smallest tiles showed nothing else.
+      Found by its shape on the screen, so another shape simply stays in sight. The hints
+      under it go too.
+    - A program with the alternate screen is laid out as a whole and stays a miniature,
+      but not an agent, which may draw there too. The hub decides (`Tile::whole_screen`)
+      and the list tells the browser: a snapshot does not carry the alternate screen.
+    - The price: opening a tile is no longer one smooth zoom, since the text is laid out
+      anew once it is large enough to read.
+    - Not done, of the ticket: families that start in the line before (tidier, hardly
+      larger; to be looked at again with readable tiles), small tiles as tall as the
+      large one (empty space inside the frame), and tiles that grow with their state
+      (decision 33: what moves cannot be found by habit).
+    Not verified: a real Claude Code's screen, and the native window itself.

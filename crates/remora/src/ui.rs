@@ -5,7 +5,8 @@ use crate::board::{
     items, launches, usd, Badge, Base, Cmd, Effect, Item, Launcher, Other, Parent, Pin, Span,
     State, Tile, Tone, MODELS,
 };
-use crate::render::{Renderer, DEFAULT_BG};
+use crate::preview::tail;
+use crate::render::{cursor_of, Metrics, Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
 const STRIP: [u8; 3] = [0x1f, 0x1f, 0x26];
@@ -15,6 +16,11 @@ const TEXT: [u8; 3] = [0xd8, 0xd8, 0xd8];
 const DIM: [u8; 3] = [0x7c, 0x7c, 0x88];
 
 const BASE_PX: f32 = 15.0;
+/// The smallest text a tile shows a miniature in, before scaling. Under it the tile shows
+/// the terminal's last lines at the size of its title instead (#182).
+const READABLE_PX: f32 = 9.0;
+/// The least columns and lines worth reading: a tile with fewer keeps the miniature.
+const READABLE_GRID: (usize, usize) = (16, 3);
 const ZOOM_MS: f32 = 170.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1069,6 +1075,14 @@ impl Ui {
 
     fn label_px(&self) -> f32 {
         (12.0 * self.scale).round()
+    }
+
+    /// Whether a tile whose miniature would be `px` large shows the terminal's last lines
+    /// instead: the columns and lines of text with cells like `m` that fit into `w` x `h`.
+    fn last_lines(&self, m: &Metrics, px: f32, w: f32, h: f32) -> Option<(usize, usize)> {
+        let (across, down) = ((w / m.cw).max(0.0) as usize, (h / m.ch).max(0.0) as usize);
+        (px < READABLE_PX * self.scale && across >= READABLE_GRID.0 && down >= READABLE_GRID.1)
+            .then_some((across, down))
     }
 
     /// Space between a card's edge and its terminal.
@@ -2204,7 +2218,7 @@ impl Ui {
         }
 
         // The terminal: as large as fits. In focus that is the base size; a tile gets a
-        // miniature of the same grid, so zooming never reflows the text.
+        // miniature of the same grid where one can read it, else the last lines.
         let inset = self.inset();
         let (aw, ah) = (rect.w - 2.0 * inset, rect.h - strip_h - 2.0 * inset);
         let (cols, rows) = session.grid();
@@ -2219,7 +2233,20 @@ impl Ui {
         let slack_x = (aw - tm.cw * cols as f32).max(0.0) * 0.5 * (1.0 - z);
         let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
         let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
-        session.screen(&mut |screen| r.terminal(screen, tx, ty, px, z >= 1.0 || selected));
+        let marked = z >= 1.0 || selected;
+        let size = self.label_px();
+        let lines = self
+            .last_lines(&r.metrics(size), px, aw, ah)
+            .filter(|_| z < 1.0 && !session.whole_screen());
+        match lines {
+            Some((across, down)) => session.screen(&mut |screen| {
+                let cursor = cursor_of(screen).filter(|_| marked);
+                let lines = tail(screen, across, down, cursor);
+                let (x, y) = (rect.x + inset, rect.y + strip_h + inset);
+                r.lines(screen, &lines, x, y, size, marked);
+            }),
+            None => session.screen(&mut |screen| r.terminal(screen, tx, ty, px, marked)),
+        }
         // Side by side, only the terminal that types holds the mark and the mouse.
         if z >= 1.0 && selected {
             self.term
@@ -3684,6 +3711,26 @@ mod tests {
         let unknown = [Some(Some(1_500_000)), Some(None)];
         assert_eq!(group_cost(unknown.into_iter()).as_deref(), Some("~$1.50+"));
         assert_eq!(group_cost([Some(None)].into_iter()), None, "nothing known");
+    }
+
+    #[test]
+    fn a_tile_shows_the_last_lines_once_its_miniature_is_too_small_to_read() {
+        let m = |s: f32| Metrics {
+            cw: 7.0 * s,
+            ch: 14.0 * s,
+            ascent: 10.0 * s,
+        };
+        let ui = Ui::new(Mode::Overview, 1.0);
+        assert_eq!(ui.last_lines(&m(1.0), 3.0, 334.0, 254.0), Some((47, 18)));
+        // Large enough to read: the miniature, which shows all of the terminal.
+        assert_eq!(ui.last_lines(&m(1.0), READABLE_PX, 334.0, 254.0), None);
+        // Too small for a sentence either way.
+        assert_eq!(ui.last_lines(&m(1.0), 1.0, 70.0, 254.0), None);
+        assert_eq!(ui.last_lines(&m(1.0), 1.0, 334.0, 30.0), None);
+        // Twice the pixels per point: the same choice.
+        let ui = Ui::new(Mode::Overview, 2.0);
+        assert_eq!(ui.last_lines(&m(2.0), 6.0, 668.0, 508.0), Some((47, 18)));
+        assert_eq!(ui.last_lines(&m(2.0), 18.0, 668.0, 508.0), None);
     }
 
     /// Tiles in board order: (worktree name, depth, terminals; 0 for none).

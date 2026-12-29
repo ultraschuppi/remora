@@ -896,6 +896,7 @@ fn describe(session: &Session) -> Value {
         // A number, "?" when unknown, missing without an agent.
         "cost": session.cost().map(|c| c.map_or(json!("?"), |n| json!(n))),
         "busy": session.busy(),
+        "whole": session.whole_screen(),
         "outside": session.outside(),
         // Whole seconds: the board is sent again when this changes, once a second.
         "making": session.making().map(|(step, ms)| json!({ "step": step, "ms": ms / 1000 * 1000 })),
