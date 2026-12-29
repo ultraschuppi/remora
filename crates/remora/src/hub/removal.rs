@@ -199,16 +199,27 @@ impl Hub {
         }
         // Copied first: the disk is never read while these are locked.
         let making = self.making.lock().unwrap().clone();
+        let unmade = self.unmade.lock().unwrap().clone();
         for made in &making {
-            against.extend(where_is(
-                made,
-                dir,
-                "it is still being made".into(),
-                format!(
-                    "whether {} is being made in it cannot be told",
-                    made.display()
+            // One that could not be made keeps its tile, with why: what git started may
+            // still be at work there.
+            let (inside, unknown) = match unmade.contains(made) {
+                true => (
+                    "it could not be made, and its tile is still open: close that first".into(),
+                    format!(
+                        "whether {}, which could not be made, is in it cannot be told",
+                        made.display()
+                    ),
                 ),
-            ));
+                false => (
+                    "it is still being made".into(),
+                    format!(
+                        "whether {} is being made in it cannot be told",
+                        made.display()
+                    ),
+                ),
+            };
+            against.extend(where_is(made, dir, inside, unknown));
         }
         if !mine && self.being_removed(dir) {
             against.push("it is being removed".into());
@@ -1105,6 +1116,22 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn a_worktree_that_could_not_be_made_is_not_said_to_be_made_still() {
+        // Its tile stays with why; the plan says that, not that it is being made.
+        let (hub, _, linked, key) = board("hub-rm-unmade");
+        hub.making.lock().unwrap().push(linked.clone());
+        hub.unmade.lock().unwrap().push(linked.clone());
+        hub.open_removal(&linked, &key).unwrap();
+        wait_for("the plan", || {
+            hub.removal_view()
+                .is_some_and(|v| text(&v).contains("could not be made"))
+        });
+        let said = text(&hub.removal_view().unwrap());
+        assert!(!said.contains("still being made"), "{said}");
+        assert!(hub.confirm_removal("remove").is_err());
+    }
+
     #[test]
     fn the_word_waits_for_the_walk_and_a_repository_inside_stops_it() {
         let (hub, _, linked, key) = board("hub-rm-walk");

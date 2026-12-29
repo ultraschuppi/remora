@@ -1079,12 +1079,28 @@ Calls made by agents while building remora, newest last. One short entry each: w
     computer (`\\localhost\C$\...`) was not counted as inside. Now, when the paths say
     elsewhere, the folder's file identity (volume and file number on Windows, device and
     inode on macOS and Linux) is compared with those of the program's folder and its
-    parents (`git::same_within`). A drive mapped to such a share, or a `subst` drive,
-    should be caught the same way (not tried: either changes this computer). An identity that cannot be read changes nothing: the paths
-    decide, so working on a real network drive blocks no removal. A false match could only
-    block a removal, never let one through. With it, every program `git.rs` starts goes
-    through `run_within` (a test checks the source): `fetch_pr`, the deploy `gh api`,
-    `add_worktree`, the tile's `unfinished` and the fetch of origin's main branch no
-    longer follow a `GIT_DIR` or `GH_REPO` remora was started with. Their limits: 30 s
-    for gh and for reads, 2 min for the fetch, 10 min to make a worktree (a large
-    checkout and its hooks), so only a git that hangs reaches them.
+    parents (`git::same_within`). A `subst` drive is caught the same way (tried by the
+    architect, there and removed); a drive mapped to such a share was not tried. A file
+    number of 0 or all ones is no number (some network file systems give it for every
+    folder): such an identity counts as unreadable. An identity that cannot be read
+    changes nothing: the paths decide, so working on a real network drive blocks no
+    removal. A false match could only block a removal, never let one through. git's own
+    entry for the worktree is picked by path first and by identity only when no path
+    fits, so that a plan never names another folder than the one asked for. A known
+    gap: a share or a bind mount whose root lies inside the worktree is not seen, since
+    the parents of a program's folder there never reach the worktree.
+
+    With it, every program `git.rs` starts goes through `run_within` (a test checks the
+    source): `fetch_pr`, the deploy `gh api`, `add_worktree`, the tile's `unfinished` and
+    the fetch of origin's main branch no longer follow a `GIT_DIR` or `GH_REPO` remora
+    was started with. Their limits: 30 s for gh and for reads, 2 min for the fetch, 10
+    min to make a worktree (a large checkout and its hooks), so only a git that hangs
+    reaches them. A pipe still open after a program ended is no answer, except for `git
+    worktree add`: a hook that starts a watcher (`npm run watch &`) holds its pipes after
+    the worktree is complete, so there the pipes get 5 s, then git's exit code decides,
+    and what git said may be missing. When `git worktree add` reaches its limit the tile
+    says what may be left: the folder and the branch in part, and what git started still
+    at work. remora removes none of it; the guide names `git worktree remove -f -f PATH`
+    for a worktree git keeps as `locked initializing`. A worktree that could not be made
+    keeps its tile until it is closed, and nobody starts a terminal there; the removal
+    plan says it could not be made, not that it is still being made.

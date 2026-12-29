@@ -139,6 +139,8 @@ pub struct Hub {
     /// The folders of worktrees that `start_worktree` is still making, or could not
     /// make. Their tiles stay until the user closes them; nobody starts a terminal there.
     making: Mutex<Vec<PathBuf>>,
+    /// Of those, the ones that could not be made: their tiles say why.
+    unmade: Mutex<Vec<PathBuf>>,
     /// How each worktree `start_worktree` began came out: the terminal's id, or why
     /// not. For `ctl worktree`, which waits for it (`await_worktree`).
     made: Mutex<HashMap<PathBuf, Result<u32, String>>>,
@@ -450,6 +452,7 @@ impl Hub {
             outside_off: Mutex::new(false),
             update_source: Mutex::new(None),
             making: Mutex::new(Vec::new()),
+            unmade: Mutex::new(Vec::new()),
             made: Mutex::new(HashMap::new()),
             removal: Mutex::new(None),
             removal_gen: std::sync::atomic::AtomicU64::new(0),
@@ -566,8 +569,9 @@ impl Hub {
                         .map_err(|e| format!("the worktree is there, but: {e}"))
                 }
                 Err(e) => {
-                    if tile.is_none() {
-                        hub.making.lock().unwrap().retain(|d| *d != plan.dir);
+                    match tile.is_none() {
+                        true => hub.making.lock().unwrap().retain(|d| *d != plan.dir),
+                        false => hub.unmade.lock().unwrap().push(plan.dir.clone()),
                     }
                     Err(format!("could not make it: {e}"))
                 }
@@ -1337,6 +1341,7 @@ impl Hub {
         if let (true, Some(dir)) = (session.dormant, &session.start_dir) {
             self.take_off(dir);
             self.making.lock().unwrap().retain(|d| d != dir);
+            self.unmade.lock().unwrap().retain(|d| d != dir);
         }
         if !session.dormant {
             self.last_one_leaves(session);
@@ -4460,8 +4465,12 @@ pub(crate) mod tests {
         assert!(why.contains("could not make it"), "{why}");
         hub.sync_worktrees();
         assert!(hub.get(refused.id).is_some_and(|s| !s.exited()));
+        // Known as one that could not be made, for the removal plan, while its tile stays.
+        let unmade = refused.start_dir.clone().unwrap();
+        assert_eq!(*hub.unmade.lock().unwrap(), [unmade]);
         hub.close(&refused);
         assert!(hub.making.lock().unwrap().is_empty());
+        assert!(hub.unmade.lock().unwrap().is_empty());
 
         for s in [first, made] {
             s.kill();

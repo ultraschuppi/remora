@@ -720,7 +720,18 @@ pub fn add_worktree(
         use std::os::windows::process::CommandExt;
         git.creation_flags(0x0800_0000);
     }
-    let (status, _, said) = run_within(git, "git worktree add", Some(MAKE_LIMIT))?;
+    let start = std::time::Instant::now();
+    let ended = run_until(git, "git worktree add", Some(MAKE_LIMIT), Some(PIPE_GRACE));
+    let (status, _, said) = ended.map_err(|e| match start.elapsed() >= MAKE_LIMIT {
+        // Stopped: it may have left a part (#178 D1).
+        true => format!(
+            "git did not finish within {} s: the folder {} and the branch {branch} may be \
+             there, and what git started may still be at work in it",
+            MAKE_LIMIT.as_secs(),
+            dir.display()
+        ),
+        false => e,
+    })?;
     if status.success() {
         return Ok(());
     }
@@ -732,6 +743,10 @@ pub fn add_worktree(
 /// How long making a worktree may take: checking out a large repository, and the hooks
 /// it runs, can take minutes. Only a git that hangs reaches it.
 const MAKE_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long the pipes of a `git worktree add` that ended are waited for: a hook that left
+/// a watcher running holds them, while the worktree is done.
+const PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long fetching origin's main branch may take.
 const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -852,11 +867,24 @@ fn git_ended(
 
 /// Runs a program to its end, or until `limit`: then it is stopped and that is the
 /// error. `what` names it in the errors (`git status`, `gh pr list`). Both pipes are read
-/// as it runs, so a long answer never stops it.
+/// as it runs, so a long answer never stops it. A pipe still open once it ended, held by
+/// something it started, is no answer: an error.
 fn run_within(
+    command: std::process::Command,
+    what: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    run_until(command, what, limit, None)
+}
+
+/// The same, but a pipe still open `grace` after the program ended is let go of: how it
+/// ended decides, and what it said may be missing. For a program whose work is done
+/// when it ends, whatever a hook of it left running (#178 D2).
+fn run_until(
     mut command: std::process::Command,
     what: &str,
     limit: Option<std::time::Duration>,
+    grace: Option<std::time::Duration>,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
     use std::process::Stdio;
@@ -916,6 +944,13 @@ fn run_within(
     // Its pipes within what is left of the limit: they can outlive it (#175 B1).
     let unread = |e: String| format!("what {what} said could not be read: {e}");
     let read = |got: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        if let Some(grace) = grace {
+            return match got.recv_timeout(grace) {
+                Ok(read) => read.map_err(|e| unread(e.to_string())),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(Vec::new()),
+                Err(_) => Err(unread("the reader stopped".into())),
+            };
+        }
         let read = match limit {
             Some(l) => got
                 .recv_timeout(l.saturating_sub(start.elapsed()))
@@ -1082,8 +1117,19 @@ fn same_within(inner: &Path, outer: &Path) -> bool {
 }
 
 /// What a folder is, however it is written: the volume and file number on Windows, the
-/// device and inode on macOS and Linux. None when it cannot be read.
+/// device and inode on macOS and Linux. None when it cannot be read, and when the file
+/// system gives no real number (0 or all ones, as some network file systems do): such a
+/// number is the same for every folder there (#178 D3).
 pub fn identity(path: &Path) -> Option<(u64, u64)> {
+    read_identity(path).and_then(known)
+}
+
+/// An identity with a real file number; None for 0 and all ones.
+fn known(id: (u64, u64)) -> Option<(u64, u64)> {
+    (id.1 != 0 && id.1 != u64::MAX).then_some(id)
+}
+
+fn read_identity(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1222,6 +1268,19 @@ fn there(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// Which of git's worktrees is the folder `real` (resolved): by path first, the folder
+/// asked for as written; by what the folder is only when no path fits, so that a plan
+/// never names another folder than the one asked for (#178 D3).
+fn entry_of(listed: &[Listed], real: &Path) -> Option<usize> {
+    let written =
+        |l: &Listed| matches!(resolved(Path::new(&l.path)), Some(Where::At(p)) if p == real);
+    let same = |l: &Listed| {
+        surely_within(Path::new(&l.path), real) == Some(true)
+            && surely_within(real, Path::new(&l.path)) == Some(true)
+    };
+    (listed.iter().position(written)).or_else(|| listed.iter().position(same))
+}
+
 /// Reads everything a removal of the worktree at `dir` depends on. An error when git
 /// cannot answer, or warns: the caller refuses then.
 pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
@@ -1242,14 +1301,8 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
         ));
     }
     let listed = listed_worktrees(dir)?;
-    let same = |l: &Listed| {
-        surely_within(Path::new(&l.path), &real) == Some(true)
-            && surely_within(&real, Path::new(&l.path)) == Some(true)
-    };
-    let at = listed
-        .iter()
-        .position(same)
-        .ok_or("git does not list it among the repository's worktrees")?;
+    let at =
+        entry_of(&listed, &real).ok_or("git does not list it among the repository's worktrees")?;
     let me = &listed[at];
     let mut against = Vec::new();
     if at == 0 {
@@ -2070,6 +2123,65 @@ pub(crate) mod tests {
     /// The facts of a worktree that git can answer for.
     fn facts(dir: &Path) -> Facts {
         removal_facts(dir).unwrap()
+    }
+
+    #[test]
+    fn a_file_number_that_is_no_number_tells_nothing() {
+        assert_eq!(known((7, 0)), None);
+        assert_eq!(known((7, u64::MAX)), None);
+        assert_eq!(known((7, 42)), Some((7, 42)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_s_entry_is_the_folder_asked_for_as_written_before_one_that_is_the_same() {
+        // The same folder twice in git's list, through a share of this computer first:
+        // the plan names the one written as asked (#178 D3).
+        let (_, linked) = real_repo("entry-written");
+        let real = linked.canonicalize().unwrap();
+        let local = shown(&real.to_string_lossy());
+        let (drive, rest) = local.split_once(":\\").expect("a drive path");
+        let shared = format!(r"\\localhost\{drive}$\{rest}");
+        if std::fs::metadata(&shared).is_err() {
+            eprintln!("{shared} cannot be reached: skipped");
+            return;
+        }
+        let entry = |path: &str| Listed {
+            path: path.to_string(),
+            head: None,
+            branch: None,
+            bare: false,
+            detached: false,
+            locked: None,
+            prunable: false,
+        };
+        let listed = [entry(&shared), entry(&local)];
+        assert_eq!(entry_of(&listed, &real), Some(1));
+        // Only through the share: then by what the folder is.
+        assert_eq!(entry_of(&listed[..1], &real), Some(0));
+    }
+
+    #[test]
+    fn a_worktree_is_made_when_a_hook_leaves_something_running() {
+        // A post-checkout hook starts a watcher that keeps git's output open: git ended
+        // well and the worktree is there, so that is what counts (#178 D2).
+        let (main, _) = real_repo("add-hook-leaves");
+        let hook = main.join(".git").join("hooks").join("post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nsleep 20 &\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let dir = main.parent().unwrap().join("watched");
+        let asked = std::time::Instant::now();
+        add_worktree(&main, "feat/watched", &dir, None).unwrap();
+        let took = asked.elapsed();
+        assert!(dir.join("cart.txt").exists());
+        assert!(
+            took < PIPE_GRACE + std::time::Duration::from_secs(5),
+            "waited {took:?} for what the hook left"
+        );
     }
 
     #[test]
