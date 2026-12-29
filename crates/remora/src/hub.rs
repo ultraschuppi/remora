@@ -1954,12 +1954,33 @@ impl Hub {
     }
 
     /// Ends every program of this remora, once its list is saved for a restart: the next
-    /// remora starts them again from that list. Left to end with remora itself, one
-    /// started a moment before sometimes ran on, unseen, on Windows (#174).
-    pub fn end_terminals(&self) {
-        for s in self.list() {
-            s.kill();
+    /// remora starts them again from that list (#174). First as closing its terminal
+    /// does, all at once, so that each can save; once all have ended, or after
+    /// `END_WAIT`, what still runs is ended at once, with all it started. Says how many
+    /// that was.
+    pub fn end_terminals(&self) -> usize {
+        let live: Vec<Arc<Session>> = self
+            .list()
+            .into_iter()
+            .filter(|s| s.pid().is_some() && !s.program_ended())
+            .collect();
+        for s in &live {
+            let s = s.clone();
+            std::thread::spawn(move || s.hang_up());
         }
+        let start = std::time::Instant::now();
+        // By the programs, not their terminals: a closed console ends its output at once.
+        while start.elapsed() < END_WAIT && live.iter().any(|s| !s.program_ended()) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let left: Vec<&Arc<Session>> = live.iter().filter(|s| !s.program_ended()).collect();
+        if !left.is_empty() {
+            let procs = hooks::processes_born();
+            for s in &left {
+                s.end_tree(&procs);
+            }
+        }
+        left.len()
     }
 
     pub fn freeze(&self) {
@@ -2347,6 +2368,9 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
         std::thread::sleep(Duration::from_secs(3));
     }
 }
+
+/// How long the programs of a remora that restarts get to end by themselves, together.
+pub const END_WAIT: Duration = Duration::from_secs(5);
 
 /// What a terminal asked for while remora restarts is told: a script can try again.
 pub const RESTARTING: &str = "remora is restarting: try again in a moment";

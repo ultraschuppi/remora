@@ -207,10 +207,14 @@ struct Shared {
 
 struct Pty {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Gone once the terminal is hung up (`hang_up`).
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// The process started in the terminal, when the system said.
     pid: Option<u32>,
+    /// Set once the system said that process ended. Not the same as the terminal
+    /// ending: a closed pseudo console ends its output while its program may run on.
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub struct Session {
@@ -394,12 +398,16 @@ impl Session {
                 wake();
             });
         }
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             // On Windows the pty reader does not end when the program does, so watch the
             // program itself too.
             let shared = shared.clone();
+            let ended = ended.clone();
             std::thread::spawn(move || {
                 let _ = child.wait();
+                // While its handle is still held: its number is not given to another yet.
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Let the reader drain what is left.
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 finish(&shared);
@@ -422,9 +430,10 @@ impl Session {
             shown_branch: None,
             pty: Some(Pty {
                 writer,
-                master: Mutex::new(pair.master),
+                master: Mutex::new(Some(pair.master)),
                 killer: Mutex::new(killer),
                 pid,
+                ended,
             }),
         }))
     }
@@ -512,7 +521,9 @@ impl Session {
         if (r.get(), c.get()) == (rows, cols) {
             return;
         }
-        let _ = pty.master.lock().unwrap().resize(size(cols, rows));
+        if let Some(master) = pty.master.lock().unwrap().as_ref() {
+            let _ = master.resize(size(cols, rows));
+        }
         s.parser.screen_mut().set_size(nz(rows), nz(cols));
         s.subs.retain(|tx| tx.send(Msg::Size(cols, rows)).is_ok());
     }
@@ -531,6 +542,62 @@ impl Session {
             }
             None => finish(&self.shared),
         }
+    }
+
+    /// Asks the program to end as closing its terminal does, so that it can save first:
+    /// on Windows its pseudo console is closed (the program gets CTRL_CLOSE_EVENT), on
+    /// macOS and Linux it gets SIGHUP. May take a moment on Windows: call it on a thread.
+    pub fn hang_up(&self) {
+        let Some(pty) = &self.pty else {
+            return;
+        };
+        #[cfg(windows)]
+        {
+            let master = pty.master.lock().unwrap().take();
+            drop(master);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pty.killer.lock().unwrap().kill();
+        }
+    }
+
+    /// Whether the program started in the terminal has ended, as the system says: true
+    /// for one without a terminal.
+    pub fn program_ended(&self) -> bool {
+        self.pty
+            .as_ref()
+            .is_none_or(|p| p.ended.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Ends the program and all it started, at once, for one that did not end when hung
+    /// up. Only while it runs: its process number is its own until remora has seen it end.
+    /// `procs` is every process as (process, parent, started at).
+    pub fn end_tree(&self, procs: &[(u32, u32, u64)]) {
+        let Some(top) = self.pid().filter(|_| !self.program_ended()) else {
+            return;
+        };
+        let mut tree = vec![top];
+        let mut i = 0;
+        while i < tree.len() {
+            let parent = tree[i];
+            let born = procs.iter().find(|p| p.0 == parent).map_or(0, |p| p.2);
+            // A child started after its parent: a number reused by another is not.
+            let children: Vec<u32> = procs
+                .iter()
+                .filter(|p| p.1 == parent && p.2 >= born && !tree.contains(&p.0))
+                .map(|p| p.0)
+                .collect();
+            tree.extend(children);
+            i += 1;
+        }
+        // The program itself through its own handle, the rest by number, the deepest first.
+        if let Some(pty) = &self.pty {
+            let _ = pty.killer.lock().unwrap().kill();
+        }
+        crate::hooks::kill_processes(tree.iter().skip(1).rev().copied());
+        #[cfg(not(windows))]
+        crate::hooks::kill_processes([top]);
     }
 
     /// The program of a scripted session ends by itself.

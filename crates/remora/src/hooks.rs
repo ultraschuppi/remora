@@ -422,6 +422,39 @@ pub fn processes() -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// Every running process as (process, parent, started at in seconds since 1970).
+pub fn processes_born() -> Vec<(u32, u32, u64)> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system
+        .processes()
+        .iter()
+        .filter_map(|(pid, p)| Some((pid.as_u32(), p.parent()?.as_u32(), p.start_time())))
+        .collect()
+}
+
+/// Ends these processes at once (SIGKILL; TerminateProcess on Windows).
+pub fn kill_processes(pids: impl IntoIterator<Item = u32>) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let Ok(mut system) = System::new() else {
+        return;
+    };
+    let pids: Vec<Pid> = pids.into_iter().map(Pid::from_u32).collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    for pid in &pids {
+        if let Some(p) = system.process(*pid) {
+            p.kill();
+        }
+    }
+}
+
 /// The model a Claude Code was started with, from its own arguments: `--model X` or
 /// `--model=X`. Only a plain name (letters, digits, `.`, `_`, `-`, `[`, `]`) counts. On
 /// Windows a process's arguments can come as its whole command line in one piece: then it
