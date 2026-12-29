@@ -98,6 +98,9 @@ pub fn line_cmd(key: &Key, shift: bool) -> Cmd {
         Key::Named(NamedKey::Backspace) => Cmd::Erase,
         Key::Named(NamedKey::ArrowUp) => Cmd::Up,
         Key::Named(NamedKey::ArrowDown | NamedKey::Tab) => Cmd::Down,
+        // A page of a long list: the plan to remove a worktree.
+        Key::Named(NamedKey::PageUp) => Cmd::Scroll(1),
+        Key::Named(NamedKey::PageDown) => Cmd::Scroll(-1),
         Key::Named(NamedKey::Space) => Cmd::Char(' '),
         Key::Character(s) => s.chars().next().map_or(Cmd::Other, Cmd::Char),
         _ => Cmd::Other,
@@ -141,6 +144,8 @@ pub fn overview_cmd(key: &Key, shift: bool) -> Cmd {
         Key::Named(NamedKey::ArrowRight) => Cmd::Right,
         Key::Named(NamedKey::ArrowUp) => Cmd::Up,
         Key::Named(NamedKey::ArrowDown) => Cmd::Down,
+        // Shift+D, never d: removing a worktree is not one letter away from splitting.
+        Key::Character(s) if s == "D" => Cmd::Remove,
         // Arrows move; `Tab` and `/` stay as second ways to next waiting and find.
         Key::Character(s) => letter_cmd(s).unwrap_or(match s.to_lowercase().as_str() {
             // Only on the board: they act on the selected tile, or answer a question.
@@ -323,6 +328,15 @@ fn named_key(named: NamedKey, mods: ModifiersState, app_cursor: bool) -> Option<
 mod tests {
     use super::{named_key, wheel};
     use winit::keyboard::{ModifiersState, NamedKey};
+
+    #[test]
+    fn shift_d_plans_a_removal_and_d_still_splits() {
+        use super::{overview_cmd, Cmd};
+        use winit::keyboard::Key;
+        let key = |s: &str| overview_cmd(&Key::Character(s.into()), s != s.to_lowercase());
+        assert_eq!(key("D"), Cmd::Remove);
+        assert_eq!(key("d"), Cmd::Split);
+    }
 
     #[test]
     fn option_with_backspace_or_an_arrow_works_on_words() {

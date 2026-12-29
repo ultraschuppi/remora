@@ -134,7 +134,8 @@ These open a line over the board. In any line (find and `p` too):
 **`w`**: type a branch name, then after a space what the agent should do:
 `feat/search-stats count searches without results`. remora runs `git worktree add` (the
 folder goes beside the repository, in `<repository>-wt/`) and starts Claude Code there
-with that prompt. With no prompt it starts a shell. remora never removes a worktree.
+with that prompt. With no prompt it starts a shell. remora removes a worktree only when you
+ask (`Shift+D`, below).
 Its heading is there at once and says what git is doing and for how long, such as
 `fetching origin ··· 23 s` (grey, `scenarios/making.scn`), until the terminal takes its
 place. `remora ctl worktree` and the browser view put up the same heading; `ctl` still
@@ -158,6 +159,7 @@ hooks, for that run only. Nothing to set up.
 |---|---|---|
 | `x` | `Ctrl+Shift+X` | close the selected terminal; it asks, `y` says yes (an ended one closes at once) |
 | `p` | | choose which worktree the selected one stands under: "No parent" puts it at the top level, "Automatic" undoes your choice |
+| `Shift+D` | | remove the selected worktree from the disk: a plan first, then you type `remove` |
 | `m` | | hide or show the load chart at the end of the bottom line |
 
 Closing the last terminal of a worktree also takes the worktree off the board (not off
@@ -165,6 +167,20 @@ the disk; find brings it back), unless it has uncommitted or unpushed work.
 
 On a worktree with no terminal (a hollow light): `Enter` opens a shell there, `a` an
 agent, `x` takes it off the board.
+
+**`Shift+D`** shows what removing the worktree would do: its folder, that its branch stays
+with every commit, the last commit, and what goes that git does not have: ignored files
+such as `.env` by name, ignored folders such as `target/` with their size. A long plan
+scrolls (`Up`/`Down`, `Page Up`/`Page Down`, the wheel) and says how many lines are out of
+sight: every name is there to read. Anything that
+would lose work (changed or untracked files, commits on no branch, a terminal or an agent in
+it, a merge under way) is said in red, and then it cannot go. Type `remove` and `Enter`:
+remora checks everything once more and asks git (`git worktree remove`, never `--force`).
+The heading says `removing` with the time. Any other word, or `Esc`, keeps it.
+`remora ctl remove-worktree PATH` prints the same plan; the browser view only shows where
+to do it.
+
+![the plan to remove a worktree](docs/shots/removing.png)
 
 ## Pull requests and the browser
 

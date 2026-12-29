@@ -1,0 +1,57 @@
+# Removing a worktree on request (#170): Shift+D on the board opens the plan, and only
+# the typed word removes it. The plan names what goes that git does not have (single
+# files first, then folders with their size) and says what stays: the branch, its
+# commits, an open pull request. Next to it a worktree whose removal runs: its heading
+# says so, with the time, as when one is made. All names are made up.
+#
+# The plan stands in for what git would say: a scenario has no real worktree.
+#
+# Image:    remora shot --scenario scenarios/removing.scn --at 12000 --do "right remove type:rem" --out removing.png
+
+session shop 80x16
+@0 \e]0;shop: tidy the cart\x07
+^0 {"hook_event_name":"Stop","cwd":"/src/shop"}
+@0 > tidy the cart totals\n\nDone.\n
+
+worktree search feat/search {"number":41,"state":"merged","checks":"passing"}
+removal search last 9c1e2a4 34 count searches without results
+removal search unpushed 2
+removal search file .env
+removal search file config/local.toml
+removal search folder target/ 2576980378
+removal search folder node_modules/ 865075200
+removal search total 3489660928
+removal search point pull request #41 is merged: its branch stays
+
+worktree old-spike spike/canvas
+making old-spike removing
+
+# One that cannot go: what is against it is said in red, and no word removes it.
+# Image:    remora shot --scenario scenarios/removing.scn --at 12000 --do "right right right remove" --out refused.png
+worktree checkout feat/checkout {"number":44,"state":"open","checks":"passing"}
+removal checkout last 2b7d0f3 0 keep the basket between visits
+removal checkout point pull request #44 is open: it and its branch stay
+removal checkout against 3 changed or untracked files
+removal checkout against agent runs outside remora, pid 4242
+removal checkout file .env.local
+removal checkout total 48234496
+
+# A long plan scrolls, and every name can be read: twelve logs, then web/.env.
+# Image:    remora shot --scenario scenarios/removing.scn --at 12000 --size 1280x560 --do "right right right right remove down down down down" --out long.png
+worktree reports feat/reports
+removal reports last 5d1a7e0 2 weekly totals by shop
+removal reports file logs/run-01.log
+removal reports file logs/run-02.log
+removal reports file logs/run-03.log
+removal reports file logs/run-04.log
+removal reports file logs/run-05.log
+removal reports file logs/run-06.log
+removal reports file logs/run-07.log
+removal reports file logs/run-08.log
+removal reports file logs/run-09.log
+removal reports file logs/run-10.log
+removal reports file logs/run-11.log
+removal reports file logs/run-12.log
+removal reports file web/.env
+removal reports folder target/ 1288490188
+removal reports total 1342177280

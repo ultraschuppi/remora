@@ -261,6 +261,9 @@ pub struct Input {
     pub agent: bool,
     /// True to start an agent from a pasted link by a launcher (`l`); `at` as for `agent`.
     pub launch: bool,
+    /// True to type the word that removes the selected worktree (`D`, #170); its plan
+    /// shows above the line (`Ui::removal`).
+    pub remove: bool,
     pub at: Option<usize>,
     pub text: String,
     /// Which of the matches Enter goes to.
@@ -728,7 +731,7 @@ fn band_moves(items: &[Item], c: usize, step: i32) -> bool {
 }
 
 /// The keys of an open line: every other key is text.
-fn line_keys(input: &Input, model: &str) -> Vec<Hint> {
+fn line_keys(input: &Input, model: &str, plan: Option<&crate::board::RemovalView>) -> Vec<Hint> {
     let paste = hint("ctrl+v", "paste", 2);
     let cancel = hint("esc", "cancel", 0);
     if input.find {
@@ -745,6 +748,21 @@ fn line_keys(input: &Input, model: &str) -> Vec<Hint> {
             hint("enter", "choose", 0),
             cancel,
         ];
+    }
+    // Removing takes the typed word and Enter; Escape keeps the worktree.
+    if input.remove {
+        return match plan {
+            Some(p) if p.removing => vec![hint(
+                "esc",
+                "close this: what git did is said when it is done",
+                0,
+            )],
+            Some(p) if p.ready => vec![
+                hint("enter", "remove it, with the word", 0),
+                hint("esc", "keep it", 0),
+            ],
+            _ => vec![hint("esc", "close", 0)],
+        };
     }
     if input.launch {
         return vec![
@@ -844,6 +862,14 @@ pub struct Ui {
     pub taken: Vec<usize>,
     /// Every terminal another view of the window has open, for the marks under the lights.
     pub elsewhere: Vec<usize>,
+    /// The plan to remove a worktree, while it is open (#170). Only the window has one.
+    pub removal: Option<crate::board::RemovalView>,
+    /// The first line of that plan the box shows: a long plan scrolls (up/down, the
+    /// wheel, page up/down), and the box says how many lines are above and below.
+    pub removal_top: usize,
+    /// How many plan lines the box had room for when last drawn: a page, and how far
+    /// down it goes.
+    removal_room: std::cell::Cell<usize>,
     /// The browser view without a live connection to remora (#163): the board is hidden,
     /// since its lights may no longer hold, and this says why.
     pub offline: Option<&'static str>,
@@ -887,6 +913,9 @@ impl Ui {
             taken: Vec::new(),
             elsewhere: Vec::new(),
             offline: None,
+            removal: None,
+            removal_top: 0,
+            removal_room: std::cell::Cell::new(10),
         }
     }
 
@@ -1421,9 +1450,103 @@ impl Ui {
         }
     }
 
+    /// The plan to remove a worktree, over whatever is shown, with the line for the word
+    /// under it (#170): what goes, what stays, and what is against it in the colour of
+    /// what needs you.
+    fn removal_box(&self, r: &mut Renderer, input: &Input, list: &[Item]) {
+        let (w, h) = r.size();
+        let s = self.scale;
+        let px = (14.0 * s).round();
+        let m = r.metrics(px);
+        let pad = (12.0 * s).round();
+        let view = self.removal.as_ref();
+        let name = view
+            .and_then(|v| list.iter().find(|i| i.group.key == v.key))
+            .or(list.get(self.cursor))
+            .map_or(String::new(), |i| i.group.name.clone());
+        let plan: &[(String, bool)] = view.map_or(&[], |v| &v.lines);
+        let busy = view.and_then(|v| v.busy.clone());
+        let ready = view.is_some_and(|v| v.ready);
+        let row = m.ch + pad * 0.5;
+        let by = (h * 0.12).round();
+        // Rows for the plan below the word's row. A longer plan scrolls, and a row above
+        // and one below it say how much is out of sight: every name can be read.
+        let rows = (((h - by - 2.0 * pad) / row).floor() as usize)
+            .saturating_sub(3)
+            .max(3);
+        let scrolls = plan.len() > rows;
+        let room = if scrolls { rows - 2 } else { rows };
+        self.removal_room.set(room);
+        let top = self.removal_top.min(plan.len().saturating_sub(room));
+        let end = (top + room).min(plan.len());
+        let body = end - top + 2 * usize::from(scrolls);
+        let bw = (m.cw * 96.0 + 2.0 * pad).min(w - 4.0 * pad);
+        let bx = ((w - bw) / 2.0).round();
+        let bh = row * (body + 1) as f32 + 1.5 * pad;
+        let b = (2.0 * s).round();
+        r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
+        r.rect(bx, by, bw, bh, STRIP, 1.0);
+        let cols = ((bw - 2.0 * pad) / m.cw).max(1.0) as usize;
+        let mut y = by + pad;
+        let mut x = bx + pad;
+        x += r.text(x, y, px, DIM, &format!("remove {}  ", clip(&name, 40)));
+        match &busy {
+            Some((step, ms)) => {
+                r.text(x, y, px, DIM, &making_words(step, *ms));
+            }
+            None => {
+                let left = ((bx + bw - pad - x) / m.cw).max(1.0) as usize;
+                let typed = clip(&input.text, left.saturating_sub(1));
+                x += r.text(x, y, px, TEXT, &typed);
+                r.rect(x, y, (2.0 * s).round(), m.ch, TEXT, 1.0);
+                if input.text.is_empty() {
+                    let hint = match ready {
+                        true => "type remove, then enter",
+                        false => "nothing to type: it cannot go now",
+                    };
+                    r.text(x + m.cw, y, px, DIM, hint);
+                }
+            }
+        }
+        y += row;
+        if scrolls {
+            if top > 0 {
+                r.text(bx + pad, y, px, DIM, &format!("{top} more lines above"));
+            }
+            y += row;
+        }
+        for (i, (text, against)) in plan[top..end].iter().enumerate() {
+            // The folder first and plain; what is against it stands out.
+            let color = match (*against, top + i) {
+                (true, _) => NEED,
+                (_, 0) => TEXT,
+                _ => DIM,
+            };
+            r.text(bx + pad, y, px, color, &clip(text, cols));
+            y += row;
+        }
+        let below = plan.len() - end;
+        if scrolls && below > 0 {
+            let said = format!("{below} more lines below: up/down, page up/down or the wheel");
+            r.text(bx + pad, y, px, DIM, &said);
+        }
+    }
+
+    /// Moves the plan to remove a worktree `by` lines (down when positive), as far as
+    /// there is more to show.
+    fn scroll_removal(&mut self, by: i32) {
+        let len = self.removal.as_ref().map_or(0, |v| v.lines.len());
+        let last = len.saturating_sub(self.removal_room.get().max(1));
+        let top = (self.removal_top as i64 + i64::from(by)).clamp(0, last as i64);
+        self.removal_top = top as usize;
+    }
+
     /// The line the user types into, over whatever is shown: to find a terminal, or to
     /// name a new worktree and say what its agent should do first.
     fn line<T: Tile>(&self, r: &mut Renderer, input: &Input, sessions: &[T], list: &[Item]) {
+        if input.remove {
+            return self.removal_box(r, input, list);
+        }
         let (w, h) = r.size();
         let s = self.scale;
         let px = (14.0 * s).round();
@@ -2304,7 +2427,11 @@ impl Ui {
             return Bottom {
                 loud: lead.is_some(),
                 lead: lead.unwrap_or_default(),
-                hints: line_keys(input, &self.model_label(input, items)),
+                hints: line_keys(
+                    input,
+                    &self.model_label(input, items),
+                    self.removal.as_ref(),
+                ),
             };
         }
         // The keys are in the browser's hidden field: how dictation ends.
@@ -2564,6 +2691,31 @@ impl Ui {
         let Some(input) = self.input.as_mut() else {
             return Effect::None;
         };
+        // The line for the word that removes a worktree takes text, Enter and Escape only.
+        if input.remove {
+            match cmd {
+                Cmd::Char(c) => input.text.push(c),
+                Cmd::Erase => {
+                    input.text.pop();
+                }
+                Cmd::Open => {
+                    self.submitted = Some(std::mem::take(&mut input.text));
+                    return Effect::ConfirmRemove;
+                }
+                Cmd::Cancel | Cmd::Toggle => {
+                    self.input = None;
+                    return Effect::CancelRemove;
+                }
+                Cmd::Up => self.scroll_removal(-1),
+                Cmd::Down => self.scroll_removal(1),
+                Cmd::Scroll(pages) => {
+                    let page = self.removal_room.get().max(1) as i32;
+                    self.scroll_removal(-pages * page)
+                }
+                _ => {}
+            }
+            return Effect::None;
+        }
         match cmd {
             Cmd::Char(c) => {
                 input.text.push(c);
@@ -2779,6 +2931,7 @@ impl Ui {
                     parent: false,
                     agent: true,
                     launch: false,
+                    remove: false,
                     at: bare.then_some(self.cursor),
                     text: String::new(),
                     pick: 0,
@@ -2794,6 +2947,7 @@ impl Ui {
                     parent: false,
                     agent: false,
                     launch: true,
+                    remove: false,
                     at: bare.then_some(self.cursor),
                     text: String::new(),
                     pick: 0,
@@ -2810,6 +2964,7 @@ impl Ui {
                     parent: false,
                     agent: false,
                     launch: false,
+                    remove: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
@@ -2826,6 +2981,7 @@ impl Ui {
                             parent: true,
                             agent: false,
                             launch: false,
+                            remove: false,
                             at: None,
                             text: String::new(),
                             pick: 0,
@@ -2837,12 +2993,30 @@ impl Ui {
                 }
                 return Effect::None;
             }
+            // Only on the board: a plan first, then the word.
+            Cmd::Remove if n > 0 && self.mode == Mode::Overview => {
+                self.input = Some(Input {
+                    find: false,
+                    parent: false,
+                    agent: false,
+                    launch: false,
+                    remove: true,
+                    at: None,
+                    text: String::new(),
+                    pick: 0,
+                    model: 0,
+                    base: Base::Here,
+                });
+                self.removal_top = 0;
+                return Effect::Remove(self.cursor);
+            }
             Cmd::NewWork => {
                 self.input = Some(Input {
                     find: false,
                     parent: false,
                     agent: false,
                     launch: false,
+                    remove: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
