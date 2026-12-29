@@ -257,7 +257,8 @@ impl ApplicationHandler<()> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // The user said to quit, or a restart they asked for may happen now.
-        if self.ctl.quit || self.ctl.hub.restart_due() {
+        // Once decided, no terminal starts any more (#174).
+        if self.ctl.quit || self.ctl.hub.decide_restart() {
             event_loop.exit();
             return;
         }
@@ -534,22 +535,24 @@ pub fn run(
     let result = event_loop
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
-    let restart = hub.restart_due();
+    let restart = hub.restarting();
+    if let Some(web) = web {
+        web.unregister();
+        // Both ports free before the next remora asks for them (#172), and no request
+        // still comes in when the list is saved (#174).
+        web.close();
+    }
     if restart {
         // What was being typed in remora's own line comes back after the restart.
         if let Ok(dir) = crate::server::state_dir() {
             app.ctl.save_line(&dir.join("line.json"));
         }
         hub.freeze_and_save();
+        hub.end_terminals();
     } else {
         hub.freeze();
     }
     hub.cleanup();
-    if let Some(web) = web {
-        web.unregister();
-        // Both ports free before the next remora asks for them (#172).
-        web.close();
-    }
     if restart {
         server::start_successor()?;
     }

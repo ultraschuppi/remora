@@ -45,6 +45,19 @@ is. `--when-idle` waits until no agent has either, and names the ones it waits f
 already ended (see auto update below). A line that is open at a restart (`a`, `w`, `l`,
 find, parent) opens again with what you had typed.
 
+Once a restart is under way, no terminal starts until the next remora is there: a
+terminal, agent or worktree asked for in the window, a browser view or `remora ctl` is
+refused with "remora is restarting: try again in a moment", so a script can try again.
+Every shell and agent remora said it started is back after the restart. A terminal
+started with a command (`remora ctl new -- PROGRAM`, or the program of
+`remora serve -- PROGRAM`) is ended and not run again. A restart that waits
+(`--when-idle`, or for git to remove a worktree) refuses nothing until it goes.
+At a restart each program is told its terminal closes, as closing a terminal window
+does, and gets up to 7 seconds, all of them together, to save and end. What still runs
+then is ended, with what it started; the next remora starts the shells and agents again.
+A program that does not end in time is ended with everything it started, servers it
+left running in the background too; one that ends in time leaves those running.
+
 A resumed conversation is told: a note in its context says that remora was restarted, that
 background work may have stopped, and that other sessions are to be addressed by name,
 since process ids and message sockets are new. The note starts no turn; the agent reads it

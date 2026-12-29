@@ -1568,6 +1568,13 @@ const RESTART_WAIT: &str = "REMORA_RESTART_WAIT_MS";
 /// waits for ports the one before may still hold (`bind`).
 static RESTARTED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// How long the next remora waits for the one before to let go of the state folder. It
+/// is started only once that one's programs have ended (`Hub::end_terminals`), so the
+/// wait covers the rest of that one's exit. Kept above twice `END_WAIT` all the same,
+/// so that it would still do should the next one ever be started earlier.
+const SUCCESSOR_WAIT: Duration = Duration::from_secs(15);
+const _: () = assert!(SUCCESSOR_WAIT.as_secs() > 2 * crate::hub::END_WAIT.as_secs());
+
 /// Starts this program again with the same arguments, to pick up the terminals the
 /// saved list names. The new one waits for this one to let go of the state folder.
 /// `--fresh` is left out: a restart is meant to bring everything back.
@@ -1579,7 +1586,7 @@ pub fn start_successor() -> Result<(), String> {
         .collect();
     let mut next = std::process::Command::new(exe);
     next.args(args)
-        .env(RESTART_WAIT, "15000")
+        .env(RESTART_WAIT, SUCCESSOR_WAIT.as_millis().to_string())
         .stdin(std::process::Stdio::null());
     if !takes_text(&mut std::io::stdout()) {
         next.stdout(std::process::Stdio::null());
