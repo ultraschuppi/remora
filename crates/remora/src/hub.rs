@@ -5,12 +5,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::board::{Group, Parent, State};
 use crate::git;
 use crate::hooks;
-use crate::session::{default_command, Clock, Kind, Session};
+use crate::session::{default_command, Clock, Kind, Saved, Session};
 use serde_json::{json, Value};
 
 mod removal;
@@ -27,6 +27,9 @@ pub enum Request {
 
 pub struct Hub {
     sessions: Mutex<Vec<Arc<Session>>>,
+    /// Terminals that left the list once their program ended, with where they stood and
+    /// when it ended: a quit asked for soon after still saves them (#180).
+    reaped: Mutex<Vec<(usize, Instant, Saved)>>,
     pub clock: Arc<Clock>,
     next_id: AtomicU32,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -407,6 +410,7 @@ impl Hub {
     ) -> Arc<Hub> {
         Arc::new(Hub {
             sessions: Mutex::new(Vec::new()),
+            reaped: Mutex::new(Vec::new()),
             clock,
             next_id: AtomicU32::new(1),
             wake: Arc::new(wake),
@@ -1361,7 +1365,7 @@ impl Hub {
         }
         // The user closed it: forget it at once, not only after it has been gone a while.
         if let Some(file) = self.save_file.lock().unwrap().as_ref() {
-            let _ = std::fs::write(file, self.saved_without(session.id));
+            let _ = std::fs::write(file, self.saved_without(session.id, Duration::ZERO));
         }
         session.kill();
     }
@@ -1451,7 +1455,19 @@ impl Hub {
     pub fn reap(&self) -> usize {
         let mut list = self.sessions.lock().unwrap();
         let before = list.len();
-        list.retain(|s| !s.gone());
+        let mut reaped = self.reaped.lock().unwrap();
+        reaped.retain(|(_, at, _)| at.elapsed() <= RECENTLY_ENDED);
+        let mut kept = 0;
+        list.retain(|s| {
+            if !s.gone() {
+                kept += 1;
+                return true;
+            }
+            if let (Some(saved), Some(at)) = (s.saved_counting(RECENTLY_ENDED), s.ended_at()) {
+                reaped.push((kept, at, saved));
+            }
+            false
+        });
         before - list.len()
     }
 
@@ -1482,15 +1498,33 @@ impl Hub {
 
     /// What to start again next time, as text for the state folder.
     pub fn saved(&self) -> String {
-        self.saved_without(0)
+        self.saved_without(0, Duration::ZERO)
     }
 
-    fn saved_without(&self, id: u32) -> String {
-        let list: Vec<Value> = self
+    /// As `saved`, and what ended within `recent` counts as still running, unless the
+    /// user closed it: for a quit asked for from outside, which at a shutdown or logout
+    /// often comes after the programs were asked to end (#180).
+    pub fn saved_counting(&self, recent: Duration) -> String {
+        self.saved_without(0, recent)
+    }
+
+    fn saved_without(&self, id: u32, recent: Duration) -> String {
+        let mut list: Vec<Option<Saved>> = self
             .list()
             .iter()
             .filter(|s| s.id != id)
-            .filter_map(|s| s.saved())
+            .map(|s| s.saved_counting(recent))
+            .collect();
+        if !recent.is_zero() {
+            for (at, when, saved) in self.reaped.lock().unwrap().iter() {
+                if when.elapsed() <= recent {
+                    list.insert((*at).min(list.len()), Some(saved.clone()));
+                }
+            }
+        }
+        let list: Vec<Value> = list
+            .into_iter()
+            .flatten()
             .map(|s| {
                 json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume,
                         "turn_open": s.turn_open, "model": s.model })
@@ -1978,12 +2012,13 @@ impl Hub {
 
     /// Stops writing the saved list as terminals end, and writes it down as it is now:
     /// for a restart, which must find every terminal that runs at this moment.
-    pub fn freeze_and_save(&self) {
+    /// `recent` as for `saved_counting`.
+    pub fn freeze_and_save(&self, recent: Duration) {
         self.find_agents();
         self.freeze();
         if let Some(file) = self.save_file.lock().unwrap().clone() {
             let temp = file.with_extension("json.new");
-            if std::fs::write(&temp, self.saved()).is_ok() {
+            if std::fs::write(&temp, self.saved_counting(recent)).is_ok() {
                 let _ = std::fs::rename(&temp, &file);
             }
         }
@@ -1992,16 +2027,22 @@ impl Hub {
     /// Ends every program of this remora, once its list is saved for a restart or for
     /// quitting: the next remora starts them again from that list (#174, #180). First as
     /// closing its terminal does, all at once, so that each can save; once all have ended,
-    /// or after `wait`, what still runs is ended at once, with all it started. `tell` hears
-    /// how many programs it waits for, when there are any. Says how many it ended at once.
-    pub fn end_terminals(&self, wait: Duration, tell: impl FnOnce(usize)) -> usize {
+    /// or after `wait`, what still runs is ended at once, with all it started. `wait` is
+    /// asked again as it goes: a console closing meanwhile leaves less time. `tell` hears
+    /// how long it waits for how many programs, when there are any. Says how many it
+    /// ended at once.
+    pub fn end_terminals(
+        &self,
+        wait: impl Fn() -> Duration,
+        tell: impl FnOnce(usize, Duration),
+    ) -> usize {
         let live: Vec<Arc<Session>> = self
             .list()
             .into_iter()
             .filter(|s| s.pid().is_some() && !s.program_ended())
             .collect();
         if !live.is_empty() {
-            tell(live.len());
+            tell(live.len(), wait());
         }
         for s in &live {
             let s = s.clone();
@@ -2009,7 +2050,7 @@ impl Hub {
         }
         let start = std::time::Instant::now();
         // By the programs, not their terminals: a closed console ends its output at once.
-        while start.elapsed() < wait && live.iter().any(|s| !s.program_ended()) {
+        while start.elapsed() < wait() && live.iter().any(|s| !s.program_ended()) {
             std::thread::sleep(Duration::from_millis(50));
         }
         let left: Vec<&Arc<Session>> = live.iter().filter(|s| !s.program_ended()).collect();
@@ -2017,6 +2058,13 @@ impl Hub {
             let procs = hooks::processes_born();
             for s in &left {
                 s.end_tree(&procs);
+            }
+            // Ended now, but the system takes a moment to say so.
+            let ended = Instant::now();
+            while ended.elapsed() < Duration::from_secs(1)
+                && left.iter().any(|s| !s.program_ended())
+            {
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
         left.len()
@@ -2412,6 +2460,10 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 /// More than Windows gives a program slow in its close handler (about 5 s, then Windows
 /// ends it): the hard end is left for programs that do not react at all (#177 C1).
 pub const END_WAIT: Duration = Duration::from_secs(7);
+
+/// How long ago a program may have ended and still be saved as running, when remora is
+/// asked to quit from outside (`Hub::saved_counting`, #180).
+pub const RECENTLY_ENDED: Duration = Duration::from_secs(5);
 
 /// What a terminal asked for while remora restarts is told: a script can try again.
 pub const RESTARTING: &str = "remora is restarting: try again in a moment";
@@ -3953,6 +4005,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_quit_asked_from_outside_saves_what_ended_just_before_unless_the_user_closed_it() {
+        // At a shutdown the agents are often asked to end before remora (#180).
+        let hub = Hub::new(Clock::real(), || {});
+        let shells: Vec<Arc<Session>> = (0..4).map(|_| hub.spawn(&[], None).unwrap()).collect();
+        let count = |text: String| {
+            serde_json::from_str::<Value>(&text).unwrap()["sessions"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(hub.saved()), 4);
+        // Ended from outside without anyone looking: stays in the list, ended.
+        let procs = hooks::processes_born();
+        shells[1].end_tree(&procs);
+        // Ended in front of the user: leaves the list.
+        shells[2].set_watched(9, true);
+        shells[2].end_tree(&procs);
+        // The user closes it.
+        shells[3].kill();
+        wait_for("the three ended", || shells[1..].iter().all(|s| s.exited()));
+        hub.reap();
+        assert_eq!(hub.list().len(), 2);
+        assert_eq!(count(hub.saved()), 1);
+        assert_eq!(count(hub.saved_counting(RECENTLY_ENDED)), 3);
+        // Not what ended longer ago.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 1);
+        hub.end_terminals(|| Duration::ZERO, |_, _| {});
+    }
+
+    #[test]
     fn once_quitting_is_decided_no_terminal_starts() {
         // As for a restart, under the same gate (#180); a scenario's tile is no program.
         let hub = Arc::new(Hub::new(Clock::real(), || {}));
@@ -3963,7 +4046,7 @@ pub(crate) mod tests {
         assert_eq!(hub.list().len(), 1);
         // What was there is ended as closing its terminal does, and told how many.
         let mut told = 0;
-        hub.end_terminals(END_WAIT, |n| told = n);
+        hub.end_terminals(|| END_WAIT, |n, _| told = n);
         assert_eq!(told, 1);
         assert!(before.program_ended());
     }

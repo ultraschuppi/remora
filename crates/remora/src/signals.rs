@@ -2,12 +2,17 @@
 //! and Linux, Ctrl+C, Ctrl+Break or its console closing on Windows. The first ask quits
 //! as closing the window does: no terminal starts any more, the list is saved, and the
 //! programs are asked to end before what still runs is ended. A second Ctrl+C ends
-//! remora at once.
+//! remora at once; no other signal does, so that a SIGHUP after a SIGTERM (a logout
+//! during a shutdown) still lets the programs end. A signal that was ignored when remora
+//! started stays ignored: `nohup remora serve` outlives the logout.
 //!
-//! On Windows the console closing (and logging off, shutting down) is not like Ctrl+C:
-//! Windows ends the process as soon as the handler returns, and about 5 s later at the
-//! latest. So the handler holds that event until remora has ended its programs
-//! (`ended`), and remora gives them less time then (`CLOSE_END_WAIT`).
+//! On Windows the console closing is not like Ctrl+C: Windows ends the process as soon
+//! as the handler returns, and about 5 s later at the latest. So the handler holds that
+//! event until remora has ended its programs (`ended`), and remora gives them less time
+//! then (`CLOSE_END_WAIT`). Logging off and shutting down would be held the same way,
+//! but Windows does not send those to a program that has loaded user32 or gdi32, as
+//! remora has: then the list stays as `Hub::persist` last wrote it, and Windows ends the
+//! programs itself.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -15,6 +20,8 @@ use std::time::Duration;
 
 /// How often quitting was asked for.
 static ASKED: AtomicU32 = AtomicU32::new(0);
+/// How many of those were Ctrl+C (SIGINT): only the second of these ends remora at once.
+static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 /// Whether it was the console closing: Windows ends remora soon after.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 /// Set once remora has ended its programs: a held console close may let go.
@@ -43,7 +50,19 @@ pub enum Asked {
 pub fn listen() -> Result<(), String> {
     #[cfg(unix)]
     {
-        ctrlc::set_handler(heard).map_err(|e| format!("cannot hear Ctrl+C: {e}"))
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        let wanted: Vec<i32> = [SIGINT, SIGTERM, SIGHUP]
+            .into_iter()
+            .filter(|&signal| !ignored(signal))
+            .collect();
+        let mut signals = signal_hook::iterator::Signals::new(&wanted)
+            .map_err(|e| format!("cannot hear Ctrl+C: {e}"))?;
+        std::thread::spawn(move || {
+            for signal in signals.forever() {
+                heard(signal == SIGINT);
+            }
+        });
+        Ok(())
     }
     #[cfg(windows)]
     {
@@ -80,11 +99,35 @@ pub fn ended() {
     ENDED.1.notify_all();
 }
 
-/// One more ask. The second ends remora at once: the user does not want to wait.
-fn heard() {
-    if ASKED.fetch_add(1, Ordering::SeqCst) >= 1 {
+/// One more ask. The second Ctrl+C ends remora at once: the user does not want to wait.
+fn heard(interrupt: bool) {
+    ASKED.fetch_add(1, Ordering::SeqCst);
+    if interrupt && INTERRUPTS.fetch_add(1, Ordering::SeqCst) >= 1 {
         std::process::exit(130);
     }
+}
+
+/// Whether the signal was ignored when remora started, by whatever started it.
+#[cfg(unix)]
+fn ignored(signal: i32) -> bool {
+    let mut now = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: only reads the signal's present action into `now`.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), now.as_mut_ptr()) };
+    // SAFETY: zeroed is a valid sigaction, and filled in when the call succeeded.
+    read == 0 && unsafe { now.assume_init() }.sa_sigaction == libc::SIG_IGN
+}
+
+/// How long quitting may take, all told, before remora ends itself (`end_within`): well
+/// above `END_WAIT` and the hard end after it.
+pub const QUIT_LIMIT: Duration = Duration::from_secs(20);
+
+/// Ends remora after `limit` whatever it waits for then: once the window is gone, or
+/// quitting was asked for, no remora may stay behind unseen (#180).
+pub fn end_within(limit: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        std::process::exit(1);
+    });
 }
 
 /// Windows' console handler, on a thread Windows starts for it.
@@ -95,7 +138,7 @@ unsafe extern "system" fn on_console(kind: u32) -> windows_sys::core::BOOL {
     };
     match kind {
         CTRL_C_EVENT | CTRL_BREAK_EVENT => {
-            heard();
+            heard(true);
             1
         }
         CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {

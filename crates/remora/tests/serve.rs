@@ -564,9 +564,67 @@ fn quitting_lets_programs_save_ends_the_rest_and_a_remora_started_meanwhile_wait
     // Ctrl+C to `remora serve` (#180): the program that saves on the closing signal has
     // saved, the one that does not end is gone with its child, the shell comes back, and
     // a remora started while the first still ends its programs waits for it.
+    quits_when("serve-quit", ask_to_quit);
+}
+
+#[cfg(unix)]
+fn signal(pid: u32, name: &str) {
+    let out = std::process::Command::new("kill")
+        .args([&format!("-{name}"), &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "kill -{name}: {out:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hangup_after_a_termination_signal_still_lets_the_programs_end() {
+    // At a shutdown during a session: SIGTERM, then SIGHUP as the terminal goes. Only a
+    // second Ctrl+C ends remora at once (#180).
+    quits_when("serve-term-hup", |pid| {
+        signal(pid, "TERM");
+        signal(pid, "HUP");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hangup_ignored_when_remora_started_stays_ignored() {
+    // `nohup remora serve` outlives the logout (#180).
     let root = std::env::temp_dir()
         .join(remora_ui::test_dir())
-        .join("serve-quit");
+        .join("serve-nohup");
+    let _ = std::fs::remove_dir_all(&root);
+    let state = root.join("state");
+    let _stop = StopOnDrop(state.clone());
+    let mut serve = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "trap '' HUP; exec \"$0\" serve",
+            env!("CARGO_BIN_EXE_remora"),
+        ])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("remora registered", || instance_pid(&state).is_some());
+    assert_eq!(instance_pid(&state), Some(u64::from(serve.id())));
+    signal(serve.id(), "HUP");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(serve.try_wait().unwrap().is_none(), "a hangup ended it");
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
+    // What it was not told to ignore still quits it.
+    signal(serve.id(), "TERM");
+    wait_until("remora ended", || serve.try_wait().unwrap().is_some());
+}
+
+/// Starts `remora serve` with a shell, a program that saves when its terminal closes and
+/// one that does not end, asks it to quit with `ask`, starts another at once, and looks.
+fn quits_when(name: &str, ask: impl Fn(u32)) {
+    let root = std::env::temp_dir().join(remora_ui::test_dir()).join(name);
     let _ = std::fs::remove_dir_all(&root);
     let state = root.join("state");
     let (saves, ignores) = (root.join("saves"), root.join("ignores"));
@@ -599,7 +657,7 @@ fn quitting_lets_programs_save_ends_the_rest_and_a_remora_started_meanwhile_wait
         .collect();
     assert_eq!(pids.len(), 2, "{}", log(&ignores));
 
-    ask_to_quit(first.id());
+    ask(first.id());
     // Started again at once: it waits for the first rather than stopping.
     std::thread::sleep(Duration::from_millis(300));
     let mut second = serve_on(&state);

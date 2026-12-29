@@ -367,34 +367,43 @@ fn run(a: Args) -> Result<(), String> {
                 }
             }
             let restart = hub.restarting();
+            let asked = signals::asked().is_some();
             if !restart {
-                hub.decide_quit();
+                // No remora stays behind unseen, whatever it waits for below (#180).
+                signals::end_within(signals::QUIT_LIMIT);
                 // A remora started again meanwhile waits for the state folder.
                 if let Some(held) = &_held {
                     held.note_quitting();
                 }
+                hub.decide_quit();
             }
             web.unregister();
             // Both ports free before the next remora asks for them (#172), and no
             // request still comes in when the list is saved (#174).
             web.close();
-            // Saved before the programs end, so that they come back (#180).
-            hub.freeze_and_save();
-            // The console closing: Windows ends remora soon, so less time for them.
-            let wait = match signals::asked() {
+            // Saved before the programs end, so that they come back (#180). Asked from
+            // outside, a program that just ended was likely asked to end with remora.
+            hub.freeze_and_save(if asked && !restart {
+                remora_ui::hub::RECENTLY_ENDED
+            } else {
+                Duration::ZERO
+            });
+            // The console closing, even after Ctrl+C: Windows ends remora soon, so less
+            // time for them.
+            let wait = || match signals::asked() {
                 Some(signals::Asked::Closing) => signals::CLOSE_END_WAIT,
                 _ => remora_ui::hub::END_WAIT,
             };
-            hub.end_terminals(wait, |n| {
+            hub.end_terminals(wait, |n, wait| {
                 // Only where someone may read it, and never a panic for want of a terminal.
                 use std::io::{IsTerminal, Write};
                 let mut err = std::io::stderr();
-                if err.is_terminal() {
+                if asked && err.is_terminal() {
                     let programs = if n == 1 { "program" } else { "programs" };
                     let _ = writeln!(
                         err,
-                        "remora: waiting for {n} {programs} to end, at most {} s; Ctrl+C again \
-                         ends remora now and leaves them",
+                        "remora: waiting for {n} {programs} to end, at most {} s; a second \
+                         Ctrl+C ends remora now and leaves them",
                         wait.as_secs()
                     );
                 }

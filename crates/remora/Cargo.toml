@@ -32,9 +32,11 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
-# Hears Ctrl+C, SIGTERM and SIGHUP for `remora serve` (signals.rs).
+# Hears Ctrl+C, SIGTERM and SIGHUP for `remora serve`, and which one came; libc to leave
+# alone a signal that was ignored when remora started (signals.rs).
 [target.'cfg(unix)'.dependencies]
-ctrlc = { version = "3.5", features = ["termination"] }
+signal-hook = "0.3"
+libc = "0.2"
 
 # Puts the icon into the Windows program (build.rs).
 [target.'cfg(windows)'.build-dependencies]

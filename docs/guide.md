@@ -38,22 +38,26 @@ have been written down yet, and then comes back as plain idle.
 
 To make that rare, closing the window while agents are mid-turn asks first and names them
 (`y` quits, any other key keeps it open); it does not ask about work in the background.
-
-Quitting ends what runs in remora's terminals, as a restart does: once quitting is
-decided no terminal starts any more, the list is saved, and the window goes. Then each
-program is told its terminal closes and gets up to 7 seconds, all together, to save and
-end; what still runs then is ended, with everything it started, servers left running in
-the background too. A remora started again meanwhile waits for the one before. `remora
-serve` quits the same way on Ctrl+C (and on SIGTERM or SIGHUP on macOS and Linux), and
-says in its terminal what it waits for; a second Ctrl+C ends it at once and leaves the
-programs running. When its console window is closed, Windows ends remora within about 5
-seconds, so the programs get 3.
 `remora ctl restart` refuses while agents are mid-turn or have work in the background
 (subagents, commands, schedules such as a watch loop), and names them, each as what it
 is. `--when-idle` waits until no agent has either, and names the ones it waits for;
 `--yes` restarts anyway, which is also the way out when remora still counts work that
 already ended (see auto update below). A line that is open at a restart (`a`, `w`, `l`,
 find, parent) opens again with what you had typed.
+
+Quitting ends what runs in remora's terminals. Once quitting is decided no terminal starts
+any more, the list is saved, and the window goes. Then each program is told its terminal
+closes and gets up to 7 seconds, all together, to save and end; what still runs then is
+ended, with everything it started, servers left running in the background too. A remora
+started again meanwhile waits for the one before. `remora serve` quits the same way on
+Ctrl+C, and on SIGTERM or SIGHUP on macOS and Linux, unless that signal was ignored when
+it started (as `nohup` does). It says in its terminal what it waits for; a second Ctrl+C
+ends it at once and leaves the programs running. Asked to quit that way, a terminal whose
+program ended in the 5 seconds before still counts as running, unless you closed it: at a
+shutdown or logout the agents are often told to end first, and so they come back. When
+its console window is closed on Windows, Windows ends remora within about 5 seconds, so
+the programs get 3. Logging off or shutting down Windows does not reach remora: Windows
+ends the programs, and the list comes back as remora last wrote it down while running.
 
 Once a restart is under way, no terminal starts until the next remora is there: a
 terminal, agent or worktree asked for in the window, a browser view or `remora ctl` is

@@ -540,13 +540,19 @@ pub fn run(
     // Quitting is decided as a restart is: no terminal starts from here on (#180). What
     // asks the user first (an agent mid-turn) was asked before the loop ended.
     if !restart {
-        hub.decide_quit();
+        // No remora stays behind unseen once its window is gone, whatever it waits for.
+        crate::signals::end_within(crate::signals::QUIT_LIMIT);
         // A remora opened again meanwhile waits for the state folder.
         if let Some(held) = held {
             held.note_quitting();
         }
+        hub.decide_quit();
     }
-    // The window goes now: it must not seem to hang while the programs end.
+    // The window goes now: it must not seem to hang while the programs end. Hidden
+    // first: dropping it alone left it on screen until remora ended.
+    if let Some(gpu) = &app.gpu {
+        gpu.window.set_visible(false);
+    }
     app.gpu = None;
     if let Some(web) = web {
         web.unregister();
@@ -561,8 +567,8 @@ pub fn run(
         }
     }
     // Saved before the programs end, so that they come back (#180).
-    hub.freeze_and_save();
-    hub.end_terminals(crate::hub::END_WAIT, |_| {});
+    hub.freeze_and_save(Duration::ZERO);
+    hub.end_terminals(|| crate::hub::END_WAIT, |_, _| {});
     hub.cleanup();
     if restart {
         server::start_successor()?;
