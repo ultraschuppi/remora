@@ -381,20 +381,28 @@ fn run(a: Args) -> Result<(), String> {
             // Both ports free before the next remora asks for them (#172), and no
             // request still comes in when the list is saved (#174).
             web.close();
-            // Saved before the programs end, so that they come back (#180). Asked from
-            // outside, a program that just ended was likely asked to end with remora.
-            hub.freeze_and_save(if asked && !restart {
-                remora_ui::hub::RECENTLY_ENDED
-            } else {
-                Duration::ZERO
+            use remora_ui::hub::Ending;
+            hub.save_at_end(match (restart, asked) {
+                (true, _) => Ending::Restart,
+                (false, true) => Ending::Asked,
+                (false, false) => Ending::ByItself,
             });
+            if asked && !restart {
+                // Counted anew once the list is saved.
+                signals::end_within(signals::QUIT_LIMIT);
+            }
             // The console closing, even after Ctrl+C: Windows ends remora soon, so less
-            // time for them.
-            let wait = || match signals::asked() {
-                Some(signals::Asked::Closing) => signals::CLOSE_END_WAIT,
-                _ => remora_ui::hub::END_WAIT,
+            // time for them, and none to wait after the hard end.
+            let closing = || signals::asked() == Some(signals::Asked::Closing);
+            let wait = || match closing() {
+                true => signals::CLOSE_END_WAIT,
+                false => remora_ui::hub::END_WAIT,
             };
-            hub.end_terminals(wait, |n, wait| {
+            let settle = || match closing() {
+                true => Duration::ZERO,
+                false => remora_ui::hub::SETTLE,
+            };
+            hub.end_terminals(wait, settle, |n, wait| {
                 // Only where someone may read it, and never a panic for want of a terminal.
                 use std::io::{IsTerminal, Write};
                 let mut err = std::io::stderr();

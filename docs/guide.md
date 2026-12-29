@@ -52,9 +52,13 @@ ended, with everything it started, servers left running in the background too. A
 started again meanwhile waits for the one before. `remora serve` quits the same way on
 Ctrl+C, and on SIGTERM or SIGHUP on macOS and Linux, unless that signal was ignored when
 it started (as `nohup` does). It says in its terminal what it waits for; a second Ctrl+C
-ends it at once and leaves the programs running. Asked to quit that way, a terminal whose
-program ended in the 5 seconds before still counts as running, unless you closed it: at a
-shutdown or logout the agents are often told to end first, and so they come back. When
+ends it at once and leaves the programs running. Asked to quit that way, or by closing
+the window, a terminal whose program ended in the 5 seconds before still counts as
+running, and an agent that signed off in that time keeps its conversation, unless you
+closed the terminal: at a shutdown or logout the agents are often told to end first, and
+so they come back. So a shell left with `exit` just before may come back once; that is on
+purpose. When every program has ended and `serve` ends by itself, the list stays as it
+was. When
 its console window is closed on Windows, Windows ends remora within about 5 seconds, so
 the programs get 3. Logging off or shutting down Windows does not reach remora: Windows
 ends the programs, and the list comes back as remora last wrote it down while running.

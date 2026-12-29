@@ -701,3 +701,42 @@ fn quits_when(name: &str, ask: impl Fn(u32)) {
     wait_until("the shell is back", || listed(&state) == 1);
     assert!(second.try_wait().unwrap().is_none());
 }
+
+#[test]
+fn programs_ended_from_outside_leave_the_list_whole_when_serve_then_ends_by_itself() {
+    // Every program ends first (at a logout, say) and `serve`, with nothing left and no
+    // view open, ends by itself: what it last wrote down stays (#180).
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-ends-by-itself");
+    let _ = std::fs::remove_dir_all(&root);
+    let state = root.join("state");
+    let _stop = StopOnDrop(state.clone());
+    let mut serve = serve_on(&state);
+    wait_until("remora registered", || instance_pid(&state).is_some());
+    for _ in 0..3 {
+        let (ok, said) = ctl(&state, &["new"]);
+        assert!(ok, "{said}");
+    }
+    let written = || {
+        let text = std::fs::read_to_string(state.join("sessions.json")).unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v["sessions"].as_array().map(Vec::len))
+            .unwrap_or(0)
+    };
+    wait_until("the three are written down", || written() == 3);
+    // Ended from outside: every process serve started.
+    let procs = remora_ui::hooks::processes_born();
+    let children: Vec<(u32, u64)> = procs
+        .iter()
+        .filter(|(_, parent, _)| *parent == serve.id())
+        .map(|(pid, _, born)| (*pid, *born))
+        .collect();
+    assert!(!children.is_empty());
+    remora_ui::hooks::kill_processes(children);
+    wait_until("remora ended by itself", || {
+        serve.try_wait().unwrap().is_some()
+    });
+    assert_eq!(written(), 3);
+}

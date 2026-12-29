@@ -122,11 +122,23 @@ fn ignored(signal: i32) -> bool {
 pub const QUIT_LIMIT: Duration = Duration::from_secs(20);
 
 /// Ends remora after `limit` whatever it waits for then: once the window is gone, or
-/// quitting was asked for, no remora may stay behind unseen (#180).
+/// quitting was asked for, no remora may stay behind unseen (#180). Called again, the
+/// time counts anew from then.
 pub fn end_within(limit: Duration) {
-    std::thread::spawn(move || {
-        std::thread::sleep(limit);
-        std::process::exit(1);
+    static BY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    *BY.lock().unwrap() = Some(std::time::Instant::now() + limit);
+    WATCH.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(100));
+            if BY
+                .lock()
+                .unwrap()
+                .is_some_and(|by| std::time::Instant::now() >= by)
+            {
+                std::process::exit(1);
+            }
+        });
     });
 }
 

@@ -176,6 +176,9 @@ struct Shared {
     /// When the program ended; and whether the user closed the terminal (#180).
     ended_at: Option<Instant>,
     closed: bool,
+    /// The conversation that last ended here, with its model and when: an agent that
+    /// signs off just before a quit from outside still comes back with it (#180).
+    left: Option<(String, Option<String>, Instant)>,
     last_output: Option<u64>,
     burst_start: u64,
     unseen: bool,
@@ -283,6 +286,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         exited: false,
         ended_at: None,
         closed: false,
+        left: None,
         last_output: None,
         burst_start: 0,
         unseen: false,
@@ -891,6 +895,11 @@ impl Session {
     /// started with, when one runs.
     pub fn set_found_agent(&self, id: Option<String>, model: Option<String>) {
         let mut s = self.shared.lock().unwrap();
+        if id.is_none() {
+            if let Some(gone) = s.found_agent.take() {
+                s.left = Some((gone, s.found_model.clone(), Instant::now()));
+            }
+        }
         s.found_agent = id;
         s.found_model = model;
     }
@@ -915,7 +924,16 @@ impl Session {
         let s = self.shared.lock().unwrap();
         // A shell in which an agent runs comes back as that agent.
         // What the hooks said, else what was found running below the terminal.
-        let resume = s.agent_id.clone().or_else(|| s.found_agent.clone());
+        // A conversation that ended within `recent` too, unless the user closed it.
+        let left = s
+            .left
+            .as_ref()
+            .filter(|(_, _, at)| !s.closed && at.elapsed() <= recent);
+        let resume = s
+            .agent_id
+            .clone()
+            .or_else(|| s.found_agent.clone())
+            .or_else(|| left.map(|(id, _, _)| id.clone()));
         let agent = s.kind == Kind::Agent || resume.is_some();
         let turn_open = s
             .agent
@@ -934,7 +952,8 @@ impl Session {
                 .iter()
                 .position(|a| a == "--model")
                 .and_then(|i| self.command.get(i + 1).cloned())
-                .or_else(|| s.found_model.clone()),
+                .or_else(|| s.found_model.clone())
+                .or_else(|| left.and_then(|(_, model, _)| model.clone())),
         })
     }
 
@@ -1097,7 +1116,9 @@ impl Session {
         }
         if name == "SessionEnd" {
             s.agent = None;
-            s.agent_id = None;
+            if let Some(gone) = s.agent_id.take() {
+                s.left = Some((gone, s.found_model.clone(), Instant::now()));
+            }
             return;
         }
         let watched = s.watched();

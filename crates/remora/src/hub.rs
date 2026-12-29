@@ -2012,6 +2012,18 @@ impl Hub {
 
     /// Stops writing the saved list as terminals end, and writes it down as it is now:
     /// for a restart, which must find every terminal that runs at this moment.
+    /// Stops `persist` as remora ends, and writes the list down as the ending needs:
+    /// before the programs are ended, so that they come back (#180).
+    pub fn save_at_end(&self, ending: Ending) {
+        match ending {
+            Ending::Restart => self.freeze_and_save(Duration::ZERO),
+            // A program that just ended was likely asked to end with remora.
+            Ending::Asked => self.freeze_and_save(RECENTLY_ENDED),
+            // Every program had ended: what `persist` last wrote stays.
+            Ending::ByItself => self.freeze(),
+        }
+    }
+
     /// `recent` as for `saved_counting`.
     pub fn freeze_and_save(&self, recent: Duration) {
         self.find_agents();
@@ -2028,12 +2040,14 @@ impl Hub {
     /// quitting: the next remora starts them again from that list (#174, #180). First as
     /// closing its terminal does, all at once, so that each can save; once all have ended,
     /// or after `wait`, what still runs is ended at once, with all it started. `wait` is
-    /// asked again as it goes: a console closing meanwhile leaves less time. `tell` hears
+    /// asked again as it goes: a console closing meanwhile leaves less time. After the
+    /// hard end it waits up to `settle` for the system to say they ended. `tell` hears
     /// how long it waits for how many programs, when there are any. Says how many it
     /// ended at once.
     pub fn end_terminals(
         &self,
         wait: impl Fn() -> Duration,
+        settle: impl Fn() -> Duration,
         tell: impl FnOnce(usize, Duration),
     ) -> usize {
         let live: Vec<Arc<Session>> = self
@@ -2061,9 +2075,7 @@ impl Hub {
             }
             // Ended now, but the system takes a moment to say so.
             let ended = Instant::now();
-            while ended.elapsed() < Duration::from_secs(1)
-                && left.iter().any(|s| !s.program_ended())
-            {
+            while ended.elapsed() < settle() && left.iter().any(|s| !s.program_ended()) {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -2460,6 +2472,22 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 /// More than Windows gives a program slow in its close handler (about 5 s, then Windows
 /// ends it): the hard end is left for programs that do not react at all (#177 C1).
 pub const END_WAIT: Duration = Duration::from_secs(7);
+
+/// Why remora ends, for `Hub::save_at_end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Restart,
+    /// Quitting asked for: the window closed (by the user, or by the system at a
+    /// logout), a signal, the console closing.
+    Asked,
+    /// Nothing left to run: `serve` with every program ended and no view open, or the
+    /// window once the program named on the command line ended.
+    ByItself,
+}
+
+/// How long `end_terminals` waits after the hard end for the system to say the programs
+/// ended, when there is time for it.
+pub const SETTLE: Duration = Duration::from_secs(1);
 
 /// How long ago a program may have ended and still be saved as running, when remora is
 /// asked to quit from outside (`Hub::saved_counting`, #180).
@@ -3585,6 +3613,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_agent_that_signs_off_just_before_a_quit_from_outside_comes_back_with_its_conversation() {
+        // At a logout Claude Code gets its signal first and says SessionEnd (#180).
+        let hub = Hub::new(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let event =
+            |name: &str| json!({"hook_event_name": name, "session_id": "left-1"}).to_string();
+        let hooked = hub.spawn(&[], Some(&dir)).unwrap();
+        hooked.hook(&event("SessionStart"));
+        hooked.hook(&event("SessionEnd"));
+        // One typed by hand, found below the shell, gone at the next look.
+        let found = hub.spawn(&[], Some(&dir)).unwrap();
+        found.set_found_agent(Some("found-1".into()), Some("opus".into()));
+        found.set_found_agent(None, None);
+        // The user closed this one after Claude Code signed off.
+        let closed = hub.spawn(&[], Some(&dir)).unwrap();
+        closed.hook(
+            &json!({"hook_event_name": "SessionStart", "session_id": "closed-1"}).to_string(),
+        );
+        closed.hook(&json!({"hook_event_name": "SessionEnd"}).to_string());
+        closed.kill();
+
+        // Quit from outside: within the 5 s, they are agents again.
+        let saved = hooked.saved_counting(RECENTLY_ENDED).unwrap();
+        assert!(saved.agent, "{saved:?}");
+        assert_eq!(saved.resume.as_deref(), Some("left-1"));
+        let saved = found.saved_counting(RECENTLY_ENDED).unwrap();
+        assert_eq!(saved.resume.as_deref(), Some("found-1"));
+        assert_eq!(saved.model.as_deref(), Some("opus"));
+        wait_for("the closed one ended", || closed.exited());
+        let list = hub.saved_counting(RECENTLY_ENDED);
+        assert!(
+            list.contains("left-1") && list.contains("found-1"),
+            "{list}"
+        );
+        assert!(!list.contains("closed-1"), "{list}");
+        // Otherwise, and once that time is over, the user left Claude Code: a shell.
+        assert_eq!(hooked.saved().unwrap().resume, None);
+        std::thread::sleep(Duration::from_millis(300));
+        let saved = hooked.saved_counting(Duration::from_millis(250)).unwrap();
+        assert!(!saved.agent && saved.resume.is_none(), "{saved:?}");
+        assert_eq!(
+            found
+                .saved_counting(Duration::from_millis(250))
+                .unwrap()
+                .resume,
+            None
+        );
+        hooked.kill();
+        found.kill();
+        hub.cleanup();
+    }
+
+    #[test]
     fn a_claude_started_by_hand_in_a_shell_comes_back_as_that_conversation() {
         let hub = Hub::with_hooks(Clock::real(), || {});
         let dir = std::env::temp_dir();
@@ -4032,7 +4113,35 @@ pub(crate) mod tests {
         // Not what ended longer ago.
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 1);
-        hub.end_terminals(|| Duration::ZERO, |_, _| {});
+        hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
+    }
+
+    #[test]
+    fn remora_that_ends_by_itself_leaves_the_list_as_it_was_written() {
+        // `serve` ends once every program ended, at a logout too: nothing is lost (#180).
+        let dir = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("save-at-end");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sessions.json");
+        let hub = Hub::new(Clock::real(), || {});
+        let shell = hub.spawn(&[], None).unwrap();
+        *hub.save_file.lock().unwrap() = Some(file.clone());
+        let before = hub.saved();
+        std::fs::write(&file, &before).unwrap();
+        shell.end_tree(&hooks::processes_born());
+        wait_for("the shell ended", || shell.exited());
+        hub.save_at_end(Ending::ByItself);
+        assert!(hub.frozen.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        // Asked to quit, the list is written, with what just ended.
+        hub.save_at_end(Ending::Asked);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        hub.save_at_end(Ending::Restart);
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains(r#""sessions":[]"#));
     }
 
     #[test]
@@ -4046,7 +4155,7 @@ pub(crate) mod tests {
         assert_eq!(hub.list().len(), 1);
         // What was there is ended as closing its terminal does, and told how many.
         let mut told = 0;
-        hub.end_terminals(|| END_WAIT, |n, _| told = n);
+        hub.end_terminals(|| END_WAIT, || SETTLE, |n, _| told = n);
         assert_eq!(told, 1);
         assert!(before.program_ended());
     }

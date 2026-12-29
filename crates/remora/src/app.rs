@@ -537,6 +537,8 @@ pub fn run(
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
     let restart = hub.restarting();
+    // Closed by the user (or by the system, as at a logout), not ended by itself.
+    let by_user = app.ctl.quit;
     // Quitting is decided as a restart is: no terminal starts from here on (#180). What
     // asks the user first (an agent mid-turn) was asked before the loop ended.
     if !restart {
@@ -567,8 +569,18 @@ pub fn run(
         }
     }
     // Saved before the programs end, so that they come back (#180).
-    hub.freeze_and_save(Duration::ZERO);
-    hub.end_terminals(|| crate::hub::END_WAIT, |_, _| {});
+    use crate::hub::Ending;
+    hub.save_at_end(match (restart, by_user) {
+        (true, _) => Ending::Restart,
+        (false, true) => Ending::Asked,
+        // The program named on the command line ended, or the window could not open.
+        (false, false) => Ending::ByItself,
+    });
+    if by_user && !restart {
+        // Counted anew once the list is saved.
+        crate::signals::end_within(crate::signals::QUIT_LIMIT);
+    }
+    hub.end_terminals(|| crate::hub::END_WAIT, || crate::hub::SETTLE, |_, _| {});
     hub.cleanup();
     if restart {
         server::start_successor()?;

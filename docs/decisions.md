@@ -1119,14 +1119,22 @@ Calls made by agents while building remora, newest last. One short entry each: w
       screen until remora ended), so it does not seem to hang; anything that asks the
       user (agents mid-turn) is asked before.
     - No invisible remora: once quitting starts, a thread ends remora after
-      `QUIT_LIMIT` (20 s), whatever it waits for (the gate, writing files).
+      `QUIT_LIMIT` (20 s), whatever it waits for (the gate, writing files); counted
+      anew once the list is saved.
     - The one quitting writes a note in the state folder (`quitting`) before anything
       that may wait, while it still holds the folder; a remora started again meanwhile
       waits for the folder rather than stopping, and the next to hold it removes it.
-    - Asked to quit from outside (a signal, the console closing), a terminal whose
-      program ended within `RECENTLY_ENDED` (5 s) is saved as running, unless the user
-      closed it: at a shutdown the agents get SIGTERM with remora and often end first.
-      The hub keeps such terminals for that long after they leave the board.
+    - What is saved depends on why remora ends (`Hub::save_at_end`). Asked to quit (the
+      window closed, by the user or by the system at a logout; a signal; the console
+      closing), a terminal whose program ended within `RECENTLY_ENDED` (5 s) is saved
+      as running, unless the user closed it: at a shutdown the agents get SIGTERM with
+      remora and often end first. The hub keeps such terminals for that long after
+      they leave the board. A conversation that ended within that time (SessionEnd, or
+      no longer found below the shell) is kept too. So a shell left with `exit` just
+      before comes back once, on purpose. Ended by itself (`serve` once every program
+      ended and no view is open, the window once the program named on its command line
+      ended), remora writes nothing, as before: what `persist` last wrote stays, which
+      waits 4 s for a change to settle. A restart saves the list as it is.
     - `serve` hears Ctrl+C, SIGTERM and SIGHUP through `signal-hook` on macOS and Linux,
       which says which signal came. Not `ctrlc`: it does not say, so a SIGHUP after a
       SIGTERM ended remora at once, and it replaced an ignored SIGHUP, so `nohup remora
@@ -1143,10 +1151,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
       hearing Ctrl+C back on at start: whatever started it may have turned it off, and
       children inherit that on Windows.
     - Log-off and shutdown events would be held the same way, but Windows does not send
-      them to a program that has loaded user32 or gdi32, as remora has. Then the list
-      stays as `persist` last wrote it, and Windows ends the programs.
-    - After the hard end, `end_terminals` waits up to a second for the system to say
-      the programs ended (for a restart too).
+      them to a program that has loaded user32 or gdi32, as remora has. Then Windows
+      ends the programs, `serve` ends by itself or is ended, and the list stays as
+      `persist` last wrote it.
+    - After the hard end, `end_terminals` waits up to a second (`SETTLE`) for the
+      system to say the programs ended (for a restart too), but not while the console
+      closes: with 30 shells that came close to Windows' 5 s.
     - Known, not done: on macOS and Linux the programs remora runs for git share its
       process group, so a Ctrl+C in the terminal of `serve` reaches a git removing a
       worktree as well. A process group of their own would keep them out of it.
