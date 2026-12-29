@@ -115,6 +115,8 @@ pub struct Hub {
     frozen: AtomicBool,
     /// True once a restart is decided: no terminal starts any more (#174).
     restarting: AtomicBool,
+    /// True once quitting is decided: no terminal starts any more either (#180).
+    quitting: AtomicBool,
     /// Where `persist` writes.
     save_file: Mutex<Option<PathBuf>>,
     /// Which worktree came from which, by folder.
@@ -442,6 +444,7 @@ impl Hub {
             scripted_model: Mutex::new(None),
             frozen: AtomicBool::new(false),
             restarting: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
             parents_file: Mutex::new(None),
@@ -489,8 +492,8 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         let plan = self.plan_worktree(from, name, from_base)?;
         make_worktree(&plan)?;
@@ -518,8 +521,8 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         let plan = self.plan_worktree(from, name, from_base)?;
         self.making.lock().unwrap().push(plan.dir.clone());
@@ -1175,8 +1178,8 @@ impl Hub {
         // Held until the terminal is in the list, so a removal that claims the folder
         // meanwhile sees it.
         let gate = self.spawn_gate.read().unwrap();
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         if cwd.is_some_and(|d| self.being_removed(d)) {
             return Err("this worktree is being removed".into());
@@ -1257,8 +1260,8 @@ impl Hub {
         model: Option<&str>,
         restarted: bool,
     ) -> Result<Arc<Session>, String> {
-        if self.restarting() {
-            return Err(RESTARTING.into());
+        if let Some(why) = self.refusal() {
+            return Err(why.into());
         }
         let named = self.agent_program.lock().unwrap().clone();
         let mut command = named
@@ -1853,6 +1856,23 @@ impl Hub {
         self.restarting.load(Ordering::SeqCst)
     }
 
+    /// Decides to quit, as a restart is decided (#180): what is starting now is in the list
+    /// when this returns, and from then on no terminal starts. It waits for nothing else:
+    /// not for a worktree being made, nor for agents (the window asked before), nor for git
+    /// removing a worktree, which then finishes on its own.
+    pub fn decide_quit(&self) {
+        let _gate = self.spawn_gate.write().unwrap();
+        self.quitting.store(true, Ordering::SeqCst);
+    }
+
+    /// Why no terminal starts now: remora restarts or quits. None while it may.
+    fn refusal(&self) -> Option<&'static str> {
+        if self.restarting() {
+            return Some(RESTARTING);
+        }
+        self.quitting.load(Ordering::SeqCst).then_some(QUITTING)
+    }
+
     /// A key or click in remora (the window or a browser view): a restart when idle
     /// waits for calm again, and a warning that runs stops.
     pub fn note_input(&self) {
@@ -1969,24 +1989,27 @@ impl Hub {
         }
     }
 
-    /// Ends every program of this remora, once its list is saved for a restart: the next
-    /// remora starts them again from that list (#174). First as closing its terminal
-    /// does, all at once, so that each can save; once all have ended, or after
-    /// `END_WAIT`, what still runs is ended at once, with all it started. Says how many
-    /// that was.
-    pub fn end_terminals(&self) -> usize {
+    /// Ends every program of this remora, once its list is saved for a restart or for
+    /// quitting: the next remora starts them again from that list (#174, #180). First as
+    /// closing its terminal does, all at once, so that each can save; once all have ended,
+    /// or after `wait`, what still runs is ended at once, with all it started. `tell` hears
+    /// how many programs it waits for, when there are any. Says how many it ended at once.
+    pub fn end_terminals(&self, wait: Duration, tell: impl FnOnce(usize)) -> usize {
         let live: Vec<Arc<Session>> = self
             .list()
             .into_iter()
             .filter(|s| s.pid().is_some() && !s.program_ended())
             .collect();
+        if !live.is_empty() {
+            tell(live.len());
+        }
         for s in &live {
             let s = s.clone();
             std::thread::spawn(move || s.hang_up());
         }
         let start = std::time::Instant::now();
         // By the programs, not their terminals: a closed console ends its output at once.
-        while start.elapsed() < END_WAIT && live.iter().any(|s| !s.program_ended()) {
+        while start.elapsed() < wait && live.iter().any(|s| !s.program_ended()) {
             std::thread::sleep(Duration::from_millis(50));
         }
         let left: Vec<&Arc<Session>> = live.iter().filter(|s| !s.program_ended()).collect();
@@ -2392,6 +2415,9 @@ pub const END_WAIT: Duration = Duration::from_secs(7);
 
 /// What a terminal asked for while remora restarts is told: a script can try again.
 pub const RESTARTING: &str = "remora is restarting: try again in a moment";
+
+/// What a terminal asked for while remora quits is told.
+pub const QUITTING: &str = "remora is quitting";
 
 /// How long a pull request that was looked up counts as known.
 /// How long remora waits after the last key in it before a restart when idle.
@@ -3924,6 +3950,22 @@ pub(crate) mod tests {
         for s in hub.list().iter().chain(next.list().iter()) {
             s.kill();
         }
+    }
+
+    #[test]
+    fn once_quitting_is_decided_no_terminal_starts() {
+        // As for a restart, under the same gate (#180); a scenario's tile is no program.
+        let hub = Arc::new(Hub::new(Clock::real(), || {}));
+        let before = hub.spawn(&[], None).unwrap();
+        hub.decide_quit();
+        assert_eq!(hub.spawn(&[], None).err().unwrap(), QUITTING);
+        assert_eq!(hub.spawn_agent(None).err().unwrap(), QUITTING);
+        assert_eq!(hub.list().len(), 1);
+        // What was there is ended as closing its terminal does, and told how many.
+        let mut told = 0;
+        hub.end_terminals(END_WAIT, |n| told = n);
+        assert_eq!(told, 1);
+        assert!(before.program_ended());
     }
 
     #[test]

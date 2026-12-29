@@ -498,3 +498,148 @@ fn a_restart_lets_programs_save_first_and_ends_those_that_do_not_end() {
         instance_pid(&state).is_some_and(|pid| pid != old)
     });
 }
+
+/// Asks a `remora serve` to quit as Ctrl+C does: SIGINT on macOS and Linux; on Windows a
+/// Ctrl+C in the console of its own it was started in (`own_console`), sent by a helper
+/// that attaches to that console.
+fn ask_to_quit(pid: u32) {
+    #[cfg(unix)]
+    let out = std::process::Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .output()
+        .unwrap();
+    #[cfg(windows)]
+    let out = {
+        let script = format!(
+            r#"Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Con {{
+    [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+    [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);
+    [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);
+    [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint e, uint group);
+}}
+'@
+[void][Con]::FreeConsole()
+if (-not [Con]::AttachConsole({pid})) {{ exit 2 }}
+[void][Con]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
+if (-not [Con]::GenerateConsoleCtrlEvent(0, 0)) {{ exit 3 }}
+exit 0
+"#
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .unwrap()
+    };
+    assert!(
+        out.status.success(),
+        "could not ask it to quit: {:?} {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `remora serve` on this state folder; on Windows in a console of its own, without a
+/// window, so that a Ctrl+C can be sent to it alone.
+fn serve_on(state: &std::path::Path) -> std::process::Child {
+    let mut serve = std::process::Command::new(env!("CARGO_BIN_EXE_remora"));
+    serve
+        .args(["serve"])
+        .env("REMORA_STATE_DIR", state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: a console of its own that is not shown.
+        serve.creation_flags(0x0800_0000);
+    }
+    serve.spawn().unwrap()
+}
+
+#[test]
+fn quitting_lets_programs_save_ends_the_rest_and_a_remora_started_meanwhile_waits() {
+    // Ctrl+C to `remora serve` (#180): the program that saves on the closing signal has
+    // saved, the one that does not end is gone with its child, the shell comes back, and
+    // a remora started while the first still ends its programs waits for it.
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-quit");
+    let _ = std::fs::remove_dir_all(&root);
+    let state = root.join("state");
+    let (saves, ignores) = (root.join("saves"), root.join("ignores"));
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::create_dir_all(&ignores).unwrap();
+    let _stop = StopOnDrop(state.clone());
+    let mut first = serve_on(&state);
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
+    for (dir, ignore) in [(&saves, false), (&ignores, true)] {
+        let mut args = vec!["new".to_string(), "--cwd".into()];
+        args.push(dir.to_string_lossy().to_string());
+        args.push("--".into());
+        args.extend(closing_program(dir, ignore));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (ok, said) = ctl(&state, &args);
+        assert!(ok, "{said}");
+    }
+    let log = |dir: &std::path::Path| std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    wait_until("both programs are up", || {
+        log(&saves).contains("up") && log(&ignores).contains("up")
+    });
+    let pids: Vec<u32> = log(&ignores)
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    assert_eq!(pids.len(), 2, "{}", log(&ignores));
+
+    ask_to_quit(first.id());
+    // Started again at once: it waits for the first rather than stopping.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut second = serve_on(&state);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        first.try_wait().unwrap().is_none(),
+        "it ended without waiting"
+    );
+    if let Some(status) = second.try_wait().unwrap() {
+        use std::io::Read;
+        let mut said = String::new();
+        if let Some(mut e) = second.stderr.take() {
+            let _ = e.read_to_string(&mut said);
+        }
+        panic!("the second one stopped: {status:?} {said}");
+    }
+    wait_until("the first remora ended", || {
+        first.try_wait().unwrap().is_some()
+    });
+    assert!(log(&saves).contains("saved"), "{}", log(&saves));
+    let ended = Instant::now();
+    loop {
+        let running = remora_ui::hooks::processes();
+        let left: Vec<&u32> = pids
+            .iter()
+            .filter(|p| running.iter().any(|(q, _)| q == *p))
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            ended.elapsed() < Duration::from_secs(3),
+            "still running after quitting: {left:?} of {pids:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The second has the folder, and what was saved: the shell.
+    wait_until("the second remora registered", || {
+        instance_pid(&state) == Some(u64::from(second.id()))
+    });
+    wait_until("the shell is back", || listed(&state) == 1);
+    assert!(second.try_wait().unwrap().is_none());
+}

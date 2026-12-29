@@ -38,6 +38,16 @@ have been written down yet, and then comes back as plain idle.
 
 To make that rare, closing the window while agents are mid-turn asks first and names them
 (`y` quits, any other key keeps it open); it does not ask about work in the background.
+
+Quitting ends what runs in remora's terminals, as a restart does: once quitting is
+decided no terminal starts any more, the list is saved, and the window goes. Then each
+program is told its terminal closes and gets up to 7 seconds, all together, to save and
+end; what still runs then is ended, with everything it started, servers left running in
+the background too. A remora started again meanwhile waits for the one before. `remora
+serve` quits the same way on Ctrl+C (and on SIGTERM or SIGHUP on macOS and Linux), and
+says in its terminal what it waits for; a second Ctrl+C ends it at once and leaves the
+programs running. When its console window is closed, Windows ends remora within about 5
+seconds, so the programs get 3.
 `remora ctl restart` refuses while agents are mid-turn or have work in the background
 (subagents, commands, schedules such as a watch loop), and names them, each as what it
 is. `--when-idle` waits until no agent has either, and names the ones it waits for;

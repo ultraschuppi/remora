@@ -466,6 +466,7 @@ pub fn run(
     scenario: Option<Scenario>,
     restore: bool,
     all_worktrees: bool,
+    held: Option<&server::StateLock>,
 ) -> Result<(), String> {
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -536,6 +537,17 @@ pub fn run(
         .run_app(&mut app)
         .map_err(|e| format!("event loop: {e}"));
     let restart = hub.restarting();
+    // Quitting is decided as a restart is: no terminal starts from here on (#180). What
+    // asks the user first (an agent mid-turn) was asked before the loop ended.
+    if !restart {
+        hub.decide_quit();
+        // A remora opened again meanwhile waits for the state folder.
+        if let Some(held) = held {
+            held.note_quitting();
+        }
+    }
+    // The window goes now: it must not seem to hang while the programs end.
+    app.gpu = None;
     if let Some(web) = web {
         web.unregister();
         // Both ports free before the next remora asks for them (#172), and no request
@@ -547,11 +559,10 @@ pub fn run(
         if let Ok(dir) = crate::server::state_dir() {
             app.ctl.save_line(&dir.join("line.json"));
         }
-        hub.freeze_and_save();
-        hub.end_terminals();
-    } else {
-        hub.freeze();
     }
+    // Saved before the programs end, so that they come back (#180).
+    hub.freeze_and_save();
+    hub.end_terminals(crate::hub::END_WAIT, |_| {});
     hub.cleanup();
     if restart {
         server::start_successor()?;

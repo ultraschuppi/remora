@@ -1106,3 +1106,26 @@ Calls made by agents while building remora, newest last. One short entry each: w
     it, with a child: the first has saved, the second and its child are gone. What
     comes back is what was saved, as before: shells and agents. A terminal started with
     a command is ended and not run again.
+
+109. **Quitting ends the programs as a restart does** (#180). Quitting (closing the window,
+    Ctrl+C to `remora serve`) left the programs to end with remora's process: one that
+    left its console on Windows, or ignores SIGHUP elsewhere, ran on unseen, with what
+    it started (tried on Windows). Now quitting is decided as a restart is
+    (`decide_quit`, under the spawn gate: no terminal starts any more), the list is
+    saved, and `end_terminals` asks the programs to end and ends what does not. It waits
+    for nothing else: not for a worktree being made, not for idle agents, and git
+    removing a worktree still finishes on its own. The window goes first, so it does not
+    seem to hang; anything that asks the user (agents mid-turn) is asked before. The one
+    quitting leaves a note in the state folder (`quitting`) while it still holds it, so
+    that a remora started again meanwhile waits for the folder rather than stopping;
+    the next to hold the folder removes it. `serve` hears Ctrl+C, SIGTERM and SIGHUP;
+    the `ctrlc` crate on macOS and Linux (it brings a newer nix). On Windows remora has
+    its own console handler, because `ctrlc` returns at once, and Windows ends a process
+    as soon as its handler returns from the console closing (CTRL_CLOSE_EVENT, also log
+    off and shut down), and about 5 s later at the latest. remora holds that event until
+    its programs are ended, at most 4.5 s, and gives them 3 s instead of 7
+    (`CLOSE_END_WAIT`), so that what does not end is still ended. Tried by closing a
+    console window of `serve`: the program that saves had saved, the one that does not
+    end was ended with its child, and remora ended after 3.7 s. A second Ctrl+C ends
+    remora at once. remora also turns hearing Ctrl+C back on at start: whatever started
+    it may have turned it off, and children inherit that on Windows.

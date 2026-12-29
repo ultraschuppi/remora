@@ -27,9 +27,14 @@ getrandom = "0.4"
 arboard = { version = "3", default-features = false }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
-# Makes the key files the user's alone, and checks it (outside.rs).
+# Makes the key files the user's alone, and checks it (outside.rs); hears the console
+# close (signals.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
+
+# Hears Ctrl+C, SIGTERM and SIGHUP for `remora serve` (signals.rs).
+[target.'cfg(unix)'.dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
 
 # Puts the icon into the Windows program (build.rs).
 [target.'cfg(windows)'.build-dependencies]

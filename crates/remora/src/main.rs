@@ -9,6 +9,7 @@ use remora_ui::hub::Hub;
 use remora_ui::render::DEFAULT_BG;
 use remora_ui::scenario::Scenario;
 use remora_ui::session::Clock;
+use remora_ui::signals;
 use remora_ui::ui::{Mode, BACKDROP};
 use remora_ui::{app, server, shot};
 use serde_json::json;
@@ -305,6 +306,10 @@ fn run(a: Args) -> Result<(), String> {
             let hub = Hub::with_hooks(Clock::real(), || {});
             hub.resize_all(a.cols, a.rows);
             hub.set_all_worktrees(a.all_worktrees);
+            // Ctrl+C and the like quit as closing the window does (#180).
+            if let Err(e) = remora_ui::signals::listen() {
+                eprintln!("remora: {e}");
+            }
             // Listen first: a port that is taken stops remora before anything starts.
             // Only remora's own run has an outside address and a kept key (#163).
             let state = match scenario {
@@ -357,22 +362,45 @@ fn run(a: Args) -> Result<(), String> {
                 ran |= hub.ran() || hub.list().iter().any(|s| !s.dormant);
                 let done = ran && (hub.deserted() || hub.done_unwatched());
                 // Once decided, no terminal starts any more (#174).
-                if done || hub.decide_restart() {
+                if done || signals::asked().is_some() || hub.decide_restart() {
                     break;
                 }
             }
             let restart = hub.restarting();
+            if !restart {
+                hub.decide_quit();
+                // A remora started again meanwhile waits for the state folder.
+                if let Some(held) = &_held {
+                    held.note_quitting();
+                }
+            }
             web.unregister();
             // Both ports free before the next remora asks for them (#172), and no
             // request still comes in when the list is saved (#174).
             web.close();
-            if restart {
-                hub.freeze_and_save();
-                hub.end_terminals();
-            } else {
-                hub.freeze();
-            }
+            // Saved before the programs end, so that they come back (#180).
+            hub.freeze_and_save();
+            // The console closing: Windows ends remora soon, so less time for them.
+            let wait = match signals::asked() {
+                Some(signals::Asked::Closing) => signals::CLOSE_END_WAIT,
+                _ => remora_ui::hub::END_WAIT,
+            };
+            hub.end_terminals(wait, |n| {
+                // Only where someone may read it, and never a panic for want of a terminal.
+                use std::io::{IsTerminal, Write};
+                let mut err = std::io::stderr();
+                if err.is_terminal() {
+                    let programs = if n == 1 { "program" } else { "programs" };
+                    let _ = writeln!(
+                        err,
+                        "remora: waiting for {n} {programs} to end, at most {} s; Ctrl+C again \
+                         ends remora now and leaves them",
+                        wait.as_secs()
+                    );
+                }
+            });
             hub.cleanup();
+            signals::ended();
             if restart {
                 server::start_successor()?;
             }
@@ -391,6 +419,7 @@ fn run(a: Args) -> Result<(), String> {
                 scenario,
                 !a.fresh,
                 a.all_worktrees,
+                _held.as_ref(),
             )
         }
     }
