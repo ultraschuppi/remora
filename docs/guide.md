@@ -151,7 +151,9 @@ pauses it, and the header says why. It never switches a branch.
   The word works once all it holds is read. Typing `remove` and `Enter` reads everything
   again first; if anything differs, you get the new plan instead and nothing is removed.
   Then `git worktree remove` runs, without `--force`; no terminal can start there
-  meanwhile, and a restart waits for it. If git refuses, remora says why. If the folder is
+  meanwhile, and a restart waits for it (the header says what for and how long; quitting
+  is not held up, and git then finishes on its own). If git refuses before it begins,
+  remora says why and that nothing was removed. If the folder is
   gone but git still lists it, remora says so (`git worktree prune` tidies that up). If
   git stops halfway (on Windows a file held open can do that), remora names the folder that
   is left and deletes none of it. With `remora ctl remove-worktree`, `--confirm remove`

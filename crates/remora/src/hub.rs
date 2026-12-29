@@ -147,6 +147,9 @@ pub struct Hub {
     removal_gen: std::sync::atomic::AtomicU64,
     /// The folders of worktrees being removed: nothing starts there meanwhile.
     removing: Mutex<Vec<PathBuf>>,
+    /// Since when (the clock's ms) a removal holds its folder: a restart waits, and the
+    /// header says for what and how long.
+    removing_since: Mutex<Option<u64>>,
     /// What the last removal the window asked for came to, until it is said.
     removal_said: Mutex<Option<String>>,
     /// Plans a scenario states, by folder: used in place of what git would say.
@@ -442,6 +445,7 @@ impl Hub {
             removal: Mutex::new(None),
             removal_gen: std::sync::atomic::AtomicU64::new(0),
             removing: Mutex::new(Vec::new()),
+            removing_since: Mutex::new(None),
             removal_said: Mutex::new(None),
             staged_removals: Mutex::new(HashMap::new()),
             // Tests never look at this machine's Claude Code; one that needs it sets it.
@@ -1594,6 +1598,22 @@ impl Hub {
     /// `ctl list`: the countdown before a restart, else where an update stands. An update
     /// that waits says so when no agent is in a turn and background work alone holds it.
     pub fn header_note(&self) -> Option<String> {
+        // A restart never cuts git off while it removes a worktree: it waits, and says so.
+        // Quitting is not held up; git then finishes on its own.
+        if self.restart.lock().unwrap().is_some() {
+            if let Some(dir) = self.removal_running() {
+                let since = self
+                    .removing_since
+                    .lock()
+                    .unwrap()
+                    .unwrap_or(self.clock.now());
+                let secs = self.clock.now().saturating_sub(since) / 1000;
+                let dir = git::shown(&dir.to_string_lossy());
+                return Some(format!(
+                    "restart waits for git to remove {dir} ({secs} s so far)"
+                ));
+            }
+        }
         if let Some(warning) = self.restart_note() {
             return Some(warning);
         }

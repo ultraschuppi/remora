@@ -1019,3 +1019,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     whole; gone but still listed, and halfway, have words of their own. Through `ctl` the
     word does not prove that a person typed it: a script can pass `--confirm remove`; the
     plan id only proves that someone read that plan.
+    Second review (#171): the walk reads the folder git names, never a link to it, and a
+    root that is a link or no folder is never read through. "Refused, nothing was
+    removed" needs git's exit code 128 too; git that stopped while it emptied a folder
+    exits otherwise, and that is halfway. Git runs with long paths allowed. A session
+    file counts only while its pid is Claude Code, as `holder_of` tells it. A plan put in
+    place after the word is shown from its top, where its note is.

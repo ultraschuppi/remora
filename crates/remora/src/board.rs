@@ -805,6 +805,9 @@ pub struct RemovalView {
     pub busy: Option<(String, u64)>,
     /// True while git removes it: Escape then only closes the view.
     pub removing: bool,
+    /// Which plan this is: another number is another plan, which the box shows from
+    /// its top, where a note says what changed.
+    pub serial: u64,
 }
 
 /// The user's choice of what a worktree stands under.

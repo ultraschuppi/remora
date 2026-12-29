@@ -598,19 +598,21 @@ pub fn claude_folders(sessions: &Path) -> Result<Vec<(u32, Option<PathBuf>)>, St
     Ok(found)
 }
 
-/// The pids of every process that runs now; an error when they cannot be read.
-pub fn running_pids() -> Result<std::collections::HashSet<u32>, String> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-    let Ok(mut system) = System::new() else {
+/// The pids of the processes that are Claude Code now, by the test `holder_of` uses: a
+/// session file whose pid now belongs to another program says nothing (#171 N5). An
+/// error when the processes cannot be read.
+pub fn claude_pids() -> Result<std::collections::HashSet<u32>, String> {
+    let all = processes_with_args();
+    if all.is_empty() {
         return Err("the running processes cannot be read".into());
-    };
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    let pids: std::collections::HashSet<u32> =
-        system.processes().keys().map(|p| p.as_u32()).collect();
-    match pids.is_empty() {
-        true => Err("no running process could be read".into()),
-        false => Ok(pids),
     }
+    Ok(all.iter().filter(|p| is_claude(p)).map(|p| p.pid).collect())
+}
+
+/// Whether a process is Claude Code, by its name or its arguments.
+pub fn is_claude(p: &Proc) -> bool {
+    p.name.to_lowercase().contains("claude")
+        || p.args.iter().any(|a| a.to_lowercase().contains("claude"))
 }
 
 /// The Claude Code process that already runs conversation `id`, if any: one whose
@@ -621,10 +623,7 @@ pub fn holder_of(id: &str, files: &[(u32, String)], procs: &[Proc]) -> Option<u3
     if id.is_empty() {
         return None;
     }
-    let claude = |p: &Proc| {
-        p.name.to_lowercase().contains("claude")
-            || p.args.iter().any(|a| a.to_lowercase().contains("claude"))
-    };
+    let claude = is_claude;
     let by_file = files
         .iter()
         .filter(|(_, sid)| sid == id)

@@ -838,14 +838,16 @@ const FOREIGN_GIT: [&str; 6] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// Runs git in `dir`: what it wrote to stdout and stderr when it ended well within
-/// `limit`, else an error that says why. Never waits for a password or an answer: stdin
-/// is closed. A daemon's idea of what changed (fsmonitor) is not asked: git looks itself.
-fn git_run(
+/// Runs git in `dir`: how it ended, and what it wrote to stdout and stderr, once it ended
+/// within `limit`; an error when it could not be run, waited for or read. Never waits for
+/// a password or an answer: stdin is closed. A daemon's idea of what changed (fsmonitor)
+/// is not asked: git looks itself. Long paths are allowed on Windows: without them git
+/// stops deep in a folder such as `node_modules` (#171 N4).
+fn git_ended(
     dir: &Path,
     args: &[&str],
     limit: Option<std::time::Duration>,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
     use std::process::Stdio;
     let mut git = std::process::Command::new("git");
@@ -855,6 +857,7 @@ fn git_run(
     git.arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false", "-c", "core.safecrlf=false"])
+        .args(["-c", "core.longpaths=true"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         // Reading the status must not write git's files (an index refresh).
@@ -916,18 +919,33 @@ fn git_run(
         .join()
         .map_err(|_| unread("the reader stopped".into()))?
         .map_err(|e| unread(e.to_string()))?;
-    if status.success() {
-        return Ok((out, said));
+    Ok((status, out, said))
+}
+
+/// The same: what git wrote when it ended well, else the last thing it said as the error.
+fn git_run(
+    dir: &Path,
+    args: &[&str],
+    limit: Option<std::time::Duration>,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (status, out, said) = git_ended(dir, args, limit)?;
+    match status.success() {
+        true => Ok((out, said)),
+        false => Err(last_said(&said, args.first().copied().unwrap_or("git"))),
     }
-    let text = String::from_utf8_lossy(&said);
+}
+
+/// The last line git wrote to stderr, without `fatal: ` or `error: `.
+fn last_said(said: &[u8], what: &str) -> String {
+    let text = String::from_utf8_lossy(said);
     let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty());
-    Err(match last {
+    match last {
         Some(l) => l
             .trim_start_matches("fatal: ")
             .trim_start_matches("error: ")
             .to_string(),
         None => format!("git {what} failed"),
-    })
+    }
 }
 
 /// Runs git in `dir` strictly: anything but a clean exit within `limit` is an error that
@@ -1334,13 +1352,33 @@ pub enum Removed {
 pub fn remove_worktree(facts: &Facts) -> Removed {
     let main = Path::new(&facts.main);
     // `--`: whatever the path looks like, it is never taken for an option.
-    let said = git_strict(main, &["worktree", "remove", "--", &facts.spelled], None).err();
+    let ended = git_ended(main, &["worktree", "remove", "--", &facts.spelled], None);
+    let (code, said) = match ended {
+        Ok((status, _, _)) if status.success() => (Some(0), None),
+        Ok((status, _, said)) => (status.code(), Some(last_said(&said, "worktree"))),
+        Err(e) => (None, Some(e)),
+    };
     let path = Path::new(&facts.spelled);
     let listed = listed_worktrees(main).map(|all| all.iter().any(|l| l.path == facts.spelled));
-    match (listed, there(path)) {
+    judged(code, said, listed, there(path), || whole(facts))
+}
+
+/// How a removal ended, from git's exit code and what it said, whether git still lists
+/// it, whether its folder is there, and whether that folder is whole. "Refused" only when
+/// git refused before it began (exit code 128) and nothing is missing: git that stopped
+/// while it emptied a folder exits otherwise (255), and the folder may look whole from
+/// the outside (#171 N3).
+fn judged(
+    code: Option<i32>,
+    said: Option<String>,
+    listed: Result<bool, String>,
+    there: Result<bool, String>,
+    whole: impl FnOnce() -> bool,
+) -> Removed {
+    match (listed, there) {
         (Ok(false), Ok(false)) => Removed::Done,
         (Ok(true), Ok(false)) => Removed::Listed(said),
-        (Ok(true), Ok(true)) if whole(facts) => {
+        (Ok(true), Ok(true)) if code == Some(128) && whole() => {
             Removed::Refused(said.unwrap_or("git still lists it".into()))
         }
         (Err(e), _) | (_, Err(e)) => {
@@ -1405,6 +1443,14 @@ pub fn read_sizes(
         folders: vec![None; folders.len()],
         ..Sizes::default()
     };
+    // The folder itself, never a link to it: a walk that ends at a link reads nothing,
+    // and a removal must not take that for all (#171 N1).
+    let is_folder =
+        std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+    if !is_folder {
+        sizes.lock().unwrap().unread.push(".".into());
+        return;
+    }
     let walker = Walker {
         root,
         parts: &parts,
@@ -2001,6 +2047,50 @@ pub(crate) mod tests {
         // The ghost itself: git says its folder is gone.
         let e = removal_facts(&ghost).unwrap_err();
         assert!(e.contains("cannot be read"), "{e}");
+    }
+
+    #[test]
+    fn a_walk_through_a_link_to_the_worktree_is_never_done() {
+        let (_, linked) = real_repo("rm-walk-link");
+        let alias = linked.parent().unwrap().join("alias");
+        link_to(&linked, &alias);
+        let sizes = std::sync::Mutex::new(Sizes::default());
+        read_sizes(&alias, &[], &Default::default(), &sizes);
+        let sizes = sizes.into_inner().unwrap();
+        assert!(!sizes.done && !sizes.clean(), "{sizes:?}");
+        // Nor a root that is no folder.
+        let sizes = std::sync::Mutex::new(Sizes::default());
+        read_sizes(&linked.join("cart.txt"), &[], &Default::default(), &sizes);
+        assert!(!sizes.into_inner().unwrap().clean());
+    }
+
+    #[test]
+    fn refused_is_said_only_for_a_refusal_with_the_folder_whole() {
+        let said = || Some("cannot remove: it has untracked files".to_string());
+        let judge = |code, whole: bool| judged(code, said(), Ok(true), Ok(true), || whole);
+        // Git refused before it began: 128, and all is there.
+        assert!(matches!(judge(Some(128), true), Removed::Refused(_)));
+        // Git stopped while it emptied an ignored folder: 255; from the outside the
+        // folder may look whole. Never "nothing was removed".
+        assert!(matches!(judge(Some(255), true), Removed::Halfway(_)));
+        // Killed, or no exit code at all: the same.
+        assert!(matches!(judge(None, true), Removed::Halfway(_)));
+        // A refusal with something missing is halfway too.
+        assert!(matches!(judge(Some(128), false), Removed::Halfway(_)));
+        // Gone and still listed; gone and not listed.
+        assert!(matches!(
+            judged(Some(255), said(), Ok(true), Ok(false), || true),
+            Removed::Listed(_)
+        ));
+        assert_eq!(
+            judged(Some(0), None, Ok(false), Ok(false), || true),
+            Removed::Done
+        );
+        // What cannot be told is never a refusal.
+        assert!(matches!(
+            judged(Some(128), said(), Err("no".into()), Ok(true), || true),
+            Removed::Halfway(_)
+        ));
     }
 
     /// A repository with one linked worktree, as git lays it out.

@@ -1173,7 +1173,8 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
     // Git removing a worktree is never cut off: the restart waits for it.
     if let Some(dir) = hub.removal_running() {
         return Ok(json!({ "said": format!(
-            "restarting once the removal of {} is done", dir.display()
+            "restarting once the removal of {} is done",
+            crate::git::shown(&dir.to_string_lossy())
         )}));
     }
     Ok(json!({ "said": match wait {

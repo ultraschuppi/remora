@@ -675,7 +675,13 @@ impl Control {
             }
             self.ui.message = Some(said);
         }
-        self.ui.removal = self.hub.removal_view();
+        let view = self.hub.removal_view();
+        // Another plan in its place: from the top, where its note says what changed.
+        let serial = |v: &Option<crate::board::RemovalView>| v.as_ref().map(|v| v.serial);
+        if serial(&view) != serial(&self.ui.removal) {
+            self.ui.removal_top = 0;
+        }
+        self.ui.removal = view;
     }
 
     /// Carries out one command in a window of `w` x `h` pixels.
@@ -1997,6 +2003,54 @@ worktree spare spike/search
         assert_eq!(ctl.ui.removal_top, 0);
         // The line is still open, and nothing was typed into it.
         assert_eq!(ctl.ui.input.as_ref().map(|i| i.text.as_str()), Some(""));
+    }
+
+    #[test]
+    fn a_plan_put_in_place_after_the_word_is_shown_from_its_top() {
+        use crate::git::tests::{real_repo, run_git};
+        let (_, linked) = real_repo("ctl-remove-top");
+        std::fs::write(linked.join(".gitignore"), ".env\ntarget/\n*.log\n").unwrap();
+        run_git(&linked, &["commit", "-q", "-am", "logs"]);
+        for i in 0..20 {
+            std::fs::write(linked.join(format!("run-{i:02}.log")), "x").unwrap();
+        }
+        let hub = Hub::new(Clock::real(), || {});
+        hub.add_dormant(&linked, None);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        let wait = |ctl: &mut Control, what: &str, check: &dyn Fn(&Control) -> bool| {
+            let start = std::time::Instant::now();
+            loop {
+                ctl.refresh();
+                if check(ctl) {
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 30, "timed out: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        run(&mut ctl, "remove");
+        wait(&mut ctl, "the plan", &|c| {
+            c.ui.removal.as_ref().is_some_and(|v| v.ready)
+        });
+        run(&mut ctl, &"down ".repeat(40));
+        assert!(ctl.ui.removal_top > 0, "the plan is long enough to scroll");
+        // Something comes after the plan was shown; the word gives the new plan.
+        std::fs::write(linked.join(".env"), "TOKEN=x\n").unwrap();
+        run(&mut ctl, "type:remove open");
+        let changed = |c: &Control| {
+            c.ui.removal
+                .as_ref()
+                .is_some_and(|v| v.lines.iter().any(|(l, _)| l.contains("something changed")))
+        };
+        wait(&mut ctl, "the new plan", &changed);
+        // From its top: the note is the first line seen.
+        assert_eq!(ctl.ui.removal_top, 0);
+        let first = &ctl.ui.removal.as_ref().unwrap().lines[0];
+        assert!(
+            first.0.contains("something changed") && first.1,
+            "{first:?}"
+        );
+        assert!(linked.join(".env").exists());
     }
     #[test]
     fn shift_d_opens_a_plan_the_word_removes_and_escape_keeps_the_worktree() {

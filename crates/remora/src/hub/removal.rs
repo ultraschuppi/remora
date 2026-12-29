@@ -77,6 +77,8 @@ pub(super) struct Removal {
     walked: std::time::Instant,
     /// Said once above the plan: why it is another plan than before.
     note: Option<String>,
+    /// Counts the plans put in place: the window shows a new one from its top.
+    serial: u64,
     /// False once the user closed it while git removes: the outcome is still said.
     shown: bool,
 }
@@ -95,6 +97,31 @@ fn where_is(place: &Path, dir: &Path, inside: String, unknown: String) -> Option
         Some(true) => Some(inside),
         None => Some(unknown),
     }
+}
+
+/// What Claude Code's sessions say against removing `dir`: `found` from their files,
+/// `claude` the pids that are Claude Code now. A file whose pid is no Claude Code any
+/// more says nothing.
+fn claude_reasons(
+    dir: &Path,
+    found: &[(u32, Option<PathBuf>)],
+    claude: &std::collections::HashSet<u32>,
+) -> Vec<String> {
+    let mut against = Vec::new();
+    for (pid, cwd) in found.iter().filter(|(pid, _)| claude.contains(pid)) {
+        match cwd {
+            Some(cwd) => against.extend(where_is(
+                cwd,
+                dir,
+                format!("Claude Code runs in it, pid {pid}"),
+                format!("whether Claude Code (pid {pid}) runs in it cannot be told"),
+            )),
+            None => against.push(format!(
+                "Claude Code runs as pid {pid}, and its session file names no folder"
+            )),
+        }
+    }
+    against
 }
 
 impl Hub {
@@ -191,28 +218,15 @@ impl Hub {
             1 => against.push(format!("a terminal is open in it: {}", open[0])),
             n => against.push(format!("{n} terminals are open in it: {}", open.join(", "))),
         }
-        // Claude Code wherever it runs, by the file it keeps for each session (#171 M5).
+        // Claude Code wherever it runs, by the file it keeps for each session (#171 M5),
+        // when that pid still is Claude Code (N5).
         let sessions = self.agent_sessions.lock().unwrap().clone();
         if let Some(sessions) = sessions {
             let read = crate::hooks::claude_folders(&sessions)
-                .and_then(|found| Ok((found, crate::hooks::running_pids()?)));
+                .and_then(|found| Ok((found, crate::hooks::claude_pids()?)));
             match read {
                 Err(e) => against.push(format!("Claude Code's sessions cannot be told: {e}")),
-                Ok((found, running)) => {
-                    for (pid, cwd) in found.iter().filter(|(pid, _)| running.contains(pid)) {
-                        match cwd {
-                            Some(cwd) => against.extend(where_is(
-                                cwd,
-                                dir,
-                                format!("Claude Code runs in it, pid {pid}"),
-                                format!("whether Claude Code (pid {pid}) runs in it cannot be told"),
-                            )),
-                            None => against.push(format!(
-                                "Claude Code runs as pid {pid}, and its session file names no folder"
-                            )),
-                        }
-                    }
-                }
+                Ok((found, claude)) => against.extend(claude_reasons(dir, &found, &claude)),
             }
         }
         against.dedup();
@@ -253,6 +267,7 @@ impl Hub {
             sizes: Arc::new(Mutex::new(Sizes::default())),
             walked: std::time::Instant::now(),
             note: None,
+            serial: 0,
             shown: true,
         });
         drop(held);
@@ -262,6 +277,7 @@ impl Hub {
             let mut held = self.removal.lock().unwrap();
             if let Some(r) = held.as_mut() {
                 r.step = Step::Planned(Box::new(plan));
+                r.serial += 1;
                 r.stop.store(true, Ordering::Relaxed);
                 r.sizes = Arc::new(Mutex::new(sizes));
             }
@@ -292,16 +308,21 @@ impl Hub {
         let Some(r) = held.as_mut().filter(|r| r.gen == gen) else {
             return;
         };
-        let folders = plan.facts.as_ref().map(|f| f.folders.clone());
+        // The folder git names, never the link it may have been reached by (#171 N1).
+        let folders = plan
+            .facts
+            .as_ref()
+            .map(|f| (PathBuf::from(&f.spelled), f.folders.clone()));
         r.step = Step::Planned(Box::new(plan));
         r.note = note;
+        r.serial += 1;
         // A new walk for each plan: its folders may be others.
         r.stop.store(true, Ordering::Relaxed);
         r.stop = Arc::new(AtomicBool::new(false));
         r.sizes = Arc::new(Mutex::new(Sizes::default()));
         r.walked = std::time::Instant::now();
-        if let Some(folders) = folders {
-            let (stop, sizes, dir) = (r.stop.clone(), r.sizes.clone(), r.dir.clone());
+        if let Some((dir, folders)) = folders {
+            let (stop, sizes) = (r.stop.clone(), r.sizes.clone());
             let hub = Arc::downgrade(self);
             std::thread::spawn(move || {
                 git::read_sizes(&dir, &folders, &stop, &sizes);
@@ -428,6 +449,7 @@ impl Hub {
             lines,
             ready,
             removing: matches!(r.step, Step::Removing),
+            serial: r.serial,
             busy,
         })
     }
@@ -438,7 +460,8 @@ impl Hub {
         let plan = self.removal_plan(dir);
         let sizes = Mutex::new(Sizes::default());
         if let Some(f) = &plan.facts {
-            git::read_sizes(dir, &f.folders, &AtomicBool::new(false), &sizes);
+            let root = Path::new(&f.spelled);
+            git::read_sizes(root, &f.folders, &AtomicBool::new(false), &sizes);
         }
         let sizes = sizes.into_inner().unwrap();
         let lines = plan_lines(&plan, &sizes, false, true);
@@ -493,6 +516,7 @@ impl Hub {
                 return Err(Refusal::Failed("it is being removed already".into()));
             }
             removing.push(real.clone());
+            *self.removing_since.lock().unwrap() = Some(self.clock.now());
         }
         let tiles: Vec<_> = self
             .list()
@@ -513,7 +537,11 @@ impl Hub {
         step(Some("checking again"));
         let release = || {
             step(None);
-            self.removing.lock().unwrap().retain(|d| *d != real);
+            let mut removing = self.removing.lock().unwrap();
+            removing.retain(|d| *d != real);
+            if removing.is_empty() {
+                *self.removing_since.lock().unwrap() = None;
+            }
         };
         let fresh = self.plan_with(dir, true);
         let facts = match (&fresh.facts, fresh.can_go() && fresh.id() == id) {
@@ -525,7 +553,8 @@ impl Hub {
         };
         // All it holds once more: a repository of its own may have come since.
         let walked = Mutex::new(Sizes::default());
-        git::read_sizes(dir, &facts.folders, &AtomicBool::new(false), &walked);
+        let root = Path::new(&facts.spelled);
+        git::read_sizes(root, &facts.folders, &AtomicBool::new(false), &walked);
         if !walked.into_inner().unwrap().clean() {
             release();
             return Err(Refusal::Changed(Box::new(fresh)));
@@ -629,10 +658,13 @@ pub fn plan_lines(plan: &Plan, sizes: &Sizes, reading: bool, all: bool) -> Vec<(
         ));
     }
     for gap in &sizes.unread {
-        lines.push((
-            format!("against: {gap} cannot be read, so what would go there is not known"),
-            true,
-        ));
+        let said = match gap.as_str() {
+            "." => {
+                "against: what it holds cannot be read: its folder is a link or no folder".into()
+            }
+            _ => format!("against: {gap} cannot be read, so what would go there is not known"),
+        };
+        lines.push((said, true));
     }
     let Some(f) = &plan.facts else {
         return lines;
@@ -926,34 +958,18 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_working_in_it_anywhere_is_against_it() {
+    fn a_session_file_counts_only_while_its_pid_is_claude_code() {
         let (hub, _, linked, _) = board("hub-rm-claude");
         let sessions = hub.agent_sessions.lock().unwrap().clone().unwrap();
-        let write = |pid: u32, body: String| {
-            std::fs::write(sessions.join(format!("{pid}.json")), body).unwrap()
-        };
-        // A session that ended long ago, its pid gone: nothing.
-        let gone = u32::MAX - 3;
-        let cwd = serde_json::to_string(&linked.join("src")).unwrap();
-        write(gone, format!(r#"{{"pid":{gone},"cwd":{cwd}}}"#));
-        assert!(hub.removal_plan(&linked).can_go());
-        // One that runs, in a subfolder of it.
+        // This test runs, and is no Claude Code: its pid in a file is a reused one.
         let pid = std::process::id();
-        write(
-            pid,
-            format!(r#"{{"pid":{pid},"sessionId":"x","cwd":{cwd}}}"#),
-        );
-        let against = hub.removal_plan(&linked).against;
-        assert!(
-            against.contains(&format!("Claude Code runs in it, pid {pid}")),
-            "{against:?}"
-        );
-        // Elsewhere: nothing.
-        let other = serde_json::to_string(&std::env::temp_dir()).unwrap();
-        write(pid, format!(r#"{{"pid":{pid},"cwd":{other}}}"#));
-        assert!(hub.removal_plan(&linked).can_go());
+        let cwd = serde_json::to_string(&linked.join("src")).unwrap();
+        let file = sessions.join(format!("{pid}.json"));
+        std::fs::write(&file, format!(r#"{{"pid":{pid},"cwd":{cwd}}}"#)).unwrap();
+        let plan = hub.removal_plan(&linked);
+        assert!(plan.can_go(), "{:?}", plan.against);
         // A file that is there and cannot be understood: no.
-        write(pid, "{\"pid\":".into());
+        std::fs::write(&file, "{\"pid\":").unwrap();
         let against = hub.removal_plan(&linked).against;
         assert!(
             against
@@ -961,6 +977,26 @@ mod tests {
                 .any(|a| a.starts_with("Claude Code's sessions cannot be told")),
             "{against:?}"
         );
+    }
+
+    #[test]
+    fn claude_code_in_it_is_against_it_and_a_deleted_folder_counts_where_it_was() {
+        let (_, main, linked, _) = board("hub-rm-claude-in");
+        let claude: std::collections::HashSet<u32> = [7, 8].into();
+        let at = |pid, cwd: Option<PathBuf>| claude_reasons(&linked, &[(pid, cwd)], &claude);
+        assert_eq!(
+            at(7, Some(linked.join("src"))),
+            vec!["Claude Code runs in it, pid 7".to_string()]
+        );
+        // Its folder in this one was deleted: still in it.
+        assert_eq!(at(7, Some(linked.join("gone"))).len(), 1);
+        // Elsewhere, there or deleted: nothing.
+        assert!(at(7, Some(main.clone())).is_empty());
+        assert!(at(8, Some(main.parent().unwrap().join("deleted"))).is_empty());
+        // No folder named: no.
+        assert_eq!(at(8, None).len(), 1);
+        // A pid that is no Claude Code now: nothing.
+        assert!(at(9, Some(linked.clone())).is_empty());
     }
 
     #[test]
@@ -992,30 +1028,15 @@ mod tests {
             .push(linked.canonicalize().unwrap());
         hub.request_restart(false);
         assert!(!hub.restart_due());
+        // The header says what it waits for.
+        let note = hub.header_note().unwrap_or_default();
+        assert!(
+            note.starts_with("restart waits for git to remove "),
+            "{note}"
+        );
+        assert!(note.contains("fix"), "{note}");
         hub.removing.lock().unwrap().clear();
         assert!(hub.restart_due());
-    }
-
-    #[test]
-    fn a_session_in_a_deleted_folder_is_judged_by_where_that_folder_was() {
-        let (hub, main, linked, _) = board("hub-rm-ghost");
-        let sessions = hub.agent_sessions.lock().unwrap().clone().unwrap();
-        let pid = std::process::id();
-        let write = |cwd: &Path| {
-            let cwd = serde_json::to_string(cwd).unwrap();
-            let body = format!(r#"{{"pid":{pid},"cwd":{cwd}}}"#);
-            std::fs::write(sessions.join(format!("{pid}.json")), body).unwrap()
-        };
-        // Its folder elsewhere was deleted: nothing against this one.
-        write(&main.parent().unwrap().join("deleted"));
-        assert!(hub.removal_plan(&linked).can_go());
-        // Its folder in this one was deleted: still in it.
-        write(&linked.join("deleted"));
-        let against = hub.removal_plan(&linked).against;
-        assert!(
-            against.contains(&format!("Claude Code runs in it, pid {pid}")),
-            "{against:?}"
-        );
     }
 
     #[test]
@@ -1041,6 +1062,45 @@ mod tests {
             !said.contains("remora started in it\n")
                 && !plan.against.contains(&"remora started in it".to_string())
         );
+    }
+
+    #[test]
+    fn reached_through_a_link_the_walk_reads_the_worktree_itself() {
+        let (hub, _, linked, _) = board("hub-rm-alias");
+        let inner = linked.join("target").join("vendor").join("lib");
+        std::fs::create_dir_all(&inner).unwrap();
+        run_git(&inner, &["init", "-q"]);
+        let alias = linked.parent().unwrap().join("alias");
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&alias)
+                .arg(&linked)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&linked, &alias).unwrap();
+        let (plan, lines, can_go) = hub.removal_plan_for_ctl(&alias);
+        assert!(
+            plan.can_go(),
+            "git has nothing against it: {:?}",
+            plan.against
+        );
+        assert!(!can_go, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|(l, _)| l.contains("a repository of its own is inside it")),
+            "{lines:?}"
+        );
+        let stale = hub
+            .remove_for_ctl(&alias, "remove", &plan.id())
+            .unwrap_err();
+        assert!(stale.contains("cannot go"), "{stale}");
+        assert!(inner.join(".git").exists());
     }
     #[test]
     fn sizes_read_as_people_say_them() {
