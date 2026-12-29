@@ -153,6 +153,10 @@ pub struct Hub {
     /// Since when (the clock's ms) a removal holds its folder: a restart waits, and the
     /// header says for what and how long.
     removing_since: Mutex<Option<u64>>,
+    /// The worktrees `start_worktree` makes and starts a terminal in, with since when (the
+    /// clock's ms), until the terminal is in the list or the worktree could not be made: a
+    /// restart waits for them, at most `RESTART_MAKE_WAIT_MS` (#179).
+    starting: Mutex<Vec<(PathBuf, u64)>>,
     /// What the last removal the window asked for came to, until it is said.
     removal_said: Mutex<Option<String>>,
     /// Plans a scenario states, by folder: used in place of what git would say.
@@ -458,6 +462,7 @@ impl Hub {
             removal_gen: std::sync::atomic::AtomicU64::new(0),
             removing: Mutex::new(Vec::new()),
             removing_since: Mutex::new(None),
+            starting: Mutex::new(Vec::new()),
             removal_said: Mutex::new(None),
             staged_removals: Mutex::new(HashMap::new()),
             // Tests never look at this machine's Claude Code; one that needs it sets it.
@@ -518,10 +523,20 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
-        if self.restarting() {
-            return Err(RESTARTING.into());
-        }
         let plan = self.plan_worktree(from, name, from_base)?;
+        {
+            // Under the gate: a restart is either decided before, and this is refused, or
+            // it sees this worktree and waits for it (#179).
+            let _gate = self.spawn_gate.read().unwrap();
+            if self.restarting() {
+                return Err(RESTARTING.into());
+            }
+            let since = self.clock.now();
+            self.starting
+                .lock()
+                .unwrap()
+                .push((plan.dir.clone(), since));
+        }
         self.making.lock().unwrap().push(plan.dir.clone());
         // Before the tile, so that it stands where the terminal will.
         self.mark_own(&plan.dir);
@@ -555,6 +570,19 @@ impl Hub {
         let (id, name) = (tile.id, name.to_string());
         let (prompt, model) = (prompt.map(str::to_string), model.map(str::to_string));
         std::thread::spawn(move || {
+            // However this ends, a restart no longer waits for it.
+            struct Started(Arc<Hub>, PathBuf);
+            impl Drop for Started {
+                fn drop(&mut self) {
+                    self.0
+                        .starting
+                        .lock()
+                        .unwrap()
+                        .retain(|(d, _)| *d != self.1);
+                    self.0.wake();
+                }
+            }
+            let _started = Started(hub.clone(), plan.dir.clone());
             let step = |s: &str| {
                 if let Some(t) = hub.get(id) {
                     t.set_making(Some(s));
@@ -1632,6 +1660,14 @@ impl Hub {
         // A restart never cuts git off while it removes a worktree: it waits, and says so.
         // Quitting is not held up; git then finishes on its own.
         if self.restart.lock().unwrap().is_some() {
+            if let Some((dir, so_far)) = self.worktree_starting() {
+                let dir = git::shown(&dir.to_string_lossy());
+                return Some(format!(
+                    "restart waits for the worktree {dir} to be made ({} s so far, at most {} s)",
+                    so_far / 1000,
+                    RESTART_MAKE_WAIT_MS / 1000
+                ));
+            }
             if let Some(dir) = self.removal_running() {
                 let since = self
                     .removing_since
@@ -1801,8 +1837,11 @@ impl Hub {
     /// warning in the header with none either.
     pub fn restart_due(&self) -> bool {
         let wanted = *self.restart.lock().unwrap();
-        // Never while git removes a worktree: that waits, whatever was asked.
-        if wanted.is_some() && self.removal_running().is_some() {
+        // Never while git removes a worktree: that waits, whatever was asked. Nor while a
+        // worktree is made and its terminal not yet started, for a while (#179).
+        if wanted.is_some()
+            && (self.removal_running().is_some() || self.worktree_starting().is_some())
+        {
             return false;
         }
         match wanted {
@@ -1844,8 +1883,25 @@ impl Hub {
             return false;
         }
         let _gate = self.spawn_gate.write().unwrap();
+        // A worktree asked for since `restart_due` looked: the restart waits for it.
+        if self.worktree_starting().is_some() {
+            return false;
+        }
         self.restarting.store(true, Ordering::SeqCst);
         true
+    }
+
+    /// A worktree a restart waits for: made by `start_worktree`, its terminal not yet in
+    /// the list, asked for less than `RESTART_MAKE_WAIT_MS` ago. With how long so far (ms).
+    pub fn worktree_starting(&self) -> Option<(PathBuf, u64)> {
+        let now = self.clock.now();
+        self.starting
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(dir, since)| (dir.clone(), now.saturating_sub(*since)))
+            .filter(|(_, so_far)| *so_far < RESTART_MAKE_WAIT_MS)
+            .max_by_key(|(_, so_far)| *so_far)
     }
 
     /// Whether a restart is decided: remora is going, and starts no terminal.
@@ -2398,6 +2454,10 @@ pub const RESTARTING: &str = "remora is restarting: try again in a moment";
 pub const RESTART_CALM_MS: u64 = 30_000;
 /// How long the header warns before that restart; a key in that time puts it off.
 pub const RESTART_WARN_MS: u64 = 10_000;
+/// How long a restart waits for a worktree being made and its terminal (#179). A fetch
+/// or a checkout that hangs does not hold it longer: the worktree may then be there
+/// without its terminal.
+pub const RESTART_MAKE_WAIT_MS: u64 = 120_000;
 
 /// The longest prompt a repository's launcher may have.
 const REPO_PROMPT: usize = 400;
@@ -4490,6 +4550,106 @@ pub(crate) mod tests {
         }
         hub.cleanup();
     }
+    /// A repository whose checkouts wait until the file it gives exists.
+    fn held_checkouts(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(crate::test_dir()).join(name);
+        wait_for("the old folders went away", || {
+            !root.exists() || std::fs::remove_dir_all(&root).is_ok()
+        });
+        let main = root.join("shop");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&main)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let hooks = root.join("hooks");
+        let go = root.join("go");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        let wait = format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            go.display()
+        );
+        std::fs::write(&hook, wait).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        (main, go)
+    }
+
+    #[test]
+    fn a_restart_waits_for_a_worktree_being_made_and_its_terminal() {
+        // Asked for while git makes a worktree: the restart is decided only once its
+        // terminal, with the prompt handed over, is in the list (#179).
+        let (main, go) = held_checkouts("restart-waits-making");
+        // However the test ends, git is let go.
+        struct Go(PathBuf);
+        impl Drop for Go {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, "");
+            }
+        }
+        let _go = Go(go.clone());
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        hub.set_agent_program(Some(lasting_agent()));
+        let first = hub.spawn(&[], Some(&main)).unwrap();
+        let prompt = "count searches without results";
+        let tile = hub
+            .start_worktree(Some(&main), "feat/held", Some(prompt), None, Base::Here)
+            .unwrap();
+        hub.request_restart(false);
+        assert!(!hub.decide_restart());
+        let note = hub.header_note().unwrap_or_default();
+        assert!(
+            note.starts_with("restart waits for the worktree ") && note.contains("feat-held"),
+            "{note}"
+        );
+        std::fs::write(&go, "").unwrap();
+        wait_for("the restart is decided", || hub.decide_restart());
+        let made = hub
+            .list()
+            .into_iter()
+            .find(|s| !s.dormant && s.start_dir == tile.start_dir)
+            .expect("its terminal is in the list");
+        assert_eq!(made.command.last().map(String::as_str), Some(prompt));
+        for s in [first, made] {
+            s.kill();
+        }
+        hub.cleanup();
+    }
+
+    #[test]
+    fn a_restart_waits_for_a_worktree_being_made_only_so_long() {
+        // A fetch or a checkout that hangs holds a restart up to its limit, no longer.
+        let clock = Clock::fixed();
+        let hub = Hub::with_hooks(clock.clone(), || {});
+        let dir = PathBuf::from("shop-wt").join("feat-hung");
+        hub.starting.lock().unwrap().push((dir, 0));
+        hub.request_restart(false);
+        clock.set(RESTART_MAKE_WAIT_MS - 1);
+        assert!(!hub.restart_due());
+        let note = hub.header_note().unwrap_or_default();
+        assert!(note.contains("119 s so far, at most 120 s"), "{note}");
+        clock.set(RESTART_MAKE_WAIT_MS);
+        assert!(hub.restart_due());
+        assert!(hub.decide_restart());
+    }
+
     #[test]
     fn a_new_worktree_from_the_window_gets_its_tile_before_git_is_done() {
         let root = std::env::temp_dir()

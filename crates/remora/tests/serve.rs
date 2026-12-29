@@ -498,3 +498,101 @@ fn a_restart_lets_programs_save_first_and_ends_those_that_do_not_end() {
         instance_pid(&state).is_some_and(|pid| pid != old)
     });
 }
+
+#[test]
+fn a_worktree_being_made_when_remora_restarts_has_its_terminal_after_it() {
+    // `ctl worktree`, then a restart while git still makes it: the restart waits, the
+    // command gets its answer, and the terminal is there afterwards (#179).
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-making");
+    let _ = std::fs::remove_dir_all(&root);
+    let (main, state, go) = (root.join("shop"), root.join("state"), root.join("go"));
+    std::fs::create_dir_all(&main).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&main)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    // A checkout that takes until the test says so.
+    let hooks = root.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    let wait = format!(
+        "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+        go.display()
+    );
+    std::fs::write(&hook, wait).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+
+    let _stop = StopOnDrop(state.clone());
+    // However the test ends, git is let go: it would hold the test run open.
+    struct Go(std::path::PathBuf);
+    impl Drop for Go {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, "");
+        }
+    }
+    let _go = Go(go.clone());
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve"])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(&main)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let old = instance_pid(&state).unwrap();
+    let asked = {
+        let (state, main) = (state.clone(), main.clone());
+        std::thread::spawn(move || {
+            let main = main.to_string_lossy().to_string();
+            ctl(&state, &["worktree", "feat/held", "--from", &main])
+        })
+    };
+    let made = root.join("shop-wt").join("feat-held");
+    wait_until("git is making the worktree", || made.exists());
+    let (ok, said) = ctl(&state, &["restart", "--yes"]);
+    assert!(ok && said.contains("once the worktree"), "{said}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        first.try_wait().unwrap().is_none(),
+        "restarted while git ran"
+    );
+    std::fs::write(&go, "").unwrap();
+    let (ok, said) = asked.join().unwrap();
+    assert!(ok, "ctl worktree: {said}");
+    wait_until("the first remora ended", || {
+        first.try_wait().unwrap().is_some()
+    });
+    wait_until("a new remora registered", || {
+        instance_pid(&state).is_some_and(|pid| pid != old)
+    });
+    wait_until("the worktree's terminal is back", || {
+        let (ok, text) = ctl(&state, &["list", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let all = v.as_array().or(v["sessions"].as_array()).cloned();
+        ok && all.unwrap_or_default().iter().any(|s| {
+            !s["dormant"].as_bool().unwrap_or(false) && s["group"]["branch"] == "feat/held"
+        })
+    });
+}
