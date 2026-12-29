@@ -454,16 +454,19 @@ fn kept_key_at_start(dir: &std::path::Path) -> Result<Option<String>, crate::out
 const PORT_WAIT: Duration = Duration::from_secs(5);
 
 /// Listens on this port of 127.0.0.1 (0: any free one). A remora a restart started gives
-/// a taken port a few seconds: the one before may not have let go of it yet. Otherwise,
-/// and after that, a taken port is an error.
+/// a taken port a few seconds while it starts: the one before may not have let go of it
+/// yet. Otherwise, and later, a taken port is an error at once (`remora outside`).
 fn bind(port: u16) -> std::io::Result<TcpListener> {
-    let until = std::time::Instant::now() + PORT_WAIT;
+    bind_until(port, RESTARTED_AT.get().map(|at| *at + PORT_WAIT))
+}
+
+/// The same, waiting for a taken port until `until`, if any.
+fn bind_until(port: u16, until: Option<std::time::Instant>) -> std::io::Result<TcpListener> {
     loop {
         match TcpListener::bind(("127.0.0.1", port)) {
             Err(e)
                 if e.kind() == std::io::ErrorKind::AddrInUse
-                    && restarted()
-                    && std::time::Instant::now() < until =>
+                    && until.is_some_and(|u| std::time::Instant::now() < u) =>
             {
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -1543,13 +1546,9 @@ pub fn lock_state() -> Result<StateLock, String> {
 /// the state folder before giving up.
 const RESTART_WAIT: &str = "REMORA_RESTART_WAIT_MS";
 
-/// Set when a restart started this remora: it waits for what the one before holds.
-static RESTARTED: AtomicBool = AtomicBool::new(false);
-
-/// Whether a restart started this remora.
-fn restarted() -> bool {
-    RESTARTED.load(Ordering::SeqCst)
-}
+/// When a remora a restart started took the state folder: for a few seconds after, it
+/// waits for ports the one before may still hold (`bind`).
+static RESTARTED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Starts this program again with the same arguments, to pick up the terminals the
 /// saved list names. The new one waits for this one to let go of the state folder.
@@ -1599,14 +1598,18 @@ pub fn lock_state_in(dir: &std::path::Path) -> Result<StateLock, String> {
         .unwrap_or(0);
     // Read once, at start: the terminals of this remora must not inherit it.
     std::env::remove_var(RESTART_WAIT);
-    if wait > 0 {
-        RESTARTED.store(true, Ordering::SeqCst);
-    }
     let start = std::time::Instant::now();
     loop {
         match lock_state_once(dir) {
             Err(e) if start.elapsed() < Duration::from_millis(wait) && e.contains("another") => {
                 std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(lock) => {
+                if wait > 0 {
+                    // From now on, for a few seconds, the ports of the one before.
+                    let _ = RESTARTED_AT.set(std::time::Instant::now());
+                }
+                return Ok(lock);
             }
             other => return other,
         }
@@ -1924,6 +1927,32 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_taken_port_is_waited_for_only_while_a_restarted_remora_starts() {
+        use std::time::Instant;
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        // Restarted long ago, as `remora outside --port` would be: an error at once.
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let _ = RESTARTED_AT.set(long_ago);
+        let asked = Instant::now();
+        assert!(bind(port).is_err());
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            asked.elapsed()
+        );
+        // While it starts: the port the one before lets go of a moment later.
+        let asked = Instant::now();
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let got = bind_until(port, Some(Instant::now() + PORT_WAIT));
+        freed.join().unwrap();
+        assert!(got.is_ok(), "{got:?}");
+        assert!(asked.elapsed() >= Duration::from_millis(250));
+    }
     #[test]
     fn a_closed_terminal_is_noticed_before_a_restart_prints_to_it() {
         struct Gone;

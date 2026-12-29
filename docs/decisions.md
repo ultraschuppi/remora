@@ -1033,7 +1033,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     gone, the window moved to another port and its links broke, and the outside door
     stayed shut. Now `Web::close` shuts both listeners and returns once their ports are
     free, before the next remora starts. A remora that a restart started also gives a
-    taken port 5 s. A port another program holds is still an error, after those 5 s. A
-    remora started any other way still says so at once. Each half alone fixes the case
-    seen. Do not drop one because the other suffices: closing guards what the next one
-    cannot see, and waiting guards a slow end.
+    taken port time, until 5 s after it took the state folder. A port another program
+    holds is still an error, after those 5 s. Later (`remora outside --port` long after
+    a restart), and in a remora started any other way, it is an error at once. Each half
+    alone fixes the case seen. Do not drop one because the other suffices: closing
+    guards what the next one cannot see, and waiting guards a slow end.
