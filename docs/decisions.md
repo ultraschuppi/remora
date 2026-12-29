@@ -1011,7 +1011,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     sizes looks for a `.git` below an ignored folder and for folders it cannot open; the
     word waits for it, and runs it again before git does. Claude Code running in the folder
     anywhere on the machine is read from its `sessions/PID.json`; a file that is there and
-    cannot be read counts against. A place that cannot be resolved counts as inside. A
+    cannot be read counts against. A place that is not there is judged by where it would
+    be: a worktree whose folder was deleted blocks no other removal. A place that is there
+    and cannot be resolved counts against, and the plan says it cannot be told. A
     terminal's start and a removal's claim on the folder pass one gate, so neither misses
     the other. A restart waits while git removes. "Refused" is said only when the folder is
     whole; gone but still listed, and halfway, have words of their own. Through `ctl` the

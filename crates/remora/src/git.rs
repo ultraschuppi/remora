@@ -1027,12 +1027,35 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
     inner.starts_with(outer)
 }
 
-/// Whether `inner` is in `outer` for a removal's checks: None when either cannot be
-/// resolved, which the caller counts against.
+/// Whether `inner` is in `outer` for a removal's checks. A path that is not there is
+/// judged by where it would be: a worktree whose folder was deleted, or a terminal's,
+/// loses nothing and blocks nothing elsewhere (#171). None when a path is there and
+/// cannot be resolved, or cannot be looked at: the caller counts that against.
 pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
-    let inner = inner.canonicalize().ok()?;
-    let outer = outer.canonicalize().ok()?;
+    let inner = resolved(inner)?;
+    let outer = resolved(outer)?;
     Some(inner.starts_with(outer))
+}
+
+/// `path` as it is on disk; where it is not there, its nearest parent that is, with the
+/// rest as written. None on any other error, or for a path that climbs (`..`) where
+/// nothing is.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    match path.canonicalize() {
+        Ok(real) => Some(real),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A link that points nowhere is there: it cannot be resolved.
+            if std::fs::symlink_metadata(path).is_ok() {
+                return None;
+            }
+            let name = path.file_name()?;
+            if name == ".." {
+                return None;
+            }
+            Some(resolved(path.parent()?)?.join(name))
+        }
+        Err(_) => None,
+    }
 }
 
 /// A path as people read it: the system's separators, without Windows' `\\?\`.
@@ -1955,6 +1978,29 @@ pub(crate) mod tests {
         drop(held);
         assert!(matches!(removed, Removed::Listed(_)), "{removed:?}");
         assert!(!linked.exists());
+    }
+
+    #[test]
+    fn a_worktree_whose_folder_is_gone_blocks_no_other_removal() {
+        let (main, linked) = real_repo("rm-ghost");
+        let ghost = linked.parent().unwrap().join("ghost");
+        let spelled = ghost.to_string_lossy().to_string();
+        run_git(&main, &["worktree", "add", "-q", "-b", "ghost", &spelled]);
+        // Moved away by hand: git still lists it.
+        std::fs::rename(&ghost, main.parent().unwrap().join("moved")).unwrap();
+        assert!(run_git(&main, &["worktree", "list"]).contains("ghost"));
+        let f = facts(&linked);
+        assert_eq!(f.against, Vec::<String>::new());
+        // What is not there is judged by where it would be.
+        assert_eq!(surely_within(&ghost, &linked), Some(false));
+        assert_eq!(
+            surely_within(&linked.join("gone").join("deeper"), &linked),
+            Some(true)
+        );
+        assert_eq!(remove_worktree(&f), Removed::Done);
+        // The ghost itself: git says its folder is gone.
+        let e = removal_facts(&ghost).unwrap_err();
+        assert!(e.contains("cannot be read"), "{e}");
     }
 
     /// A repository with one linked worktree, as git lays it out.

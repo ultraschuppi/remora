@@ -87,10 +87,14 @@ enum Step {
     Removing,
 }
 
-/// Whether `place` is in `dir`, as a removal's checks count: one that cannot be resolved
-/// may be.
-fn maybe_in(place: &Path, dir: &Path) -> bool {
-    git::surely_within(place, dir) != Some(false)
+/// The reason against when `place` is in `dir` (`inside`), or when that cannot be told
+/// (`unknown`): a plan never says more than remora knows. None when it is elsewhere.
+fn where_is(place: &Path, dir: &Path, inside: String, unknown: String) -> Option<String> {
+    match git::surely_within(place, dir) {
+        Some(false) => None,
+        Some(true) => Some(inside),
+        None => Some(unknown),
+    }
 }
 
 impl Hub {
@@ -125,13 +129,29 @@ impl Hub {
         let dir = plan.dir.clone();
         let dir = dir.as_path();
         let (against, points) = (&mut plan.against, &mut plan.points);
-        if home.is_some_and(|h| maybe_in(h, dir)) {
-            against.push("remora started in it".into());
+        if let Some(home) = home {
+            against.extend(where_is(
+                home,
+                dir,
+                "remora started in it".into(),
+                format!(
+                    "whether remora started in it cannot be told ({})",
+                    home.display()
+                ),
+            ));
         }
         // Copied first: the disk is never read while these are locked.
         let making = self.making.lock().unwrap().clone();
-        if making.iter().any(|d| maybe_in(d, dir)) {
-            against.push("it is still being made".into());
+        for made in &making {
+            against.extend(where_is(
+                made,
+                dir,
+                "it is still being made".into(),
+                format!(
+                    "whether {} is being made in it cannot be told",
+                    made.display()
+                ),
+            ));
         }
         if !mine && self.being_removed(dir) {
             against.push("it is being removed".into());
@@ -181,8 +201,12 @@ impl Hub {
                 Ok((found, running)) => {
                     for (pid, cwd) in found.iter().filter(|(pid, _)| running.contains(pid)) {
                         match cwd {
-                            Some(cwd) if !maybe_in(cwd, dir) => {}
-                            Some(_) => against.push(format!("Claude Code runs in it, pid {pid}")),
+                            Some(cwd) => against.extend(where_is(
+                                cwd,
+                                dir,
+                                format!("Claude Code runs in it, pid {pid}"),
+                                format!("whether Claude Code (pid {pid}) runs in it cannot be told"),
+                            )),
                             None => against.push(format!(
                                 "Claude Code runs as pid {pid}, and its session file names no folder"
                             )),
@@ -970,6 +994,53 @@ mod tests {
         assert!(!hub.restart_due());
         hub.removing.lock().unwrap().clear();
         assert!(hub.restart_due());
+    }
+
+    #[test]
+    fn a_session_in_a_deleted_folder_is_judged_by_where_that_folder_was() {
+        let (hub, main, linked, _) = board("hub-rm-ghost");
+        let sessions = hub.agent_sessions.lock().unwrap().clone().unwrap();
+        let pid = std::process::id();
+        let write = |cwd: &Path| {
+            let cwd = serde_json::to_string(cwd).unwrap();
+            let body = format!(r#"{{"pid":{pid},"cwd":{cwd}}}"#);
+            std::fs::write(sessions.join(format!("{pid}.json")), body).unwrap()
+        };
+        // Its folder elsewhere was deleted: nothing against this one.
+        write(&main.parent().unwrap().join("deleted"));
+        assert!(hub.removal_plan(&linked).can_go());
+        // Its folder in this one was deleted: still in it.
+        write(&linked.join("deleted"));
+        let against = hub.removal_plan(&linked).against;
+        assert!(
+            against.contains(&format!("Claude Code runs in it, pid {pid}")),
+            "{against:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_place_that_cannot_be_resolved_is_said_as_unknown() {
+        use crate::git::tests::Shut;
+        let (hub, main, linked, _) = board("hub-rm-unknown");
+        let shut = main.parent().unwrap().join("shut");
+        std::fs::create_dir_all(shut.join("inner")).unwrap();
+        let Some(_guard) = Shut::new(&shut) else {
+            return;
+        };
+        let home = shut.join("inner");
+        assert_eq!(crate::git::surely_within(&home, &linked), None);
+        let mut plan = hub.removal_plan(&linked);
+        hub.add_reasons(&mut plan, Some(&home), false);
+        let said = plan.against.join("\n");
+        assert!(
+            said.contains("whether remora started in it cannot be told"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("remora started in it\n")
+                && !plan.against.contains(&"remora started in it".to_string())
+        );
     }
     #[test]
     fn sizes_read_as_people_say_them() {
