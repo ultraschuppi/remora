@@ -61,6 +61,15 @@ struct StopOnDrop(std::path::PathBuf);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
+        // A test that failed during a restart: the next remora may still be starting, and
+        // would hold the test run open. Give it a moment to register.
+        let start = Instant::now();
+        while std::thread::panicking()
+            && instance_pid(&self.0).is_none()
+            && start.elapsed() < Duration::from_secs(20)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let Some(pid) = instance_pid(&self.0) else {
             return;
         };
@@ -279,5 +288,213 @@ fn restart_on_a_fixed_port_comes_back_on_that_port() {
     assert!(ok, "{said}");
     wait_until("the new remora ended", || {
         !state.join("instance.json").exists()
+    });
+}
+
+/// How many terminals `remora ctl list` names.
+fn listed(state: &std::path::Path) -> usize {
+    let (ok, text) = ctl(state, &["list", "--json"]);
+    assert!(ok, "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let all = v.as_array().or(v["sessions"].as_array()).unwrap();
+    all.iter()
+        .filter(|s| !s["dormant"].as_bool().unwrap_or(false))
+        .count()
+}
+
+#[test]
+fn terminals_started_during_a_restart_are_there_after_it_or_refused() {
+    // Several clients start terminals while remora restarts (#174): each one remora
+    // confirmed is there afterwards; the others were told to try again.
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let state = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-busy");
+    let _ = std::fs::remove_dir_all(&state);
+    let _stop = StopOnDrop(state.clone());
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve"])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let old = instance_pid(&state).unwrap();
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
+    let (stop, confirmed, refused) = (
+        AtomicBool::new(false),
+        AtomicUsize::new(1),
+        AtomicUsize::new(0),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    let (ok, said) = ctl(&state, &["new"]);
+                    if ok {
+                        confirmed.fetch_add(1, Ordering::SeqCst);
+                    } else if said.contains("restarting") {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let (ok, said) = ctl(&state, &["restart"]);
+        assert!(ok, "{said}");
+        wait_until("the first remora ended", || {
+            first.try_wait().unwrap().is_some()
+        });
+        wait_until("a new remora registered", || {
+            instance_pid(&state).is_some_and(|pid| pid != old)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        stop.store(true, Ordering::SeqCst);
+    });
+    let confirmed = confirmed.load(Ordering::SeqCst);
+    assert_eq!(
+        listed(&state),
+        confirmed,
+        "{} refused as restarting",
+        refused.load(Ordering::SeqCst)
+    );
+}
+
+/// A program for the restart below that writes `up PID [CHILD]` to `log` in its folder.
+/// `ignore` false: on the closing signal it takes 0.8 s and writes `saved`. True: it
+/// does not end on that signal (on Windows it leaves its console, as a PowerShell still
+/// starting is deaf to it), and has started a child that runs on too. Either ends by itself
+/// after half a minute, so that nothing of a failed run lasts.
+fn closing_program(dir: &std::path::Path, ignore: bool) -> Vec<String> {
+    if cfg!(windows) {
+        let script = format!(
+            r#"Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Threading; using System.Runtime.InteropServices;
+public static class Closing {{
+    public delegate bool Handler(int kind);
+    [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(Handler h, bool add);
+    [DllImport("kernel32.dll")] public static extern bool FreeConsole();
+    static Handler keep;
+    public static void On(string log) {{
+        keep = kind => {{
+            if (kind != 2) return false;
+            Thread.Sleep(800); File.AppendAllText(log, "saved\n"); return true;
+        }};
+        SetConsoleCtrlHandler(keep, true);
+    }}
+}}
+'@
+$child = ''
+if ({ignore}) {{ $child = (Start-Process ping -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru).Id }}
+else {{ [Closing]::On("$PWD\log") }}
+Add-Content log "up $PID $child"
+# Off its console, as a program still starting is: the closing signal never comes.
+if ({ignore}) {{ [void][Closing]::FreeConsole() }}
+foreach ($i in 1..300) {{ Start-Sleep -Milliseconds 100 }}
+"#,
+            ignore = if ignore { "$true" } else { "$false" }
+        );
+        std::fs::write(dir.join("closing.ps1"), script).unwrap();
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "closing.ps1",
+        ]
+        .map(String::from)
+        .to_vec()
+    } else {
+        let script = match ignore {
+            false => {
+                "trap 'sleep 0.8; echo saved >> log; exit 0' HUP; echo \"up $$\" >> log; \
+                      i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+            }
+            true => {
+                "trap '' HUP; sleep 30 & echo \"up $$ $!\" >> log; \
+                     i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+            }
+        };
+        ["sh", "-c", script].map(String::from).to_vec()
+    }
+}
+
+#[test]
+fn a_restart_lets_programs_save_first_and_ends_those_that_do_not_end() {
+    // A restart closes each terminal as closing it does, and waits: one that saves on
+    // that has saved. One that ignores it is gone afterwards, with what it started (#174).
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-closing");
+    let _ = std::fs::remove_dir_all(&root);
+    let state = root.join("state");
+    let (saves, ignores) = (root.join("saves"), root.join("ignores"));
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::create_dir_all(&ignores).unwrap();
+    let _stop = StopOnDrop(state.clone());
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve"])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let old = instance_pid(&state).unwrap();
+    for (dir, ignore) in [(&saves, false), (&ignores, true)] {
+        let mut args = vec!["new".to_string(), "--cwd".into()];
+        args.push(dir.to_string_lossy().to_string());
+        args.push("--".into());
+        args.extend(closing_program(dir, ignore));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (ok, said) = ctl(&state, &args);
+        assert!(ok, "{said}");
+    }
+    let log = |dir: &std::path::Path| std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+    wait_until("both programs are up", || {
+        log(&saves).contains("up") && log(&ignores).contains("up")
+    });
+    let pids: Vec<u32> = log(&ignores)
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    assert_eq!(pids.len(), 2, "{}", log(&ignores));
+
+    let (ok, said) = ctl(&state, &["restart"]);
+    assert!(ok, "{said}");
+    wait_until("the first remora ended", || {
+        first.try_wait().unwrap().is_some()
+    });
+    assert!(log(&saves).contains("saved"), "{}", log(&saves));
+    // Gone with the old remora, long before they would end by themselves: a moment for
+    // the system to take them off.
+    let ended = Instant::now();
+    loop {
+        let running = remora_ui::hooks::processes();
+        let left: Vec<&u32> = pids
+            .iter()
+            .filter(|p| running.iter().any(|(q, _)| q == *p))
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            ended.elapsed() < Duration::from_secs(3),
+            "still running after the restart: {left:?} of {pids:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    wait_until("a new remora registered", || {
+        instance_pid(&state).is_some_and(|pid| pid != old)
     });
 }
