@@ -4927,6 +4927,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn quitting_does_not_wait_for_a_worktree_being_made_as_a_restart_does() {
+        // The same worktree being made: a restart waits for it (#179), quitting does not,
+        // and its terminal does not start after all (#180).
+        let (main, go) = held_checkouts("quit-not-waits-making");
+        struct Go(PathBuf);
+        impl Drop for Go {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, "");
+            }
+        }
+        let _go = Go(go.clone());
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        hub.set_agent_program(Some(lasting_agent()));
+        let tile = hub
+            .start_worktree(Some(&main), "feat/held", None, None, Base::Here)
+            .unwrap();
+        hub.request_restart(false);
+        assert!(!hub.decide_restart(), "the restart did not wait");
+        assert!(hub.worktree_starting().is_some());
+        let asked = std::time::Instant::now();
+        hub.decide_quit();
+        assert!(asked.elapsed() < Duration::from_secs(2), "quitting waited");
+        assert!(hub.worktree_starting().is_some(), "git is still at work");
+        std::fs::write(&go, "").unwrap();
+        wait_for("git is done", || hub.worktree_starting().is_none());
+        assert!(
+            !hub.list()
+                .iter()
+                .any(|s| !s.dormant && s.start_dir == tile.start_dir),
+            "its terminal started while quitting"
+        );
+        hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
+        hub.cleanup();
+    }
+
+    #[test]
     fn a_restart_waits_for_a_worktree_being_made_only_so_long() {
         // A fetch or a checkout that hangs holds a restart up to its limit, no longer.
         let clock = Clock::fixed();
