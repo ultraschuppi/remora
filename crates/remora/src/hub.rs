@@ -14,6 +14,7 @@ use crate::session::{default_command, Clock, Kind, Session};
 use serde_json::{json, Value};
 
 mod removal;
+mod worktrees;
 pub use removal::{plan_lines, Plan as RemovalPlan, WORD as REMOVE_WORD};
 
 /// Something only the window can do, asked for from outside.
@@ -160,6 +161,14 @@ pub struct Hub {
     /// Held by a terminal from its check until it is in the list, and by a removal to
     /// claim its folder: each sees the other (#171 S7).
     spawn_gate: std::sync::RwLock<()>,
+    /// The list of worktrees that could go, while it is open (#170 step 2).
+    listing: Mutex<Option<worktrees::Listing>>,
+    listing_gen: std::sync::atomic::AtomicU64,
+    /// Where Claude Code keeps its conversations, by folder: when one was last written
+    /// counts as activity. None in tests.
+    agent_projects: Mutex<Option<PathBuf>>,
+    /// The list a scenario states, used in place of what git would say.
+    staged_list: Mutex<Option<crate::board::WorktreesView>>,
 }
 
 /// Where updating this remora from its source checkout stands.
@@ -454,6 +463,13 @@ impl Hub {
                 false => hooks::claude_dir().map(|d| d.join("sessions")),
             }),
             spawn_gate: std::sync::RwLock::new(()),
+            listing: Mutex::new(None),
+            listing_gen: std::sync::atomic::AtomicU64::new(0),
+            agent_projects: Mutex::new(match cfg!(test) {
+                true => None,
+                false => hooks::claude_dir().map(|d| d.join("projects")),
+            }),
+            staged_list: Mutex::new(None),
         })
     }
 

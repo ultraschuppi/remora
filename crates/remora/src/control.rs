@@ -248,7 +248,13 @@ impl Control {
     /// The wheel turned `lines` (up when positive) with the mouse at `x`, `y`: the plan to
     /// remove a worktree scrolls while it is open, else the terminal under the mouse.
     pub fn wheel(&mut self, x: f32, y: f32, w: f32, h: f32, lines: i32) {
-        if self.ui.input.as_ref().is_some_and(|i| i.remove) {
+        // The plan to remove a worktree, or the list of those that could go: it moves.
+        if self
+            .ui
+            .input
+            .as_ref()
+            .is_some_and(|i| i.remove || i.worktrees)
+        {
             let step = if lines > 0 { Cmd::Up } else { Cmd::Down };
             for _ in 0..lines.unsigned_abs() {
                 self.apply(step, w, h);
@@ -682,6 +688,16 @@ impl Control {
             self.ui.removal_top = 0;
         }
         self.ui.removal = view;
+        // The list of worktrees that could go, as read so far. After a plan opened from it
+        // closes, the list is back.
+        let list = self.hub.worktrees_view();
+        let listing = self.ui.input.as_ref().is_some_and(|i| i.worktrees);
+        match (&list, &self.ui.input) {
+            (None, _) if listing => self.ui.input = None,
+            (Some(_), None) => self.ui.input = Some(crate::ui::Input::worktrees()),
+            _ => {}
+        }
+        self.ui.worktrees = list;
     }
 
     /// Carries out one command in a window of `w` x `h` pixels.
@@ -724,7 +740,7 @@ impl Control {
     /// Keeps an open line across a restart: what kind it is, what was typed, the model
     /// picked, and where (the selected worktree, and whether it starts in a bare tile).
     pub fn save_line(&self, file: &Path) {
-        let Some(input) = self.ui.input.as_ref().filter(|i| !i.remove) else {
+        let Some(input) = self.ui.input.as_ref().filter(|i| !i.remove && !i.worktrees) else {
             let _ = std::fs::remove_file(file);
             return;
         };
@@ -767,6 +783,7 @@ impl Control {
             agent: flag("agent"),
             launch: flag("launch"),
             remove: false,
+            worktrees: false,
             at,
             text: v
                 .get("text")
@@ -857,6 +874,15 @@ impl Control {
                 }
             }
             Effect::CancelRemove => self.hub.close_removal(),
+            Effect::Worktrees => self.hub.open_worktree_list(),
+            Effect::CloseWorktrees => self.hub.close_worktree_list(),
+            Effect::RemoveListed => {
+                let path = self.ui.worktrees_pick.clone().unwrap_or_default();
+                if let Err(e) = self.hub.open_removal(Path::new(&path), &path) {
+                    self.ui.input = Some(crate::ui::Input::worktrees());
+                    self.ui.message = Some(e);
+                }
+            }
             Effect::None => {}
             Effect::Quit => self.quit = true,
             Effect::Start(agent) => self.new_session(agent),
@@ -2051,6 +2077,62 @@ worktree spare spike/search
             "{first:?}"
         );
         assert!(linked.join(".env").exists());
+    }
+
+    #[test]
+    fn shift_w_lists_worktrees_enter_opens_a_plan_and_the_list_comes_back_after_it() {
+        use crate::board::{WorktreeRow, WorktreesView};
+        let hub = Hub::new(Clock::real(), || {});
+        hub.add_dormant(
+            Path::new("/home/me/src/shop-wt/search"),
+            Some("feat/search"),
+        );
+        let row = |name: &str, against: Option<&str>| WorktreeRow {
+            path: format!("/home/me/src/shop-wt/{name}"),
+            name: name.into(),
+            branch: format!("feat/{name}"),
+            under: "~/src/shop-wt".into(),
+            idle: "30 d".into(),
+            pr: String::new(),
+            size: "1.0 GB".into(),
+            against: against.map(String::from),
+            read: true,
+        };
+        hub.stage_worktree_list(WorktreesView {
+            rows: vec![
+                row("search", None),
+                row("old", None),
+                row("busy", Some("active today")),
+            ],
+            head: "3 worktrees in 1 repository: 2 could go".into(),
+            busy: None,
+        });
+        let mut ctl = Control::new(hub.clone(), Mode::Overview);
+        run(&mut ctl, "worktrees");
+        ctl.refresh();
+        assert!(ctl.ui.input.as_ref().is_some_and(|i| i.worktrees));
+        assert_eq!(ctl.ui.shown_worktrees().len(), 3);
+        // The second row, whatever the board shows: it need not be on it.
+        run(&mut ctl, "down open");
+        ctl.refresh();
+        assert!(ctl.ui.input.as_ref().is_some_and(|i| i.remove));
+        assert!(hub.removal_open());
+        assert_eq!(ctl.ui.removal.as_ref().unwrap().name, "old");
+        // Escape keeps it, and the list is back, on the same row.
+        run(&mut ctl, "cancel");
+        ctl.refresh();
+        assert!(!hub.removal_open());
+        assert!(ctl.ui.input.as_ref().is_some_and(|i| i.worktrees));
+        assert_eq!(
+            ctl.ui.worktrees_pick.as_deref(),
+            Some("/home/me/src/shop-wt/old")
+        );
+        // Escape again: closed, and nothing is read any more.
+        run(&mut ctl, "cancel");
+        ctl.refresh();
+        assert!(ctl.ui.input.is_none());
+        assert!(!hub.worktree_list_open());
+        assert!(ctl.ui.worktrees.is_none());
     }
     #[test]
     fn shift_d_opens_a_plan_the_word_removes_and_escape_keeps_the_worktree() {

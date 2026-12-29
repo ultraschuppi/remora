@@ -493,6 +493,19 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             let path: PathBuf = path.components().collect();
             json!({"cmd": "remove-worktree", "path": path, "confirm": confirm, "plan": plan})
         }
+        "worktrees" => {
+            let (mut sizes, mut under) = (false, None);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--json" => json_out = true,
+                    "--sizes" => sizes = true,
+                    "--under" => under = Some(it.next().ok_or("--under needs a folder")?.clone()),
+                    other => return Err(format!("unknown option {other}")),
+                }
+            }
+            json!({"cmd": "worktrees", "sizes": sizes, "under": under})
+        }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" | "update" => json!({"cmd": word}),
         "login" => {
@@ -545,6 +558,8 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 s["badge"]["text"].as_str().unwrap_or("")
             );
         }
+    } else if let Some(rows) = answer["worktrees"].as_array() {
+        print_worktrees(&answer, rows);
     } else if let Some(plan) = answer["plan"].as_array() {
         for line in plan {
             println!("{}", line.as_str().unwrap_or(""));
@@ -848,5 +863,59 @@ fn main() -> ExitCode {
             eprintln!("remora: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `remora ctl worktrees`: the list of worktrees that could go, as the window shows it.
+fn print_worktrees(answer: &serde_json::Value, rows: &[serde_json::Value]) {
+    let text = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    println!("{}", answer["head"].as_str().unwrap_or(""));
+    println!();
+    let cells = |r: &serde_json::Value| {
+        let why = match r["against"].as_str() {
+            None => "could go".to_string(),
+            Some(why) => why.to_string(),
+        };
+        [
+            text(r, "name"),
+            text(r, "branch"),
+            text(r, "under"),
+            text(r, "idle"),
+            text(r, "pr"),
+            text(r, "size"),
+            why,
+        ]
+    };
+    let all: Vec<[String; 7]> = rows.iter().map(cells).collect();
+    let head = [
+        "name",
+        "branch",
+        "under",
+        "idle",
+        "pull request",
+        "size",
+        "",
+    ];
+    let mut widths = head.map(str::len);
+    for row in &all {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let line = |cells: &[String]| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(widths)
+            .map(|(c, w)| format!("{c:w$}"))
+            .collect();
+        println!("{}", padded.join("  ").trim_end());
+    };
+    line(&head.map(String::from));
+    for row in &all {
+        line(row);
+    }
+    if rows.iter().any(|r| r["against"].is_null()) {
+        println!();
+        println!("To remove one: remora ctl remove-worktree PATH shows its plan first.");
     }
 }

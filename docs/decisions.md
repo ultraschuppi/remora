@@ -1025,3 +1025,25 @@ Calls made by agents while building remora, newest last. One short entry each: w
     exits otherwise, and that is halfway. Git runs with long paths allowed. A session
     file counts only while its pid is Claude Code, as `holder_of` tells it. A plan put in
     place after the word is shown from its top, where its note is.
+
+105. **The list of worktrees that could go says what could go; only the plan removes**
+    (#170 step 2). `Shift+W` lists every worktree of the repositories on the board, on
+    the board or not, since most of a full disk is worktrees other tools made. remora
+    shows the folder each lives under as it is and never guesses which tool made it.
+    - **Could go:** 14 days with no commit, no changed file written, and no Claude Code
+      conversation written there, and no open pull request. Claude Code's folder of
+      conversations stands for hook events, because remora's own hooks only see remora's
+      terminals. A refreshed index never counts: it made old worktrees look new.
+    - **Removing:** one at a time, through step 1's plan and word, with all its checks.
+      There is no "remove all" and no archive branch or tarball: refusing is simpler.
+    - **Reasons:** a row that cannot go says its first reason, with remora's reasons
+      first (the same `add_reasons` as the plan). What cannot be told is a reason: an
+      unknown pull request blocks like an open one.
+    - **Reading:** on a worker, at most four gits at a time, one `gh pr list` per
+      repository, and one walk at a time for sizes, only while the list is open. Opening
+      it waits for none of that.
+    - **Quiet:** no notice, light or message.
+    The same push makes two of the plan's checks more exact. A path whose very root is
+    not there (a drive not connected) lies outside every folder that is. A session file
+    whose pid runs with arguments that cannot be read cannot be told, rather than
+    counting as no Claude Code.

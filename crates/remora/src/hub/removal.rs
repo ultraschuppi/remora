@@ -100,34 +100,57 @@ fn where_is(place: &Path, dir: &Path, inside: String, unknown: String) -> Option
 }
 
 /// What Claude Code's sessions say against removing `dir`: `found` from their files,
-/// `claude` the pids that are Claude Code now. A file whose pid is no Claude Code any
-/// more says nothing.
+/// `running` what runs now. A file whose pid is no Claude Code any more says nothing; one
+/// whose pid runs with arguments that cannot be read cannot be told (#171 P2).
 fn claude_reasons(
     dir: &Path,
     found: &[(u32, Option<PathBuf>)],
-    claude: &std::collections::HashSet<u32>,
+    running: &crate::hooks::Running,
 ) -> Vec<String> {
     let mut against = Vec::new();
-    for (pid, cwd) in found.iter().filter(|(pid, _)| claude.contains(pid)) {
-        match cwd {
-            Some(cwd) => against.extend(where_is(
-                cwd,
-                dir,
+    for (pid, cwd) in found {
+        let (inside, unknown) = if running.claude.contains(pid) {
+            (
                 format!("Claude Code runs in it, pid {pid}"),
                 format!("whether Claude Code (pid {pid}) runs in it cannot be told"),
-            )),
+            )
+        } else if running.unsure.contains(pid) {
+            let unsure = format!(
+                "whether pid {pid}, named by a Claude Code session, is Claude Code cannot be \
+                 told: its arguments cannot be read"
+            );
+            (unsure.clone(), unsure)
+        } else {
+            continue;
+        };
+        match cwd {
+            Some(cwd) => against.extend(where_is(cwd, dir, inside, unknown)),
             None => against.push(format!(
-                "Claude Code runs as pid {pid}, and its session file names no folder"
+                "pid {pid} runs, and its Claude Code session file names no folder"
             )),
         }
     }
     against
 }
 
+/// Claude Code's sessions as read once: where each runs, and which processes run now.
+/// None where they are not looked at (tests).
+pub(super) type ClaudeSessions =
+    Option<Result<(Vec<(u32, Option<PathBuf>)>, crate::hooks::Running), String>>;
+
 impl Hub {
     /// The plan to remove the worktree at `dir`, read now. Slow: git runs.
     pub fn removal_plan(&self, dir: &Path) -> Plan {
         self.plan_with(dir, false)
+    }
+
+    /// Reads Claude Code's sessions and the processes that run now.
+    pub(super) fn claude_sessions(&self) -> ClaudeSessions {
+        let sessions = self.agent_sessions.lock().unwrap().clone()?;
+        Some(
+            crate::hooks::claude_folders(&sessions)
+                .and_then(|found| Ok((found, crate::hooks::claude_pids()?))),
+        )
     }
 
     /// The same; `mine` while this very removal holds the folder (its fresh check).
@@ -145,14 +168,21 @@ impl Hub {
             against,
             points: Vec::new(),
         };
-        self.add_reasons(&mut plan, self.home.as_deref(), mine);
+        let claude = self.claude_sessions();
+        self.add_reasons(&mut plan, self.home.as_deref(), mine, &claude);
         plan
     }
 
     /// What remora knows against the plan, or that the user should know: where it
     /// started (`home`), terminals and agents in it, a worktree still made or removed.
     /// A place that cannot be resolved counts as in it.
-    fn add_reasons(&self, plan: &mut Plan, home: Option<&Path>, mine: bool) {
+    pub(super) fn add_reasons(
+        &self,
+        plan: &mut Plan,
+        home: Option<&Path>,
+        mine: bool,
+        claude: &ClaudeSessions,
+    ) {
         let dir = plan.dir.clone();
         let dir = dir.as_path();
         let (against, points) = (&mut plan.against, &mut plan.points);
@@ -220,14 +250,10 @@ impl Hub {
         }
         // Claude Code wherever it runs, by the file it keeps for each session (#171 M5),
         // when that pid still is Claude Code (N5).
-        let sessions = self.agent_sessions.lock().unwrap().clone();
-        if let Some(sessions) = sessions {
-            let read = crate::hooks::claude_folders(&sessions)
-                .and_then(|found| Ok((found, crate::hooks::claude_pids()?)));
-            match read {
-                Err(e) => against.push(format!("Claude Code's sessions cannot be told: {e}")),
-                Ok((found, claude)) => against.extend(claude_reasons(dir, &found, &claude)),
-            }
+        match claude {
+            None => {}
+            Some(Err(e)) => against.push(format!("Claude Code's sessions cannot be told: {e}")),
+            Some(Ok((found, running))) => against.extend(claude_reasons(dir, found, running)),
         }
         against.dedup();
     }
@@ -446,6 +472,10 @@ impl Hub {
         };
         Some(RemovalView {
             key: r.key.clone(),
+            name: r
+                .dir
+                .file_name()
+                .map_or(String::new(), |n| n.to_string_lossy().to_string()),
             lines,
             ready,
             removing: matches!(r.step, Step::Removing),
@@ -570,6 +600,7 @@ impl Hub {
                 for t in &tiles {
                     self.close(t);
                 }
+                self.forget_listed(&facts.spelled);
                 Ok(match &facts.branch {
                     Some(b) => format!("removed {shown}; its branch {b} stays"),
                     None => format!("removed {shown}"),
@@ -715,7 +746,7 @@ pub fn plan_lines(plan: &Plan, sizes: &Sizes, reading: bool, all: bool) -> Vec<(
 }
 
 /// A size as people say it: `512 B`, `4.1 KB`, `2.3 GB`.
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let (mut v, mut u) = (bytes as f64, 0);
     while v >= 1024.0 && u + 1 < UNITS.len() {
@@ -902,7 +933,7 @@ mod tests {
         // Where remora started.
         let mut plan = hub.removal_plan(&linked);
         assert!(plan.can_go(), "{:?}", plan.against);
-        hub.add_reasons(&mut plan, Some(&linked.join("src")), false);
+        hub.add_reasons(&mut plan, Some(&linked.join("src")), false, &None);
         assert_eq!(plan.against, vec!["remora started in it".to_string()]);
         // Its word does nothing for a plan that cannot go.
         hub.open_removal(&linked, &key).unwrap();
@@ -982,8 +1013,11 @@ mod tests {
     #[test]
     fn claude_code_in_it_is_against_it_and_a_deleted_folder_counts_where_it_was() {
         let (_, main, linked, _) = board("hub-rm-claude-in");
-        let claude: std::collections::HashSet<u32> = [7, 8].into();
-        let at = |pid, cwd: Option<PathBuf>| claude_reasons(&linked, &[(pid, cwd)], &claude);
+        let running = crate::hooks::Running {
+            claude: [7, 8].into(),
+            unsure: [5].into(),
+        };
+        let at = |pid, cwd: Option<PathBuf>| claude_reasons(&linked, &[(pid, cwd)], &running);
         assert_eq!(
             at(7, Some(linked.join("src"))),
             vec!["Claude Code runs in it, pid 7".to_string()]
@@ -997,6 +1031,14 @@ mod tests {
         assert_eq!(at(8, None).len(), 1);
         // A pid that is no Claude Code now: nothing.
         assert!(at(9, Some(linked.clone())).is_empty());
+        // A pid whose arguments cannot be read, in it: that cannot be told (P2). Elsewhere:
+        // nothing, whatever it is.
+        let unsure = at(5, Some(linked.join("src")));
+        assert!(
+            unsure.len() == 1 && unsure[0].contains("cannot be told"),
+            "{unsure:?}"
+        );
+        assert!(at(5, Some(main.clone())).is_empty());
     }
 
     #[test]
@@ -1052,7 +1094,7 @@ mod tests {
         let home = shut.join("inner");
         assert_eq!(crate::git::surely_within(&home, &linked), None);
         let mut plan = hub.removal_plan(&linked);
-        hub.add_reasons(&mut plan, Some(&home), false);
+        hub.add_reasons(&mut plan, Some(&home), false, &None);
         let said = plan.against.join("\n");
         assert!(
             said.contains("whether remora started in it cannot be told"),

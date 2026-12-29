@@ -587,6 +587,8 @@ pub enum Cmd {
     NewWork,
     /// Open the plan to remove the selected worktree, and the line for the word (#170).
     Remove,
+    /// Open the list of worktrees that could go (#170 step 2).
+    Worktrees,
     /// In that line: the next place the new worktree comes off from (`Base`).
     Base,
     /// Open the line that starts an agent from a pasted link, by the user's launchers.
@@ -643,6 +645,7 @@ impl Cmd {
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
             "remove" => Cmd::Remove,
+            "worktrees" => Cmd::Worktrees,
             "launch" => Cmd::Launch,
             "base" => Cmd::Base,
             "thread" => Cmd::Thread,
@@ -735,6 +738,10 @@ pub const NO_THREAD: &str =
 pub const REMOVE_ELSEWHERE: &str =
     "removing a worktree works in the window, or with remora ctl remove-worktree";
 
+/// What `W` says in the browser view: the list leads to removing, which it never does.
+pub const WORKTREES_ELSEWHERE: &str =
+    "the list of worktrees that could go is in the window, or remora ctl worktrees";
+
 /// What `r` says on a tile with no pull request.
 pub const NO_PR: &str = "no pull request here";
 
@@ -787,6 +794,12 @@ pub enum Effect {
     ConfirmRemove,
     /// The plan was closed.
     CancelRemove,
+    /// Open the list of worktrees that could go (`W`). A browser view says where it is.
+    Worktrees,
+    /// The list was closed.
+    CloseWorktrees,
+    /// Open the plan to remove the worktree chosen in the list (`Ui::worktrees_pick`).
+    RemoveListed,
 }
 
 /// What the window shows of a worktree the user asked to remove (#170): the plan, and
@@ -796,6 +809,8 @@ pub enum Effect {
 pub struct RemovalView {
     /// The group key of the worktree.
     pub key: String,
+    /// The worktree's folder name, as the box heads it: it may not be on the board.
+    pub name: String,
     /// The plan, line by line: the text, and whether it is against removing.
     pub lines: Vec<(String, bool)>,
     /// Typing the word and Enter removes it now.
@@ -808,6 +823,39 @@ pub struct RemovalView {
     /// Which plan this is: another number is another plan, which the box shows from
     /// its top, where a note says what changed.
     pub serial: u64,
+}
+
+/// One worktree in the list of those that could go (#170 step 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorktreeRow {
+    /// As git names it: Enter opens its plan.
+    pub path: String,
+    pub name: String,
+    /// Empty on a detached HEAD.
+    pub branch: String,
+    /// The folder it lives under, as it is (`shop/.claude/worktrees`, `~/src/shop-wt`).
+    pub under: String,
+    /// How long nothing happened in it (`34 d`); empty until read.
+    pub idle: String,
+    /// Its pull request (`#41 merged`), `PR ?` when that cannot be told; empty for none.
+    pub pr: String,
+    /// What it holds once read (`2.4 GB`), `reading` meanwhile; empty before.
+    pub size: String,
+    /// The first reason it cannot go; None: it could go.
+    pub against: Option<String>,
+    /// False until git was asked about it.
+    pub read: bool,
+}
+
+/// The list of worktrees that could go, for the window.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct WorktreesView {
+    /// Those that could go first, largest first.
+    pub rows: Vec<WorktreeRow>,
+    /// How many there are and could go, in how many repositories.
+    pub head: String,
+    /// What is still being read; None once all is.
+    pub busy: Option<String>,
 }
 
 /// The user's choice of what a worktree stands under.

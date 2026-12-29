@@ -39,7 +39,8 @@ The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, 
   quads in one draw call; glyphs are rasterized on the CPU into one texture.
 - `session.rs`: one terminal: a program on a pty the app owns, or a script.
 - `hub.rs`: all sessions. `hub/removal.rs`: the plan to remove a worktree and its removal
-  (#170). `scenario.rs`: scripted sessions on a timeline.
+  (#170). `hub/worktrees.rs`: the list of worktrees that could go (#170 step 2), read on a
+  worker, a few gits at a time. `scenario.rs`: scripted sessions on a timeline.
 - `hooks.rs`: the `remora hook` command and the Claude Code settings entries.
 - `cost.rs`: what a conversation cost so far, from its transcript and list prices.
 - `model.rs`: what `default` means (no `--model`): from Claude Code's settings, read only.

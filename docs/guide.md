@@ -146,7 +146,8 @@ pauses it, and the header says why. It never switches a branch.
   inside an ignored folder; while it is locked; and whenever git fails, warns, does not
   answer, or a folder cannot be opened. A terminal that started elsewhere and only `cd`-ed
   into the folder is not seen: remora knows where a terminal started and where its agent
-  says it works.
+  says it works. Nor is one whose folder was moved or renamed while it ran in it (macOS,
+  Linux): remora still has the old name, which is no longer there.
 
   The word works once all it holds is read. Typing `remove` and `Enter` reads everything
   again first; if anything differs, you get the new plan instead and nothing is removed.
@@ -161,6 +162,28 @@ pauses it, and the header says why. It never switches a branch.
   you mean it.
 
   ![the plan to remove a worktree](shots/removing.png)
+
+- **Worktrees that could go:** `Shift+W` on the board lists every worktree of the
+  repositories on the board, also those remora does not show (made by another tool, or
+  inside the checkout, such as `.claude/worktrees`). Each row: name, branch, the folder it
+  lives under as it is (remora does not guess which tool made it), how long nothing
+  happened in it, its pull request, and its size once read. Nothing happened means: no
+  commit, no changed file git has written to, and no Claude Code conversation written
+  there (from Claude Code's own folder of conversations); a refreshed git index does not
+  count. One could go after 14 such days with no open pull request; those come first,
+  largest first. The others say the first reason against them: the main worktree, a
+  terminal or Claude Code in it, an open pull request (or that it cannot be told, when
+  `gh` cannot answer), changed or new files, commits on no branch, recent activity.
+
+  `Up`/`Down` choose, `Shift+Tab` narrows the list to one folder at a time, `Enter` opens
+  the plan above for the one chosen; after the plan the list is back. Removing stays one
+  at a time, with every check of the plan: the list only says what could go. Git is asked
+  about four worktrees at a time and `gh` once per repository, on a worker, so the board
+  does not wait; sizes are read one folder at a time, and only while the list is open.
+  There is no notice, light or message about them. `remora ctl worktrees` prints the same
+  list.
+
+  ![the list of worktrees that could go](shots/could-go.png)
 - **Colour strip:** a thin strip (light mint, dark violet, light pink, in turn) marks
   each worktree's heading and its terminals, so a terminal in focus shows where it is
   from. No state uses these hues.
@@ -295,6 +318,9 @@ it does nothing. The hooks only report, except for the note after a restart (see
     remora ctl new --resume ID         # Claude Code picking up conversation ID
     remora ctl new --cwd ../other -- npm test
     remora ctl worktree feat/search --prompt "add a search box" --model sonnet
+    remora ctl worktrees               # the worktrees that could go; --sizes adds
+                                       # what each holds (slow), --under FOLDER one
+                                       # folder, --json for scripts
     remora ctl remove-worktree ../shop-wt/feat-search
                                        # the plan and its id; changes nothing
     remora ctl remove-worktree --confirm remove --plan ID -- ../shop-wt/feat-search

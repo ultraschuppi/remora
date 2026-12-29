@@ -3,6 +3,7 @@
 //! own files, so no git program is needed; pull requests come from the `gh` command, when
 //! it is installed and signed in.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -1050,17 +1051,30 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
 /// loses nothing and blocks nothing elsewhere (#171). None when a path is there and
 /// cannot be resolved, or cannot be looked at: the caller counts that against.
 pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
-    let inner = resolved(inner)?;
-    let outer = resolved(outer)?;
-    Some(inner.starts_with(outer))
+    match (resolved(inner)?, resolved(outer)?) {
+        (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
+        // A drive that is not connected: nothing on it lies in a folder that is there.
+        (Where::Nowhere, Where::At(_)) | (Where::At(_), Where::Nowhere) => Some(false),
+        (Where::Nowhere, Where::Nowhere) => None,
+    }
+}
+
+/// Where a path is, for `surely_within`.
+enum Where {
+    /// Resolved; the part that is not there as written.
+    At(PathBuf),
+    /// Not even its root is there, such as a drive that is not connected (#171 P1).
+    Nowhere,
 }
 
 /// `path` as it is on disk; where it is not there, its nearest parent that is, with the
 /// rest as written. None on any other error, or for a path that climbs (`..`) where
 /// nothing is.
-fn resolved(path: &Path) -> Option<PathBuf> {
+fn resolved(path: &Path) -> Option<Where> {
     match path.canonicalize() {
-        Ok(real) => Some(real),
+        Ok(real) => Some(Where::At(real)),
+        // A root that cannot be looked at: nothing of it is there.
+        Err(_) if path.parent().is_none() && path.is_absolute() => Some(Where::Nowhere),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // A link that points nowhere is there: it cannot be resolved.
             if std::fs::symlink_metadata(path).is_ok() {
@@ -1070,7 +1084,10 @@ fn resolved(path: &Path) -> Option<PathBuf> {
             if name == ".." {
                 return None;
             }
-            Some(resolved(path.parent()?)?.join(name))
+            match resolved(path.parent()?)? {
+                Where::At(parent) => Some(Where::At(parent.join(name))),
+                Where::Nowhere => Some(Where::Nowhere),
+            }
         }
         Err(_) => None,
     }
@@ -1531,6 +1548,126 @@ fn on_disk(meta: &std::fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn on_disk(meta: &std::fs::Metadata) -> u64 {
     meta.len()
+}
+
+/// The repository `dir` belongs to, by git's own folder for it: the same for each of its
+/// worktrees. Read from the disk; no git runs.
+pub fn repository_of(dir: &Path) -> Option<PathBuf> {
+    let common = common_dir(git_dir(&worktree_of(dir)?)?);
+    Some(common.canonicalize().unwrap_or(common))
+}
+
+/// What the list of worktrees that could go reads of one (#170 step 2): a few quick
+/// questions to git, never a walk through the folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Glance {
+    /// When its last commit was made, in seconds since 1970.
+    pub commit: u64,
+    /// Changed, new or deleted files git sees (ignored ones are not counted).
+    pub changed: usize,
+    /// When a changed file git has was last written, the newest of them. A refreshed
+    /// index never counts: only the files themselves.
+    pub touched: Option<u64>,
+    /// Commits on no branch, remote branch or tag, while HEAD is detached.
+    pub lost: usize,
+}
+
+/// Reads the `Glance` of the worktree at `dir`. Any error of git's is an error.
+pub fn glance(dir: &Path, detached: bool) -> Result<Glance, String> {
+    let read = |args: &[&str]| git_read(dir, args);
+    let commit = String::from_utf8_lossy(&read(&["log", "-1", "--format=%ct", "HEAD"])?)
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "git log gave no time".to_string())?;
+    let status = read(&["status", "--porcelain=v1", "-z", "--untracked-files=normal"])?;
+    let (mut changed, mut touched) = (0, None::<u64>);
+    let mut fields = status.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        if field.len() < 4 {
+            return Err("git status said something not understood".into());
+        }
+        changed += 1;
+        let (xy, path) = (&field[..2], &field[3..]);
+        // A rename or a copy names where it came from next.
+        if xy.contains(&b'R') || xy.contains(&b'C') {
+            fields.next();
+        }
+        if xy == b"??" {
+            continue;
+        }
+        let when = std::fs::metadata(dir.join(String::from_utf8_lossy(path).as_ref()))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        touched = touched.max(when);
+    }
+    let lost = match detached {
+        false => 0,
+        true => {
+            let not = ["--not", "--branches", "--remotes", "--tags"];
+            let args = [&["rev-list", "--count", "HEAD"][..], &not[..]].concat();
+            String::from_utf8_lossy(&read(&args)?)
+                .trim()
+                .parse()
+                .map_err(|_| "git rev-list gave no count".to_string())?
+        }
+    };
+    Ok(Glance {
+        commit,
+        changed,
+        touched,
+        lost,
+    })
+}
+
+/// A branch's pull request, as the list of worktrees shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrMark {
+    pub number: u64,
+    /// `open`, `merged` or `closed`.
+    pub state: String,
+}
+
+/// The pull requests of the repository whose worktree `main` is, by branch: one `gh`
+/// call for all of them. An open one wins over others of the same branch, then the
+/// newest. None when gh cannot say (not there, not signed in, no network).
+pub fn prs_by_branch(main: &Path) -> Option<HashMap<String, PrMark>> {
+    let mut gh = std::process::Command::new("gh");
+    gh.args(["pr", "list", "--state", "all", "--limit", "1000"])
+        .args(["--json", "number,state,headRefName"])
+        .current_dir(main)
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        gh.creation_flags(0x0800_0000);
+    }
+    let out = gh.output().ok().filter(|o| o.status.success())?;
+    let all: Vec<Value> = serde_json::from_slice(&out.stdout).ok()?;
+    let mut by = HashMap::<String, PrMark>::new();
+    for pr in &all {
+        let (Some(branch), Some(number), Some(state)) = (
+            pr["headRefName"].as_str(),
+            pr["number"].as_u64(),
+            pr["state"].as_str(),
+        ) else {
+            return None;
+        };
+        let mark = PrMark {
+            number,
+            state: state.to_lowercase(),
+        };
+        let better = |old: &PrMark| {
+            let open = |m: &PrMark| m.state == "open";
+            (open(&mark), mark.number) > (open(old), old.number)
+        };
+        if by.get(branch).is_none_or(better) {
+            by.insert(branch.to_string(), mark);
+        }
+    }
+    Some(by)
 }
 
 #[cfg(test)]
@@ -2091,6 +2228,29 @@ pub(crate) mod tests {
             judged(Some(128), said(), Err("no".into()), Ok(true), || true),
             Removed::Halfway(_)
         ));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_drive_that_is_not_connected_lies_outside_every_folder() {
+        let (main, linked) = real_repo("rm-no-drive");
+        let free = ('D'..='Z')
+            .map(|c| format!("{c}:\\"))
+            .find(|root| !Path::new(root).exists())
+            .expect("a drive letter nothing uses");
+        let gone = Path::new(&free).join("wt").join("fix");
+        assert_eq!(surely_within(&gone, &linked), Some(false));
+        assert_eq!(surely_within(&linked, &gone), Some(false));
+        assert_eq!(surely_within(&gone, &gone), None);
+        // A worktree git lists there blocks no other removal (#171 P1).
+        let spelled = gone.to_string_lossy().replace('\\', "/");
+        let admin = main.join(".git").join("worktrees").join("away");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("gitdir"), format!("{spelled}/.git\n")).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/away\n").unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        assert!(run_git(&main, &["worktree", "list"]).contains("away"));
+        assert_eq!(facts(&linked).against, Vec::<String>::new());
     }
 
     /// A repository with one linked worktree, as git lays it out.
