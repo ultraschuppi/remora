@@ -59,7 +59,8 @@ pub fn tail(screen: &vt100::Screen, across: usize, down: usize, cursor: Option<A
 /// Where the lines worth showing end: above an agent's input box at the bottom of the
 /// screen (a prompt between two rules, and the few lines of hints under it) while nothing
 /// is typed in it, else after the last row. A dim text in the box is a suggestion of the
-/// program, not the user's. Never leaves nothing to show.
+/// program, not the user's, also when a cursor the program draws itself (one inverted
+/// cell) stands on its first letter. Never leaves nothing to show.
 fn above_empty_input(screen: &vt100::Screen, rows: u16, cols: u16) -> u16 {
     let row = |r: u16| line(screen, r..r + 1, cols, None);
     let Some(last) = (0..rows).rev().find(|r| !row(*r).is_empty()) else {
@@ -76,14 +77,25 @@ fn above_empty_input(screen: &vt100::Screen, rows: u16, cols: u16) -> u16 {
     else {
         return rows;
     };
-    let typed = |c: &Cell| {
-        let dim = screen.cell(c.at.0, c.at.1).is_some_and(vt100::Cell::dim);
-        !dim && !c.c.is_whitespace() && !matches!(c.c, '|' | '\u{2502}' | '\u{2503}')
-    };
-    let text: String = (over + 1..under)
+    // A cursor that shows below the box belongs to a shell: the agent has quit, and what
+    // stands there is the shell's, not hints. An agent hides it or has it in the box.
+    if !screen.hide_cursor() && screen.cursor_position().0 > under {
+        return rows;
+    }
+    let cell = |c: &Cell| screen.cell(c.at.0, c.at.1);
+    let dim = |c: &Cell| cell(c).is_some_and(vt100::Cell::dim);
+    let marked = |c: &Cell| cell(c).is_some_and(vt100::Cell::inverse);
+    let inside: Vec<Cell> = (over + 1..under)
         .flat_map(row)
-        .filter(typed)
-        .map(|c| c.c)
+        .filter(|c| !c.c.is_whitespace() && !matches!(c.c, '|' | '\u{2502}' | '\u{2503}'))
+        .collect();
+    let suggested =
+        |i: usize, c: &Cell| dim(c) || (marked(c) && inside.get(i + 1).is_some_and(dim));
+    let text: String = inside
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| !suggested(*i, c))
+        .map(|(_, c)| c.c)
         .collect();
     let empty = matches!(text.as_str(), ">" | "\u{276f}" | "\u{203a}");
     match empty && (0..over).any(|r| !row(r).is_empty()) {
@@ -92,8 +104,9 @@ fn above_empty_input(screen: &vt100::Screen, rows: u16, cols: u16) -> u16 {
     }
 }
 
-/// How many rows of hints may stand under an input box, and how many rows it may have.
-const HINT_ROWS: u16 = 5;
+/// How many rows may stand under an input box (hints, a status line, agents at work in the
+/// background), and how many rows it may have.
+const HINT_ROWS: u16 = 16;
 const INPUT_ROWS: u16 = 4;
 
 /// The cells of some rows as one line, without the blanks at its end.
@@ -303,18 +316,44 @@ mod tests {
     fn an_empty_input_box_is_left_out_and_one_with_text_stays() {
         let rule = "\u{2500}".repeat(60);
         let ask = |typed: &str| {
-            format!("Done, the tests pass.\n\n{rule}\n{typed}\n{rule}\n  ? for shortcuts")
+            format!("\x1b[?25lDone, the tests pass.\n\n{rule}\n{typed}\n{rule}\n  ? for shortcuts")
         };
         for empty in [
             ">",
             "\u{276f}\u{a0}",
             "> \x1b[2mTry \"fix the tests\"\x1b[m",
+            // The program's own cursor: on a blank, on the first letter of a suggestion,
+            // on its first word of one letter.
+            "> \x1b[7m \x1b[27m",
+            "> \x1b[7mT\x1b[27m\x1b[2mry \"fix the tests\"\x1b[m",
+            "\u{276f}\u{a0}\x1b[7mI\x1b[27m\x1b[2m would fix the tests\x1b[m",
         ] {
             let p = screen(60, 12, &ask(empty));
             assert_eq!(read(&p, 30, 9), ["Done, the tests pass."], "{empty:?}");
         }
         let p = screen(60, 12, &ask("> and now the docs"));
         assert!(read(&p, 30, 9).contains(&"> and now the docs".to_string()));
+        // Typed: one letter under the cursor, the cursor within a text, and a text the
+        // program would complete.
+        for typed in [
+            "> \x1b[7mT\x1b[27m",
+            "> \x1b[7mT\x1b[27mry",
+            "> f\x1b[7mi\x1b[27m\x1b[2mx the tests\x1b[m",
+        ] {
+            let p = screen(60, 12, &ask(typed));
+            assert!(read(&p, 30, 9).len() > 1, "{typed:?}");
+        }
+        // Many rows under the box do not push the answer out of the tile.
+        let below = "\n  agent at work".repeat(9);
+        let p = screen(60, 24, &(ask(">") + &below));
+        assert_eq!(read(&p, 30, 4), ["Done, the tests pass."]);
+        // The agent has quit and its box still stands there: the shell's lines show.
+        let p = screen(
+            60,
+            24,
+            &(ask(">") + "\x1b[?25h\n$ make test\n41 passed\n$ "),
+        );
+        assert_eq!(read(&p, 30, 3), ["$ make test", "41 passed", "$"]);
         // The older box, with a frame around it.
         let (top, bottom) = ("\u{2500}".repeat(58), "\u{2500}".repeat(58));
         let framed = format!(

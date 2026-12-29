@@ -1219,9 +1219,11 @@ Calls made by agents while building remora, newest last. One short entry each: w
       so what the program draws, stays as in focus. Lines the terminal wrapped are joined
       first. Rules and borders are cut, not wrapped; blank lines in a row become one.
     - An agent's input box is left out while it is empty (a prompt between two rules, a
-      dim suggestion counts as empty). With it, the smallest tiles showed nothing else.
-      Found by its shape on the screen, so another shape simply stays in sight. The hints
-      under it go too.
+      dim suggestion counts as empty, also with the cursor the program draws on its first
+      letter). With it, the smallest tiles showed nothing else. Found by its shape on the
+      screen, so another shape simply stays in sight. What stands under it goes too (up
+      to 16 rows: hints, a status line, agents in the background), unless the terminal's
+      cursor shows there: then the agent has quit and a shell goes on below.
     - A program with the alternate screen is laid out as a whole and stays a miniature,
       but not an agent, which may draw there too. The hub decides (`Tile::whole_screen`)
       and the list tells the browser: a snapshot does not carry the alternate screen.
