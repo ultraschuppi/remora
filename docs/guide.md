@@ -69,7 +69,10 @@ refused with "remora is restarting: try again in a moment", so a script can try 
 Every shell and agent remora said it started is back after the restart. A terminal
 started with a command (`remora ctl new -- PROGRAM`, or the program of
 `remora serve -- PROGRAM`) is ended and not run again. A restart that waits
-(`--when-idle`, or for git to remove a worktree) refuses nothing until it goes.
+(`--when-idle`, or for git to remove a worktree) refuses nothing until it goes. A
+worktree asked for before the restart gets its terminal first, with the prompt given with
+it: the restart waits while git makes it, at most 2 minutes, and the header says for which
+and how long. One git takes longer for may be there afterwards without its terminal.
 At a restart each program is told its terminal closes, as closing a terminal window
 does, and gets up to 7 seconds, all of them together, to save and end. What still runs
 then is ended, with what it started; the next remora starts the shells and agents again.
@@ -150,6 +153,12 @@ pauses it, and the header says why. It never switches a branch.
   with no terminal moves too. The order is kept for the next start; a new worktree comes
   in at the end, or after the worktree it came from. The colour strips follow the order,
   so a worktree's colour can change when it moves.
+- **Making:** `w` runs `git worktree add`. Once git has ended, what it left running
+  (a hook that starts a watcher) does not hold remora up: git's own outcome counts. When
+  git has not finished after 10 minutes remora stops it and says so on the tile: the
+  folder and the branch may be there in part, and what git started may still be at work.
+  A worktree git still lists as `locked initializing` can be removed, once nothing runs
+  in it any more, with `git worktree remove -f -f PATH`; remora does not run that.
 - **Leaving:** closing the last terminal of a worktree takes the worktree off the board
   (it stays on disk; find brings it back), unless it holds work that is nowhere else; then
   it stays as a hollow tile that says `3 uncommitted` or `2 unpushed`. remora never

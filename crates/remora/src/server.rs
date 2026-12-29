@@ -1232,6 +1232,14 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
     }
     let wait = when_idle && !holding.is_empty();
     hub.request_restart(wait);
+    // A worktree being made gets its terminal first, for a while (#179).
+    if let Some((dir, _)) = hub.worktree_starting() {
+        return Ok(json!({ "said": format!(
+            "restarting once the worktree {} is made and its terminal started (at most {} s)",
+            crate::git::shown(&dir.to_string_lossy()),
+            crate::hub::RESTART_MAKE_WAIT_MS / 1000
+        )}));
+    }
     // Git removing a worktree is never cut off: the restart waits for it.
     if let Some(dir) = hub.removal_running() {
         return Ok(json!({ "said": format!(

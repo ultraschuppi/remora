@@ -1107,6 +1107,51 @@ Calls made by agents while building remora, newest last. One short entry each: w
     comes back is what was saved, as before: shells and agents. A terminal started with
     a command is ended and not run again.
 
+107. **Whether a program works in a worktree is judged by what the folders are, not only
+    how they are written** (#176). The removal plan compared resolved paths, and Windows
+    keeps the network form of a path: Claude Code working through a share of the same
+    computer (`\\localhost\C$\...`) was not counted as inside. Now, when the paths say
+    elsewhere, the folder's file identity (volume and file number on Windows, device and
+    inode on macOS and Linux) is compared with those of the program's folder and its
+    parents (`git::same_within`). A `subst` drive is caught the same way (tried by the
+    architect, there and removed); a drive mapped to such a share was not tried. A file
+    number of 0 or all ones is no number (some network file systems give it for every
+    folder): such an identity counts as unreadable. An identity that cannot be read
+    changes nothing: the paths decide, so working on a real network drive blocks no
+    removal. A false match could only block a removal, never let one through. git's own
+    entry for the worktree is picked by path first and by identity only when no path
+    fits, so that a plan never names another folder than the one asked for. A known
+    gap: a share or a bind mount whose root lies inside the worktree is not seen, since
+    the parents of a program's folder there never reach the worktree.
+
+    With it, every program `git.rs` starts goes through `run_within` (a test checks the
+    source): `fetch_pr`, the deploy `gh api`, `add_worktree`, the tile's `unfinished` and
+    the fetch of origin's main branch no longer follow a `GIT_DIR` or `GH_REPO` remora
+    was started with. Their limits: 30 s for gh and for reads, 2 min for the fetch, 10
+    min to make a worktree (a large checkout and its hooks), so only a git that hangs
+    reaches them. A pipe still open after a program ended is no answer, except for `git
+    worktree add`: a hook that starts a watcher (`npm run watch &`) holds its pipes after
+    the worktree is complete, so there the pipes get 5 s, then git's exit code decides,
+    and what git said may be missing. When `git worktree add` reaches its limit the tile
+    says what may be left: the folder and the branch in part, and what git started still
+    at work. remora removes none of it; the guide names `git worktree remove -f -f PATH`
+    for a worktree git keeps as `locked initializing`. A worktree that could not be made
+    keeps its tile until it is closed, and nobody starts a terminal there; the removal
+    plan says it could not be made, not that it is still being made.
+
+108. **A restart waits for a worktree being made, at most 2 minutes** (#179). A restart
+    asked for while git made a worktree went on: the worktree was there afterwards, its
+    terminal and the prompt handed over were not, and `ctl worktree` did not get its
+    answer. Now `start_worktree` notes the folder (`starting`) until its terminal is in
+    the list or it could not be made, and a restart is not due meanwhile, as for a
+    removal. The note is made under the spawn gate and `decide_restart` looks again
+    under it, so a worktree asked for between the two is waited for too, never cut off.
+    Unlike a removal the wait has a limit (`RESTART_MAKE_WAIT_MS`): a fetch or a hook
+    that hangs must not hold remora for ever. After it the restart goes, and the worktree
+    may be there without its terminal. The header and `ctl restart` say what it waits
+    for. A worktree whose tile was closed while git ran is waited for too: git still
+    works in it.
+
 109. **Quitting ends the programs as a restart does** (#180). Quitting (closing the window,
     Ctrl+C to `remora serve`) left the programs to end with remora's process: one that
     left its console on Windows, or ignores SIGHUP elsewhere, ran on unseen, with what
