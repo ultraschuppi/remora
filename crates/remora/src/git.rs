@@ -625,30 +625,34 @@ impl Pr {
 /// say (not installed, not signed in, no network); `Some(None)` when there is no pull request.
 pub fn fetch_pr(dir: &Path) -> Option<Option<Pr>> {
     let rules = PrRules::read(dir);
-    let mut gh = std::process::Command::new("gh");
-    gh.args(["pr", "view", "--json"])
-        .arg(rules.fields())
-        .current_dir(dir)
-        // Never wait for someone to answer a prompt.
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        // No console window flashing up beside remora's own.
-        use std::os::windows::process::CommandExt;
-        gh.creation_flags(0x0800_0000);
-    }
-    let out = gh.output().ok()?;
-    if out.status.success() {
-        let value: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let mut gh = gh_in(dir);
+    gh.args(["pr", "view", "--json"]).arg(rules.fields());
+    let (status, stdout, stderr) = run_within(gh, "gh pr view", Some(GH_LIMIT)).ok()?;
+    if status.success() {
+        let value: Value = serde_json::from_slice(&stdout).ok()?;
         let mut pr = Pr::from_gh_by(&value, &rules);
         if let Some(pr) = pr.as_mut().filter(|pr| pr.state == "merged") {
             pr.deployed = deployed_of(dir, &value, &rules);
         }
         return Some(pr);
     }
-    let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    let said = String::from_utf8_lossy(&stderr).to_lowercase();
     said.contains("no pull requests found").then_some(None)
+}
+
+/// gh, run in `dir` for the repository there: never one named from outside (`GH_REPO`),
+/// never waiting for someone to answer a prompt, no console window beside remora's own.
+fn gh_in(dir: &Path) -> std::process::Command {
+    let mut gh = std::process::Command::new("gh");
+    gh.current_dir(dir)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env_remove("GH_REPO");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        gh.creation_flags(0x0800_0000);
+    }
+    gh
 }
 
 /// How far a merged pull request got on the repository's deploy stages, from
@@ -671,21 +675,15 @@ fn deployed_of(dir: &Path, v: &Value, rules: &PrRules) -> Option<crate::deploy::
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     let mut api = |path: &str| {
-        let mut gh = std::process::Command::new("gh");
-        gh.args(["api", "--hostname", &host, path])
-            .current_dir(dir)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            gh.creation_flags(0x0800_0000);
-        }
-        match gh.output() {
-            Ok(out) if out.status.success() => serde_json::from_slice(&out.stdout)
+        let mut gh = gh_in(dir);
+        gh.args(["api", "--hostname", &host, path]);
+        match run_within(gh, "gh api", Some(GH_LIMIT)) {
+            Ok((status, out, _)) if status.success() => serde_json::from_slice(&out)
                 .map(Api::Json)
                 .unwrap_or(Api::Failed),
-            Ok(out) if String::from_utf8_lossy(&out.stderr).contains("HTTP 404") => Api::NotFound,
+            Ok((_, _, said)) if String::from_utf8_lossy(&said).contains("HTTP 404") => {
+                Api::NotFound
+            }
             _ => Api::Failed,
         }
     };
@@ -715,22 +713,28 @@ pub fn add_worktree(
         .args(["worktree", "add", "-b", branch])
         .arg(dir)
         .args(start)
-        .stdin(std::process::Stdio::null());
+        // A checkout that fetches (a large-file filter) never waits for a password.
+        .env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         git.creation_flags(0x0800_0000);
     }
-    let out = git
-        .output()
-        .map_err(|e| format!("git could not be started: {e}"))?;
-    if out.status.success() {
+    let (status, _, said) = run_within(git, "git worktree add", Some(MAKE_LIMIT))?;
+    if status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr);
+    let said = String::from_utf8_lossy(&said);
     let last = said.lines().last().unwrap_or("git worktree add failed");
     Err(last.trim_start_matches("fatal: ").to_string())
 }
+
+/// How long making a worktree may take: checking out a large repository, and the hooks
+/// it runs, can take minutes. Only a git that hangs reaches it.
+const MAKE_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long fetching origin's main branch may take.
+const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// What a worktree holds that is nowhere else, in words for its tile: `3 uncommitted`,
 /// `2 unpushed`, or both. Unpushed commits count only while `merged` is false: a pull
@@ -739,17 +743,8 @@ pub fn add_worktree(
 /// keep a tile for ever.
 pub fn unfinished(dir: &Path, merged: bool) -> Option<String> {
     let run = |args: &[&str]| -> Option<String> {
-        let mut git = std::process::Command::new("git");
-        git.arg("-C").arg(dir).args(args);
-        git.env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            git.creation_flags(0x0800_0000);
-        }
-        let out = git.output().ok().filter(|o| o.status.success())?;
-        Some(String::from_utf8_lossy(&out.stdout).to_string())
+        let (out, _) = git_run(dir, args, Some(READ_LIMIT)).ok()?;
+        Some(String::from_utf8_lossy(&out).to_string())
     };
     let changed = run(&["status", "--porcelain"])?.lines().count();
     // With nowhere to push to, nothing is unpushed.
@@ -775,30 +770,17 @@ pub fn unfinished(dir: &Path, merged: bool) -> Option<String> {
 /// `origin/HEAD`, else `origin/main` or `origin/master` as they are there. A fetch that
 /// fails is said, never passed over: the user asked for what origin has now.
 pub fn fetch_origin_default(dir: &Path) -> Result<String, String> {
-    let quiet = |args: &[&str]| {
-        let mut git = std::process::Command::new("git");
-        git.arg("-C").arg(dir).args(args);
-        // Never wait for someone to type a password.
-        git.env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            git.creation_flags(0x0800_0000);
-        }
-        git.output()
-    };
+    // Never waits for someone to type a password (`git_ended`).
+    let quiet = |args: &[&str]| git_ended(dir, args, Some(FETCH_LIMIT));
     let named = quiet(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|o| o.0.success())
+        .map(|o| String::from_utf8_lossy(&o.1).trim().to_string())
         .filter(|r| r.starts_with("origin/"));
     let found = named.or_else(|| {
         ["origin/main", "origin/master"]
             .into_iter()
-            .find(|r| {
-                quiet(&["rev-parse", "--verify", "--quiet", r]).is_ok_and(|o| o.status.success())
-            })
+            .find(|r| quiet(&["rev-parse", "--verify", "--quiet", r]).is_ok_and(|o| o.0.success()))
             .map(str::to_string)
     });
     let Some(full) = found else {
@@ -807,10 +789,10 @@ pub fn fetch_origin_default(dir: &Path) -> Result<String, String> {
         );
     };
     let branch = full.trim_start_matches("origin/");
-    let out = quiet(&["fetch", "--quiet", "origin", branch])
-        .map_err(|e| format!("git could not be started: {e}"))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
+    let (status, _, said) = quiet(&["fetch", "--quiet", "origin", branch])
+        .map_err(|e| format!("could not fetch {full}: {e}"))?;
+    if !status.success() {
+        let said = String::from_utf8_lossy(&said);
         let last = said
             .lines()
             .last()
@@ -1078,8 +1060,65 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
 /// worktree, or a link to it, may still work in it (#175 A1).
 pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
     match (resolved(inner)?, resolved(outer)?) {
-        (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
+        (Where::At(inner), Where::At(outer)) => Some(same_within(&inner, &outer)),
         _ => None,
+    }
+}
+
+/// Whether the resolved `inner` is in the resolved `outer`: by how they are written, else
+/// by what the folders are. One path can be written in more ways than resolving makes
+/// alike: on Windows through a network share of this same computer
+/// (`\\localhost\C$\...`), likely also a drive mapped to one or a `subst` drive
+/// (#176). A folder whose identity cannot be read is judged by how it is written alone,
+/// so that working on a real network drive blocks nothing.
+fn same_within(inner: &Path, outer: &Path) -> bool {
+    if inner.starts_with(outer) {
+        return true;
+    }
+    let Some(target) = identity(outer) else {
+        return false;
+    };
+    inner.ancestors().any(|part| identity(part) == Some(target))
+}
+
+/// What a folder is, however it is written: the volume and file number on Windows, the
+/// device and inode on macOS and Linux. None when it cannot be read.
+pub fn identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        // Neither read nor written, so nothing is held against others; a folder needs
+        // backup semantics to be opened at all.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for the call and `info` is a plain struct it fills.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+        if ok == 0 {
+            return None;
+        }
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Some((u64::from(info.dwVolumeSerialNumber), index))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
     }
 }
 
@@ -1088,7 +1127,7 @@ pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
 /// git keeps where it was, and nothing runs there.
 pub fn listed_within(inner: &Path, outer: &Path) -> Option<bool> {
     match (resolved(inner)?, resolved(outer)?) {
-        (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
+        (Where::At(inner), Where::At(outer)) => Some(same_within(&inner, &outer)),
         (Where::Nowhere, Where::At(_)) | (Where::At(_), Where::Nowhere) => Some(false),
         (Where::Nowhere, Where::Nowhere) => None,
     }
@@ -1918,6 +1957,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_folder_is_the_same_however_it_is_written_and_another_is_not() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("git-identity");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a").join("deep")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        let a = identity(&root.join("a"));
+        assert!(a.is_some());
+        assert_eq!(identity(&root.join("a").join("deep").join("..")), a);
+        assert_ne!(identity(&root.join("b")), a);
+        assert_eq!(identity(&root.join("not-there")), None);
+        // Inside by what the folders are, even where the spelling differs.
+        let (a, deep) = (root.join("a"), root.join("a").join("deep"));
+        assert!(same_within(&deep, &a));
+        assert!(!same_within(&root.join("b"), &a));
+        assert!(!same_within(&a, &deep));
+    }
+
+    #[test]
     fn a_program_run_is_never_pointed_at_another_repository_from_outside() {
         // remora started with another repository's GIT_DIR: gh, which runs git, would
         // report that one's pull requests (#175 A2).
@@ -1935,6 +1994,20 @@ pub(crate) mod tests {
             within(&shop, &main.join(".git")) && within(&main.join(".git"), &shop),
             "{said}"
         );
+    }
+
+    #[test]
+    fn every_program_remora_runs_for_git_goes_through_run_within() {
+        // So none of them follows a GIT_DIR, or gh a GH_REPO, that remora was started
+        // with, and none runs without a limit where one is set (#176).
+        let code = include_str!("git.rs");
+        let code = &code[..code.find("pub(crate) mod tests {").unwrap()];
+        assert_eq!(code.matches(".output()").count(), 0);
+        assert_eq!(code.matches(".spawn()").count(), 1, "only in run_within");
+        assert_eq!(code.matches(".status()").count(), 0);
+        let gh = gh_in(Path::new("."));
+        let removed: Vec<_> = gh.get_envs().filter(|(_, v)| v.is_none()).collect();
+        assert_eq!(removed, [(std::ffi::OsStr::new("GH_REPO"), None)]);
     }
 
     #[test]

@@ -1071,6 +1071,40 @@ mod tests {
         let home = where_is(&away, &linked, "in it".into(), "cannot be told".into());
         assert_eq!(home.as_deref(), Some("cannot be told"));
     }
+    #[cfg(windows)]
+    #[test]
+    fn an_agent_that_works_through_a_share_of_this_computer_works_in_it() {
+        // Its folder written as `\\localhost\C$\...`: the same folder, so it is in the
+        // worktree (#176). A folder beside it through the same share is not.
+        let (_, _, linked, _) = board("hub-rm-share");
+        std::fs::create_dir_all(linked.join("src")).unwrap();
+        let local = linked.canonicalize().unwrap();
+        let local = crate::git::shown(&local.to_string_lossy());
+        let (drive, rest) = local.split_once(":\\").expect("a drive path");
+        let shared = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+        if std::fs::metadata(&shared).is_err() {
+            // No administrative share on this computer: nothing to try.
+            eprintln!("{} cannot be reached: skipped", shared.display());
+            return;
+        }
+        let running = crate::hooks::Running {
+            claude: [7].into(),
+            unsure: Default::default(),
+        };
+        let said = claude_reasons(&linked, &[(7, Some(shared.join("src")))], &running);
+        assert_eq!(said, ["Claude Code runs in it, pid 7"]);
+        let home = where_is(&shared.join("src"), &linked, "in".into(), "unknown".into());
+        assert_eq!(home.as_deref(), Some("in"));
+        // The other way round, and a folder that is not there yet.
+        let at = where_is(&linked.join("new"), &shared, "in".into(), "unknown".into());
+        assert_eq!(at.as_deref(), Some("in"));
+        let beside = shared.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&beside).unwrap();
+        assert_eq!(
+            where_is(&beside, &linked, "in".into(), "unknown".into()),
+            None
+        );
+    }
     #[test]
     fn the_word_waits_for_the_walk_and_a_repository_inside_stops_it() {
         let (hub, _, linked, key) = board("hub-rm-walk");

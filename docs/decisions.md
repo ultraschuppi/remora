@@ -1072,3 +1072,19 @@ Calls made by agents while building remora, newest last. One short entry each: w
     counting as no Claude Code. Every program `run_within` starts, gh too, loses the
     variables that point git at another repository, and its pipes count within its
     time limit.
+
+107. **Whether a program works in a worktree is judged by what the folders are, not only
+    how they are written** (#176). The removal plan compared resolved paths, and Windows
+    keeps the network form of a path: Claude Code working through a share of the same
+    computer (`\\localhost\C$\...`) was not counted as inside. Now, when the paths say
+    elsewhere, the folder's file identity (volume and file number on Windows, device and
+    inode on macOS and Linux) is compared with those of the program's folder and its
+    parents (`git::same_within`). A drive mapped to such a share, or a `subst` drive,
+    should be caught the same way (not tried: either changes this computer). An identity that cannot be read changes nothing: the paths
+    decide, so working on a real network drive blocks no removal. A false match could only
+    block a removal, never let one through. With it, every program `git.rs` starts goes
+    through `run_within` (a test checks the source): `fetch_pr`, the deploy `gh api`,
+    `add_worktree`, the tile's `unfinished` and the fetch of origin's main branch no
+    longer follow a `GIT_DIR` or `GH_REPO` remora was started with. Their limits: 30 s
+    for gh and for reads, 2 min for the fetch, 10 min to make a worktree (a large
+    checkout and its hooks), so only a git that hangs reaches them.
