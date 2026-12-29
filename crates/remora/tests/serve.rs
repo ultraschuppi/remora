@@ -224,3 +224,60 @@ fn auto_update_is_off_until_turned_on_and_keeps_other_settings() {
     assert_eq!(read()["auto_update"], false);
     assert!(!run("maybe").0);
 }
+
+/// The port in the state folder's instance note.
+fn instance_port(state: &std::path::Path) -> Option<u64> {
+    let text = std::fs::read_to_string(state.join("instance.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v["port"].as_u64()
+}
+
+#[test]
+fn restart_on_a_fixed_port_comes_back_on_that_port() {
+    // On a computer nobody sits at, a restart must not lose remora or its address (#172).
+    let state = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-port");
+    let _ = std::fs::remove_dir_all(&state);
+    let _stop = StopOnDrop(state.clone());
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve", "--port", &port.to_string()])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let old = instance_pid(&state).unwrap();
+    assert_eq!(instance_port(&state), Some(port as u64));
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
+
+    let (ok, said) = ctl(&state, &["restart"]);
+    assert!(ok, "{said}");
+    wait_until("the first remora ended", || {
+        first.try_wait().unwrap().is_some()
+    });
+    wait_until("a new remora registered", || {
+        instance_pid(&state).is_some_and(|pid| pid != old)
+    });
+    assert_eq!(instance_port(&state), Some(port as u64));
+    let (ok, list) = ctl(&state, &["list"]);
+    assert!(ok, "{list}");
+    let id = list.split_whitespace().next().unwrap().to_string();
+    assert!(list.contains("idle") || list.contains("working"), "{list}");
+
+    let (ok, said) = ctl(&state, &["close", &id]);
+    assert!(ok, "{said}");
+    wait_until("the new remora ended", || {
+        !state.join("instance.json").exists()
+    });
+}
