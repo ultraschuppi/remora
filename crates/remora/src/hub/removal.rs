@@ -298,7 +298,14 @@ impl Hub {
         });
         drop(held);
         // A scenario's plan: as stated, sizes and all, and no git.
-        let staged = self.staged_removals.lock().unwrap().get(dir).cloned();
+        // By the folder as the file system has it: the board's key is resolved, the
+        // scenario's folder written (on macOS `/home` is a link).
+        let staged = self
+            .staged_removals
+            .lock()
+            .unwrap()
+            .get(&super::real(dir))
+            .cloned();
         if let Some((plan, sizes)) = staged {
             let mut held = self.removal.lock().unwrap();
             if let Some(r) = held.as_mut() {
@@ -320,7 +327,7 @@ impl Hub {
 
     /// A plan a scenario states for a worktree, used when its plan opens (`removal`).
     pub fn stage_removal(&self, plan: Plan, sizes: Sizes) {
-        let dir = plan.dir.clone();
+        let dir = super::real(&plan.dir);
         self.staged_removals
             .lock()
             .unwrap()
@@ -1143,6 +1150,43 @@ mod tests {
             .unwrap_err();
         assert!(stale.contains("cannot go"), "{stale}");
         assert!(inner.join(".git").exists());
+    }
+
+    #[test]
+    fn a_staged_plan_is_found_whichever_way_its_folder_is_reached() {
+        // A scenario writes its folders as `/home/me/...`; on macOS `/home` is a link, and
+        // the board's key is the resolved folder. A link here shows it on every system.
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hub-rm-staged-link");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        crate::git::tests::link_to(&root.join("real"), &root.join("alias"));
+        let written = root.join("alias").join("shop-wt").join("reports");
+        let hub = Hub::new(Clock::real(), || {});
+        hub.add_dormant(&written, None);
+        let key = hub.list()[0].group().key;
+        assert!(!key.contains("alias"), "{key}");
+        let plan = Plan {
+            dir: written.clone(),
+            facts: None,
+            against: vec!["as the scenario says".into()],
+            points: Vec::new(),
+        };
+        let sizes = Sizes {
+            done: true,
+            ..Sizes::default()
+        };
+        hub.stage_removal(plan, sizes);
+        hub.open_removal(Path::new(&key), &key).unwrap();
+        let view = hub.removal_view().unwrap();
+        assert!(
+            view.lines
+                .iter()
+                .any(|(l, _)| l.contains("as the scenario says")),
+            "{:?}",
+            view.lines
+        );
     }
     #[test]
     fn sizes_read_as_people_say_them() {

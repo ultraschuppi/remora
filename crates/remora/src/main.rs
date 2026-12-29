@@ -368,6 +368,8 @@ fn run(a: Args) -> Result<(), String> {
             }
             web.unregister();
             hub.cleanup();
+            // Both ports free before the next remora asks for them (#172).
+            web.close();
             if restart {
                 server::start_successor()?;
             }

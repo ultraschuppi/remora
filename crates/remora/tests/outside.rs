@@ -1084,3 +1084,20 @@ fn a_kept_key_held_by_another_program_for_a_moment_is_still_used() {
     assert_eq!(listen(Some(&dir)).key(), first);
     letting_go.join().unwrap();
 }
+
+#[test]
+fn close_lets_go_of_both_ports_before_it_returns() {
+    // A restart starts the next remora once this one closed: it asks for the same
+    // ports, and finds them taken if they are only freed when this process ends (#172).
+    let dir = state("close");
+    let door = set(&dir);
+    let web = listen(Some(&dir));
+    assert_eq!(web.outside_port(), Some(door));
+    let here = web.port;
+    web.close();
+    assert_eq!(web.outside_port(), None);
+    for port in [here, door] {
+        let again = TcpListener::bind(("127.0.0.1", port));
+        assert!(again.is_ok(), "port {port} still taken: {again:?}");
+    }
+}

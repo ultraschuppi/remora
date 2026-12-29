@@ -1026,6 +1026,19 @@ Calls made by agents while building remora, newest last. One short entry each: w
     file counts only while its pid is Claude Code, as `holder_of` tells it. A plan put in
     place after the word is shown from its top, where its note is.
 
+104. **Before a restart, remora lets go of its ports itself; the next one waits a little
+    for them** (#172). The next remora waited for the state folder's lock, which the old
+    one let go of before its process ended, while its listeners stayed until the very
+    end. So the new one found its port taken and gave up: `remora serve --port` was
+    gone, the window moved to another port and its links broke, and the outside door
+    stayed shut. Now `Web::close` shuts both listeners and returns once their ports are
+    free, before the next remora starts. A remora that a restart started also gives a
+    taken port time, until 5 s after it took the state folder. A port another program
+    holds is still an error, after those 5 s. Later (`remora outside --port` long after
+    a restart), and in a remora started any other way, it is an error at once. Each half
+    alone fixes the case seen. Do not drop one because the other suffices: closing
+    guards what the next one cannot see, and waiting guards a slow end.
+
 105. **The list of worktrees that could go says what could go; only the plan removes**
     (#170 step 2). `Shift+W` lists every worktree of the repositories on the board, on
     the board or not, since most of a full disk is worktrees other tools made. remora

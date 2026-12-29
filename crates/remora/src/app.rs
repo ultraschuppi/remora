@@ -547,6 +547,8 @@ pub fn run(
     hub.cleanup();
     if let Some(web) = web {
         web.unregister();
+        // Both ports free before the next remora asks for them (#172).
+        web.close();
     }
     if restart {
         server::start_successor()?;
