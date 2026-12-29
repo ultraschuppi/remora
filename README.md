@@ -170,7 +170,9 @@ agent, `x` takes it off the board.
 
 **`Shift+D`** shows what removing the worktree would do: its folder, that its branch stays
 with every commit, the last commit, and what goes that git does not have: ignored files
-such as `.env` by name, ignored folders such as `target/` with their size. Anything that
+such as `.env` by name, ignored folders such as `target/` with their size. A long plan
+scrolls (`Up`/`Down`, `Page Up`/`Page Down`, the wheel) and says how many lines are out of
+sight: every name is there to read. Anything that
 would lose work (changed or untracked files, commits on no branch, a terminal or an agent in
 it, a merge under way) is said in red, and then it cannot go. Type `remove` and `Enter`:
 remora checks everything once more and asks git (`git worktree remove`, never `--force`).

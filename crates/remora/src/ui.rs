@@ -864,6 +864,12 @@ pub struct Ui {
     pub elsewhere: Vec<usize>,
     /// The plan to remove a worktree, while it is open (#170). Only the window has one.
     pub removal: Option<crate::board::RemovalView>,
+    /// The first line of that plan the box shows: a long plan scrolls (up/down, the
+    /// wheel, page up/down), and the box says how many lines are above and below.
+    pub removal_top: usize,
+    /// How many plan lines the box had room for when last drawn: a page, and how far
+    /// down it goes.
+    removal_room: std::cell::Cell<usize>,
     /// The browser view without a live connection to remora (#163): the board is hidden,
     /// since its lights may no longer hold, and this says why.
     pub offline: Option<&'static str>,
@@ -908,6 +914,8 @@ impl Ui {
             elsewhere: Vec::new(),
             offline: None,
             removal: None,
+            removal_top: 0,
+            removal_room: std::cell::Cell::new(10),
         }
     }
 
@@ -1460,14 +1468,21 @@ impl Ui {
         let busy = view.and_then(|v| v.busy.clone());
         let ready = view.is_some_and(|v| v.ready);
         let row = m.ch + pad * 0.5;
-        let (bx, by) = (0.0, (h * 0.12).round());
-        // As many plan lines as fit: the line for the word and the keys stay.
-        let room = (((h - by - 2.0 * pad) / row).floor() as usize).saturating_sub(4);
-        let shown = plan.len().min(room);
+        let by = (h * 0.12).round();
+        // Rows for the plan below the word's row. A longer plan scrolls, and a row above
+        // and one below it say how much is out of sight: every name can be read.
+        let rows = (((h - by - 2.0 * pad) / row).floor() as usize)
+            .saturating_sub(3)
+            .max(3);
+        let scrolls = plan.len() > rows;
+        let room = if scrolls { rows - 2 } else { rows };
+        self.removal_room.set(room);
+        let top = self.removal_top.min(plan.len().saturating_sub(room));
+        let end = (top + room).min(plan.len());
+        let body = end - top + 2 * usize::from(scrolls);
         let bw = (m.cw * 96.0 + 2.0 * pad).min(w - 4.0 * pad);
-        let bx = (bx + (w - bw) / 2.0).round();
-        let more = plan.len() - shown;
-        let bh = row * (shown + usize::from(more > 0) + 1) as f32 + 1.5 * pad;
+        let bx = ((w - bw) / 2.0).round();
+        let bh = row * (body + 1) as f32 + 1.5 * pad;
         let b = (2.0 * s).round();
         r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
         r.rect(bx, by, bw, bh, STRIP, 1.0);
@@ -1494,9 +1509,15 @@ impl Ui {
             }
         }
         y += row;
-        for (i, (text, against)) in plan.iter().take(shown).enumerate() {
+        if scrolls {
+            if top > 0 {
+                r.text(bx + pad, y, px, DIM, &format!("{top} more lines above"));
+            }
+            y += row;
+        }
+        for (i, (text, against)) in plan[top..end].iter().enumerate() {
             // The folder first and plain; what is against it stands out.
-            let color = match (*against, i) {
+            let color = match (*against, top + i) {
                 (true, _) => NEED,
                 (_, 0) => TEXT,
                 _ => DIM,
@@ -1504,21 +1525,20 @@ impl Ui {
             r.text(bx + pad, y, px, color, &clip(text, cols));
             y += row;
         }
-        if more > 0 {
-            let said = format!("and {more} more lines: a larger window shows them");
+        let below = plan.len() - end;
+        if scrolls && below > 0 {
+            let said = format!("{below} more lines below: up/down, page up/down or the wheel");
             r.text(bx + pad, y, px, DIM, &said);
-            y += row;
         }
-        if busy.is_some() {
-            y += row;
-            r.text(
-                bx + pad,
-                y,
-                px,
-                DIM,
-                "esc closes this; what git did is said when it is done",
-            );
-        }
+    }
+
+    /// Moves the plan to remove a worktree `by` lines (down when positive), as far as
+    /// there is more to show.
+    fn scroll_removal(&mut self, by: i32) {
+        let len = self.removal.as_ref().map_or(0, |v| v.lines.len());
+        let last = len.saturating_sub(self.removal_room.get().max(1));
+        let top = (self.removal_top as i64 + i64::from(by)).clamp(0, last as i64);
+        self.removal_top = top as usize;
     }
 
     /// The line the user types into, over whatever is shown: to find a terminal, or to
@@ -2686,6 +2706,12 @@ impl Ui {
                     self.input = None;
                     return Effect::CancelRemove;
                 }
+                Cmd::Up => self.scroll_removal(-1),
+                Cmd::Down => self.scroll_removal(1),
+                Cmd::Scroll(pages) => {
+                    let page = self.removal_room.get().max(1) as i32;
+                    self.scroll_removal(-pages * page)
+                }
                 _ => {}
             }
             return Effect::None;
@@ -2981,6 +3007,7 @@ impl Ui {
                     model: 0,
                     base: Base::Here,
                 });
+                self.removal_top = 0;
                 return Effect::Remove(self.cursor);
             }
             Cmd::NewWork => {

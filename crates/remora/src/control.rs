@@ -245,6 +245,21 @@ impl Control {
 
     /// The terminal the mouse wheel turns at this point, in whichever view it is in,
     /// and the cell under the point.
+    /// The wheel turned `lines` (up when positive) with the mouse at `x`, `y`: the plan to
+    /// remove a worktree scrolls while it is open, else the terminal under the mouse.
+    pub fn wheel(&mut self, x: f32, y: f32, w: f32, h: f32, lines: i32) {
+        if self.ui.input.as_ref().is_some_and(|i| i.remove) {
+            let step = if lines > 0 { Cmd::Up } else { Cmd::Down };
+            for _ in 0..lines.unsigned_abs() {
+                self.apply(step, w, h);
+            }
+            return;
+        }
+        if let Some((session, cell)) = self.wheel_at(x, y, w) {
+            session.wheel(lines, cell);
+        }
+    }
+
     pub fn wheel_at(&self, x: f32, y: f32, w: f32) -> Option<(Arc<Session>, (u16, u16))> {
         let (k, (vx, _)) = self.view_at(x, w)?;
         let ui = self.view(k);
@@ -1945,6 +1960,44 @@ worktree spare spike/search
         assert_eq!(ctl.ui.others.len(), 1);
     }
 
+    #[test]
+    fn a_long_plan_names_every_file_and_scrolls_with_keys_and_the_wheel() {
+        let mut text = String::from("worktree reports feat/reports\n");
+        for i in 1..=12 {
+            text.push_str(&format!("removal reports file logs/run-{i:02}.log\n"));
+        }
+        text.push_str("removal reports file web/.env\nremoval reports total 4096\n");
+        let hub = Hub::new(Clock::fixed(), || {});
+        let _player = Scenario::parse(&text).unwrap().start(&hub);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        run(&mut ctl, "remove");
+        ctl.refresh();
+        let lines: Vec<String> = ctl
+            .ui
+            .removal
+            .clone()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
+        // No name is left out for being one of many: .env is the thirteenth file.
+        assert!(lines.contains(&"  web/.env".to_string()), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("not shown")), "{lines:?}");
+        // As far down as there is more to show, and no further.
+        run(&mut ctl, &"down ".repeat(40));
+        let last = ctl.ui.removal_top;
+        assert!(last > 0 && last < lines.len());
+        run(&mut ctl, "down");
+        assert_eq!(ctl.ui.removal_top, last);
+        // The wheel, up three lines; Page Up to the top.
+        ctl.wheel(0.0, 0.0, W, H, 3);
+        assert_eq!(ctl.ui.removal_top, last - 3);
+        ctl.apply(Cmd::Scroll(5), W, H);
+        assert_eq!(ctl.ui.removal_top, 0);
+        // The line is still open, and nothing was typed into it.
+        assert_eq!(ctl.ui.input.as_ref().map(|i| i.text.as_str()), Some(""));
+    }
     #[test]
     fn shift_d_opens_a_plan_the_word_removes_and_escape_keeps_the_worktree() {
         use crate::git::tests::{real_repo, run_git};

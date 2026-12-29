@@ -35,3 +35,23 @@ removal checkout against 3 changed or untracked files
 removal checkout against agent runs outside remora, pid 4242
 removal checkout file .env.local
 removal checkout total 48234496
+
+# A long plan scrolls, and every name can be read: twelve logs, then web/.env.
+# Image:    remora shot --scenario scenarios/removing.scn --at 12000 --size 1280x560 --do "right right right right remove down down down down" --out long.png
+worktree reports feat/reports
+removal reports last 5d1a7e0 2 weekly totals by shop
+removal reports file logs/run-01.log
+removal reports file logs/run-02.log
+removal reports file logs/run-03.log
+removal reports file logs/run-04.log
+removal reports file logs/run-05.log
+removal reports file logs/run-06.log
+removal reports file logs/run-07.log
+removal reports file logs/run-08.log
+removal reports file logs/run-09.log
+removal reports file logs/run-10.log
+removal reports file logs/run-11.log
+removal reports file logs/run-12.log
+removal reports file web/.env
+removal reports folder target/ 1288490188
+removal reports total 1342177280

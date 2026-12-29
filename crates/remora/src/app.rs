@@ -385,10 +385,9 @@ impl ApplicationHandler<()> for App {
                 };
                 let lines = lines.round() as i32;
                 // The terminal under the mouse turns, in whichever view it is.
-                let (x, y, w) = (self.mouse.0, self.mouse.1, self.size().0);
-                if let Some((session, cell)) = self.ctl.wheel_at(x, y, w) {
-                    session.wheel(lines, cell);
-                }
+                let (x, y) = self.mouse;
+                let (w, h) = self.size();
+                self.ctl.wheel(x, y, w, h, lines);
                 self.redraw();
             }
             WindowEvent::Ime(ime) => {

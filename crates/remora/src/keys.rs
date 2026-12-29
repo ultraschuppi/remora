@@ -98,6 +98,9 @@ pub fn line_cmd(key: &Key, shift: bool) -> Cmd {
         Key::Named(NamedKey::Backspace) => Cmd::Erase,
         Key::Named(NamedKey::ArrowUp) => Cmd::Up,
         Key::Named(NamedKey::ArrowDown | NamedKey::Tab) => Cmd::Down,
+        // A page of a long list: the plan to remove a worktree.
+        Key::Named(NamedKey::PageUp) => Cmd::Scroll(1),
+        Key::Named(NamedKey::PageDown) => Cmd::Scroll(-1),
         Key::Named(NamedKey::Space) => Cmd::Char(' '),
         Key::Character(s) => s.chars().next().map_or(Cmd::Other, Cmd::Char),
         _ => Cmd::Other,

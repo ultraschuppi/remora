@@ -380,7 +380,8 @@ impl Hub {
             Step::Planned(plan) => {
                 let sizes = r.sizes.lock().unwrap().clone();
                 let reading = !r.stop.load(Ordering::Relaxed) && !sizes.done;
-                lines.extend(plan_lines(plan, &sizes, reading, false));
+                // Every name: the box scrolls, and no name is guessed to matter less.
+                lines.extend(plan_lines(plan, &sizes, reading, true));
                 // The word waits for the walk: a repository of its own may be inside.
                 let busy = (plan.can_go() && !sizes.done).then(|| {
                     let ms = r.walked.elapsed().as_millis() as u64;

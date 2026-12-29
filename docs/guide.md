@@ -134,6 +134,8 @@ pauses it, and the header says why. It never switches a branch.
   Sizes say what the folder holds, not what removing frees: on macOS and Linux they count
   blocks on disk, on Windows file sizes. They are read only while the plan is open; until
   then a folder says `reading…`, and `at least` when part of it could not be opened.
+  Every name is listed; a plan longer than the window scrolls with `Up`/`Down`, `Page
+  Up`/`Page Down` and the wheel, and says how many lines are above and below.
 
   It cannot go while it is the main worktree or the folder remora started in; while a
   terminal of remora's works in it, or Claude Code runs in it anywhere on this computer
