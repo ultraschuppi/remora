@@ -3,6 +3,7 @@
 //! own files, so no git program is needed; pull requests come from the `gh` command, when
 //! it is installed and signed in.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -827,8 +828,9 @@ pub fn fetch_origin_default(dir: &Path) -> Result<String, String> {
 /// How long a git command that only reads may take while a removal is planned.
 pub const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// What git is never told from outside while it checks or removes a worktree: these
-/// would make it look at another repository, index or work tree than the one named.
+/// What git, and gh which runs git, is never told from outside: these would make it look
+/// at another repository, index or work tree than the one named. `run_within` leaves them
+/// out for every program it runs (#175 A2).
 const FOREIGN_GIT: [&str; 6] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -848,12 +850,7 @@ fn git_ended(
     args: &[&str],
     limit: Option<std::time::Duration>,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
-    use std::io::Read;
-    use std::process::Stdio;
     let mut git = std::process::Command::new("git");
-    for var in FOREIGN_GIT {
-        git.env_remove(var);
-    }
     git.arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false", "-c", "core.safecrlf=false"])
@@ -861,28 +858,52 @@ fn git_ended(
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         // Reading the status must not write git's files (an index refresh).
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("GIT_OPTIONAL_LOCKS", "0");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         git.creation_flags(0x0800_0000);
     }
-    let what = args.first().copied().unwrap_or("git");
-    let mut child = git
-        .spawn()
-        .map_err(|e| format!("git could not be started: {e}"))?;
-    // A pipe that cannot be read to its end is no answer, never an empty one.
+    let what = format!("git {}", args.first().copied().unwrap_or(""));
+    run_within(git, what.trim(), limit)
+}
+
+/// Runs a program to its end, or until `limit`: then it is stopped and that is the
+/// error. `what` names it in the errors (`git status`, `gh pr list`). Both pipes are read
+/// as it runs, so a long answer never stops it.
+fn run_within(
+    mut command: std::process::Command,
+    what: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    for var in FOREIGN_GIT {
+        command.env_remove(var);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let program = what.split(' ').next().unwrap_or(what);
+    let mut child = command.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} is not installed"),
+        _ => format!("{program} could not be started: {e}"),
+    })?;
+    // A pipe that cannot be read to its end is no answer, never an empty one. Read on a
+    // thread of its own, which says when it is done: a program that left a pipe open to
+    // something it started keeps that thread, not the caller.
     let take = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let (done, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                pipe.read_to_end(&mut bytes)?;
-            }
-            Ok(bytes)
-        })
+            let read = match pipe {
+                Some(mut pipe) => pipe.read_to_end(&mut bytes).map(|_| bytes),
+                None => Ok(bytes),
+            };
+            let _ = done.send(read);
+        });
+        got
     };
     let out = take(
         child
@@ -904,21 +925,25 @@ fn git_ended(
                 let _ = child.kill();
                 let _ = child.wait();
                 let secs = limit.map_or(0, |l| l.as_secs());
-                return Err(format!("git {what} did not answer within {secs} s"));
+                return Err(format!("{what} did not answer within {secs} s"));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Err(e) => return Err(format!("git {what} could not be waited for: {e}")),
+            Err(e) => return Err(format!("{what} could not be waited for: {e}")),
         }
     };
-    let unread = |e: String| format!("what git {what} said could not be read: {e}");
-    let out = out
-        .join()
-        .map_err(|_| unread("the reader stopped".into()))?
-        .map_err(|e| unread(e.to_string()))?;
-    let said = err
-        .join()
-        .map_err(|_| unread("the reader stopped".into()))?
-        .map_err(|e| unread(e.to_string()))?;
+    // Its pipes within what is left of the limit: they can outlive it (#175 B1).
+    let unread = |e: String| format!("what {what} said could not be read: {e}");
+    let read = |got: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        let read = match limit {
+            Some(l) => got
+                .recv_timeout(l.saturating_sub(start.elapsed()))
+                .map_err(|_| unread(format!("it was still open after {} s", l.as_secs()))),
+            None => got.recv().map_err(|_| unread("the reader stopped".into())),
+        };
+        read?.map_err(|e| unread(e.to_string()))
+    };
+    let out = read(out)?;
+    let said = read(err)?;
     Ok((status, out, said))
 }
 
@@ -1048,19 +1073,43 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
 /// Whether `inner` is in `outer` for a removal's checks. A path that is not there is
 /// judged by where it would be: a worktree whose folder was deleted, or a terminal's,
 /// loses nothing and blocks nothing elsewhere (#171). None when a path is there and
-/// cannot be resolved, or cannot be looked at: the caller counts that against.
+/// cannot be resolved, or cannot be looked at: the caller counts that against. So is one
+/// on a root that is not there: a program working on a drive that was a `subst` of the
+/// worktree, or a link to it, may still work in it (#175 A1).
 pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
-    let inner = resolved(inner)?;
-    let outer = resolved(outer)?;
-    Some(inner.starts_with(outer))
+    match (resolved(inner)?, resolved(outer)?) {
+        (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
+        _ => None,
+    }
+}
+
+/// The same for a worktree git lists: one on a drive that is not connected lies in no
+/// folder that is there, and blocks no other removal (#171 P1). Only for git's list:
+/// git keeps where it was, and nothing runs there.
+pub fn listed_within(inner: &Path, outer: &Path) -> Option<bool> {
+    match (resolved(inner)?, resolved(outer)?) {
+        (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
+        (Where::Nowhere, Where::At(_)) | (Where::At(_), Where::Nowhere) => Some(false),
+        (Where::Nowhere, Where::Nowhere) => None,
+    }
+}
+
+/// Where a path is, for `surely_within`.
+enum Where {
+    /// Resolved; the part that is not there as written.
+    At(PathBuf),
+    /// Not even its root is there, such as a drive that is not connected (#171 P1).
+    Nowhere,
 }
 
 /// `path` as it is on disk; where it is not there, its nearest parent that is, with the
 /// rest as written. None on any other error, or for a path that climbs (`..`) where
 /// nothing is.
-fn resolved(path: &Path) -> Option<PathBuf> {
+fn resolved(path: &Path) -> Option<Where> {
     match path.canonicalize() {
-        Ok(real) => Some(real),
+        Ok(real) => Some(Where::At(real)),
+        // A root that cannot be looked at: nothing of it is there.
+        Err(_) if path.parent().is_none() && path.is_absolute() => Some(Where::Nowhere),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // A link that points nowhere is there: it cannot be resolved.
             if std::fs::symlink_metadata(path).is_ok() {
@@ -1070,7 +1119,10 @@ fn resolved(path: &Path) -> Option<PathBuf> {
             if name == ".." {
                 return None;
             }
-            Some(resolved(path.parent()?)?.join(name))
+            match resolved(path.parent()?)? {
+                Where::At(parent) => Some(Where::At(parent.join(name))),
+                Where::Nowhere => Some(Where::Nowhere),
+            }
         }
         Err(_) => None,
     }
@@ -1178,7 +1230,7 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
     }
     for other in listed.iter().filter(|l| l.path != me.path) {
         // One that cannot be resolved may be inside: no.
-        match surely_within(Path::new(&other.path), &real) {
+        match listed_within(Path::new(&other.path), &real) {
             Some(false) => {}
             Some(true) => against.push(format!("another worktree is inside it: {}", other.path)),
             None => against.push(format!("another worktree may be inside it: {}", other.path)),
@@ -1533,6 +1585,247 @@ fn on_disk(meta: &std::fs::Metadata) -> u64 {
     meta.len()
 }
 
+/// The repository `dir` belongs to, by git's own folder for it: the same for each of its
+/// worktrees. Read from the disk; no git runs.
+pub fn repository_of(dir: &Path) -> Option<PathBuf> {
+    let common = common_dir(git_dir(&worktree_of(dir)?)?);
+    Some(common.canonicalize().unwrap_or(common))
+}
+
+/// What the list of worktrees that could go reads of one (#170 step 2): a few quick
+/// questions to git, never a walk through the folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Glance {
+    /// When its last commit was made, in seconds since 1970.
+    pub commit: u64,
+    /// Changed, new or deleted files git sees (ignored ones are not counted).
+    pub changed: usize,
+    /// When a changed file git has was last written, the newest of them. A refreshed
+    /// index never counts: only the files themselves.
+    pub touched: Option<u64>,
+    /// Commits on no branch, remote branch or tag, while HEAD is detached.
+    pub lost: usize,
+}
+
+/// Reads the `Glance` of the worktree at `dir`. Any error of git's is an error.
+pub fn glance(dir: &Path, detached: bool) -> Result<Glance, String> {
+    let read = |args: &[&str]| git_read(dir, args);
+    let commit = String::from_utf8_lossy(&read(&["log", "-1", "--format=%ct", "HEAD"])?)
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "git log gave no time".to_string())?;
+    let status = read(&["status", "--porcelain=v1", "-z", "--untracked-files=normal"])?;
+    let (mut changed, mut touched) = (0, None::<u64>);
+    let mut fields = status.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        if field.len() < 4 {
+            return Err("git status said something not understood".into());
+        }
+        changed += 1;
+        let (xy, path) = (&field[..2], &field[3..]);
+        // A rename or a copy names where it came from next.
+        if xy.contains(&b'R') || xy.contains(&b'C') {
+            fields.next();
+        }
+        if xy == b"??" {
+            continue;
+        }
+        let when = std::fs::metadata(dir.join(String::from_utf8_lossy(path).as_ref()))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        touched = touched.max(when);
+    }
+    let lost = match detached {
+        false => 0,
+        true => {
+            let not = ["--not", "--branches", "--remotes", "--tags"];
+            let args = [&["rev-list", "--count", "HEAD"][..], &not[..]].concat();
+            String::from_utf8_lossy(&read(&args)?)
+                .trim()
+                .parse()
+                .map_err(|_| "git rev-list gave no count".to_string())?
+        }
+    };
+    Ok(Glance {
+        commit,
+        changed,
+        touched,
+        lost,
+    })
+}
+
+/// A branch's pull request, as the list of worktrees shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrMark {
+    pub number: u64,
+    /// `open`, `merged` or `closed`.
+    pub state: String,
+}
+
+/// The pull requests of a repository, as the list of worktrees needs them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prs {
+    /// No remote of it is on GitHub: there is no pull request to ask for.
+    NoGitHub,
+    /// By branch: an open one wins over others of the same branch, then the newest.
+    Known(HashMap<String, PrMark>),
+    /// A remote may be on GitHub, and gh cannot say: why.
+    Unknown(String),
+}
+
+/// How long gh may take for one list of pull requests.
+const GH_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The most pull requests gh is asked for at once. A full page may leave one out.
+const PR_PAGE: usize = 1000;
+
+/// The pull requests of the repository whose worktree `main` is: gh asked for the open
+/// ones on their own, then for all, each within `GH_LIMIT`. Only when a remote may be on
+/// GitHub (`maybe_github`); gh's own word that none is counts too.
+pub fn prs_by_branch(main: &Path) -> Prs {
+    prs_asking(main, "gh")
+}
+
+/// The same, with `gh` the program to ask.
+fn prs_asking(main: &Path, gh: &str) -> Prs {
+    let remotes = match git_read(main, &["config", "--get-regexp", r"^remote\..*\.url$"]) {
+        Ok(out) => String::from_utf8_lossy(&out).to_string(),
+        // Exit 1 with nothing said: no remote at all.
+        Err(e) if e.contains("config failed") => String::new(),
+        Err(e) => return Prs::Unknown(e),
+    };
+    let hosts = gh_hosts();
+    let urls = remotes
+        .lines()
+        .filter_map(|l| l.split_once(' ').map(|(_, u)| u.trim()));
+    if !urls.into_iter().any(|u| maybe_github(u, &hosts)) {
+        return Prs::NoGitHub;
+    }
+    let ask = |state: &str| -> Result<Vec<Value>, Option<String>> {
+        let mut gh = std::process::Command::new(gh);
+        gh.args(["pr", "list", "--state", state, "--limit"])
+            .arg(PR_PAGE.to_string())
+            .args(["--json", "number,state,headRefName"])
+            .current_dir(main)
+            // The repository is the one `main` is, never one named from outside.
+            .env_remove("GH_REPO")
+            .env("GH_PROMPT_DISABLED", "1");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            gh.creation_flags(0x0800_0000);
+        }
+        let (status, out, said) = run_within(gh, "gh pr list", Some(GH_LIMIT)).map_err(Some)?;
+        if !status.success() {
+            let said = String::from_utf8_lossy(&said);
+            let lower = said.to_lowercase();
+            // gh's own word that no remote is on a GitHub it knows: nothing to ask for.
+            if lower.contains("no git remotes found") || lower.contains("known github host") {
+                return Err(None);
+            }
+            let line = said.lines().map(str::trim).find(|l| !l.is_empty());
+            return Err(Some(format!("gh pr list: {}", line.unwrap_or("failed"))));
+        }
+        serde_json::from_slice(&out).map_err(|_| Some("gh pr list answered something else".into()))
+    };
+    let open = match ask("open") {
+        Ok(open) => open,
+        Err(None) => return Prs::NoGitHub,
+        Err(Some(why)) => return Prs::Unknown(why),
+    };
+    // The rest only says how each branch's ended; open is what counts.
+    let all = ask("all").unwrap_or_default();
+    prs_of(&open, &all)
+}
+
+/// The pull requests by branch, from gh's open ones and all of them. A full page of open
+/// ones may leave one out: then it cannot be told.
+fn prs_of(open: &[Value], all: &[Value]) -> Prs {
+    if open.len() >= PR_PAGE {
+        return Prs::Unknown(format!("there are {PR_PAGE} or more open pull requests"));
+    }
+    let mut by = HashMap::<String, PrMark>::new();
+    for pr in all.iter().chain(open) {
+        let (Some(branch), Some(number), Some(state)) = (
+            pr["headRefName"].as_str(),
+            pr["number"].as_u64(),
+            pr["state"].as_str(),
+        ) else {
+            return Prs::Unknown("gh pr list answered something else".into());
+        };
+        let mark = PrMark {
+            number,
+            state: state.to_lowercase(),
+        };
+        let better = |old: &PrMark| {
+            let open = |m: &PrMark| m.state == "open";
+            (open(&mark), mark.number) > (open(old), old.number)
+        };
+        if by.get(branch).is_none_or(better) {
+            by.insert(branch.to_string(), mark);
+        }
+    }
+    Prs::Known(by)
+}
+
+/// Whether the remote at `url` may be on GitHub: github.com and its like, a host gh is
+/// signed in to (`hosts`, GitHub Enterprise among them), or a name that is no host name
+/// (an ssh alias, which gh resolves). Not a folder, and not another host by name.
+fn maybe_github(url: &str, hosts: &[String]) -> bool {
+    let rest = match url.split_once("://") {
+        Some(("file", _)) => return false,
+        Some((_, rest)) => rest,
+        // `user@host:path`, or a folder (`C:/x`, `/x`, `../x`).
+        None => match url.split_once(':') {
+            Some((host, _)) if host.len() > 1 && !host.contains(['/', '\\']) => url,
+            _ => return false,
+        },
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host).to_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    !host.contains('.')
+        || host.contains("github")
+        || host.ends_with("ghe.com")
+        || hosts.iter().any(|h| h.eq_ignore_ascii_case(&host))
+}
+
+/// The hosts gh knows: `GH_HOST` and those in its `hosts.yml`.
+fn gh_hosts() -> Vec<String> {
+    let mut hosts: Vec<String> = std::env::var("GH_HOST").into_iter().collect();
+    let dir = std::env::var_os("GH_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            if cfg!(windows) {
+                Some(PathBuf::from(std::env::var_os("APPDATA")?).join("GitHub CLI"))
+            } else if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+                Some(PathBuf::from(xdg).join("gh"))
+            } else {
+                Some(
+                    PathBuf::from(std::env::var_os("HOME")?)
+                        .join(".config")
+                        .join("gh"),
+                )
+            }
+        });
+    if let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join("hosts.yml")).ok()) {
+        // Its hosts are its keys at the top: `github.example.com:`.
+        for line in text.lines() {
+            if let Some(host) = line
+                .strip_suffix(':')
+                .filter(|h| !h.starts_with([' ', '\t', '#']))
+            {
+                hosts.push(host.trim_matches('"').to_string());
+            }
+        }
+    }
+    hosts
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1559,6 +1852,128 @@ pub(crate) mod tests {
     /// A real repository made by git, with one linked worktree on branch `feat/fix`, in
     /// `<test folder>/<name>`. The repository ignores `.env` and `target/`. Its main
     /// worktree and the linked one, spelled as made (a canonical path on Windows starts
+
+    #[test]
+    fn only_a_remote_that_may_be_on_github_has_pull_requests_to_ask_for() {
+        let known = vec!["git.example.com".to_string()];
+        let may = |url: &str| maybe_github(url, &known);
+        // GitHub, its Enterprise hosts by name, and a host gh is signed in to.
+        assert!(may("https://github.com/me/shop.git"));
+        assert!(may("git@github.com:me/shop.git"));
+        assert!(may("ssh://git@github.com:22/me/shop.git"));
+        assert!(may("https://github.example.com/me/shop"));
+        assert!(may("https://example.ghe.com/me/shop"));
+        assert!(may("https://git.example.com/me/shop"));
+        assert!(may("me@GIT.example.com:me/shop"));
+        // An ssh alias: gh resolves it, so gh is asked.
+        assert!(may("work:me/shop.git"));
+        // Another host by name, and folders, are not.
+        assert!(!may("https://gitlab.example.com/me/shop.git"));
+        assert!(!may("git@gitlab.example.com:me/shop.git"));
+        assert!(!may("file:///srv/git/shop.git"));
+        assert!(!may("/srv/git/shop.git"));
+        assert!(!may("../shop.git"));
+        assert!(!may("C:/git/shop.git"));
+        assert!(!may(r"C:\git\shop.git"));
+    }
+
+    #[test]
+    fn without_a_remote_on_github_gh_is_not_asked() {
+        // A gh that is not there: asked, it would make the answer "cannot be told".
+        let gh = "no-such-gh-anywhere";
+        let (dir, _) = real_repo("prs-no-github");
+        assert_eq!(prs_asking(&dir, gh), Prs::NoGitHub);
+        let gitlab = "https://gitlab.example.com/me/shop.git";
+        run_git(&dir, &["remote", "add", "origin", gitlab]);
+        assert_eq!(prs_asking(&dir, gh), Prs::NoGitHub);
+        // A remote that may be on GitHub: asked, and gh not being there is said.
+        run_git(&dir, &["remote", "add", "up", "git@github.com:me/shop.git"]);
+        assert_eq!(
+            prs_asking(&dir, gh),
+            Prs::Unknown("gh is not installed".into())
+        );
+    }
+
+    #[test]
+    fn open_pull_requests_win_and_a_full_page_of_them_cannot_be_told() {
+        let pr = |n: u64, state: &str, branch: &str| json!({"number": n, "state": state, "headRefName": branch});
+        let open = [pr(7, "OPEN", "fix")];
+        let all = [
+            pr(9, "MERGED", "fix"),
+            pr(3, "CLOSED", "old"),
+            pr(7, "OPEN", "fix"),
+        ];
+        let Prs::Known(by) = prs_of(&open, &all) else {
+            panic!()
+        };
+        assert_eq!(by["fix"].number, 7);
+        assert_eq!(by["old"].state, "closed");
+        // Open ones asked for on their own count even when all of them are too many.
+        let Prs::Known(by) = prs_of(&open, &[]) else {
+            panic!()
+        };
+        assert_eq!(by["fix"].state, "open");
+        let page: Vec<Value> = (0..PR_PAGE as u64).map(|n| pr(n, "OPEN", "b")).collect();
+        assert!(matches!(prs_of(&page, &[]), Prs::Unknown(why) if why.contains("1000")));
+    }
+
+    #[test]
+    fn a_program_run_is_never_pointed_at_another_repository_from_outside() {
+        // remora started with another repository's GIT_DIR: gh, which runs git, would
+        // report that one's pull requests (#175 A2).
+        let (main, _) = real_repo("run-foreign");
+        let (other, _) = real_repo("run-foreign-other");
+        let mut git = std::process::Command::new("git");
+        git.args(["rev-parse", "--absolute-git-dir"])
+            .current_dir(&main)
+            .env("GIT_DIR", other.join(".git"));
+        let (status, out, _) = run_within(git, "git rev-parse", None).unwrap();
+        assert!(status.success());
+        let said = String::from_utf8_lossy(&out).trim().to_string();
+        let shop = std::path::PathBuf::from(&said);
+        assert!(
+            within(&shop, &main.join(".git")) && within(&main.join(".git"), &shop),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_pipe_left_open_by_what_a_program_started_ends_at_its_limit_too() {
+        // The program ends at once; what it started keeps its output open (#175 B1).
+        #[cfg(windows)]
+        let mut leaves = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        leaves.args(["/c", "start /b ping -n 8 127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut leaves = std::process::Command::new("sh");
+        #[cfg(not(windows))]
+        leaves.args(["-c", "sleep 8 &"]);
+        let asked = std::time::Instant::now();
+        let got = run_within(leaves, "leaves", Some(std::time::Duration::from_secs(1)));
+        let why = got.err().unwrap_or_default();
+        assert!(why.contains("still open after 1 s"), "{why}");
+        assert!(asked.elapsed() < std::time::Duration::from_secs(5));
+    }
+    #[test]
+    fn a_program_that_does_not_answer_is_stopped_at_its_limit() {
+        #[cfg(windows)]
+        let mut slow = std::process::Command::new("ping");
+        #[cfg(windows)]
+        slow.args(["-n", "30", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut slow = std::process::Command::new("sleep");
+        #[cfg(not(windows))]
+        slow.arg("30");
+        let asked = std::time::Instant::now();
+        let got = run_within(slow, "slow one", Some(std::time::Duration::from_secs(1)));
+        assert_eq!(got.unwrap_err(), "slow one did not answer within 1 s");
+        assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+        let missing = std::process::Command::new("no-such-program-anywhere");
+        assert_eq!(
+            run_within(missing, "no-such-program-anywhere x", None).unwrap_err(),
+            "no-such-program-anywhere is not installed"
+        );
+    }
     /// with `\\?\`, which git does not take).
     pub(crate) fn real_repo(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(crate::test_dir()).join(name);
@@ -2091,6 +2506,33 @@ pub(crate) mod tests {
             judged(Some(128), said(), Err("no".into()), Ok(true), || true),
             Removed::Halfway(_)
         ));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_drive_that_is_not_connected_lies_outside_every_folder() {
+        let (main, linked) = real_repo("rm-no-drive");
+        let free = ('D'..='Z')
+            .map(|c| format!("{c}:\\"))
+            .find(|root| !Path::new(root).exists())
+            .expect("a drive letter nothing uses");
+        let gone = Path::new(&free).join("wt").join("fix");
+        assert_eq!(listed_within(&gone, &linked), Some(false));
+        assert_eq!(listed_within(&linked, &gone), Some(false));
+        assert_eq!(listed_within(&gone, &gone), None);
+        // What runs there now may be in it all the same, through a drive that was a
+        // `subst` of it: that cannot be told (#175 A1).
+        assert_eq!(surely_within(&gone, &linked), None);
+        assert_eq!(surely_within(&linked, &gone), None);
+        // A worktree git lists there blocks no other removal (#171 P1).
+        let spelled = gone.to_string_lossy().replace('\\', "/");
+        let admin = main.join(".git").join("worktrees").join("away");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("gitdir"), format!("{spelled}/.git\n")).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/away\n").unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        assert!(run_git(&main, &["worktree", "list"]).contains("away"));
+        assert_eq!(facts(&linked).against, Vec::<String>::new());
     }
 
     /// A repository with one linked worktree, as git lays it out.

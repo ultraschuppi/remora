@@ -578,6 +578,58 @@ pub fn processes_with_args() -> Vec<Proc> {
         .collect()
 }
 
+/// The name Claude Code gives a folder under `projects`: every character that is not a
+/// letter or a digit becomes `-`.
+pub fn project_name(dir: &str) -> String {
+    dir.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// When Claude Code last wrote a conversation, for each folder under `projects`: (its
+/// name there, the newest transcript's time in seconds since 1970). Nothing when there
+/// is no such folder.
+pub fn conversations(projects: &Path) -> Vec<(String, u64)> {
+    let Ok(dirs) = std::fs::read_dir(projects) else {
+        return Vec::new();
+    };
+    let secs = |m: std::fs::Metadata| {
+        m.modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
+    };
+    let mut found = Vec::new();
+    for dir in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        let newest = files
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|x| x == "jsonl"))
+            .filter_map(|f| secs(f.metadata().ok()?))
+            .max();
+        if let Some(newest) = newest {
+            found.push((dir.file_name().to_string_lossy().to_string(), newest));
+        }
+    }
+    found
+}
+
+/// The newest conversation of Claude Code in `dir` or a folder inside it. A folder whose
+/// name only begins the same (`fix` and `fix2`) counts too: that makes a worktree look
+/// busier, never idler.
+pub fn last_conversation(dir: &str, all: &[(String, u64)]) -> Option<u64> {
+    let name = project_name(dir.trim_end_matches(['/', '\\']));
+    all.iter()
+        .filter(|(n, _)| {
+            n.strip_prefix(&name)
+                .is_some_and(|r| r.is_empty() || r.starts_with('-'))
+        })
+        .map(|(_, t)| *t)
+        .max()
+}
 /// Every `sessions/PID.json` Claude Code keeps: (the pid it names, its conversation).
 pub fn session_files(sessions: &Path) -> Vec<(u32, String)> {
     let Ok(dir) = std::fs::read_dir(sessions) else {
@@ -634,12 +686,31 @@ pub fn claude_folders(sessions: &Path) -> Result<Vec<(u32, Option<PathBuf>)>, St
 /// The pids of the processes that are Claude Code now, by the test `holder_of` uses: a
 /// session file whose pid now belongs to another program says nothing (#171 N5). An
 /// error when the processes cannot be read.
-pub fn claude_pids() -> Result<std::collections::HashSet<u32>, String> {
+pub fn claude_pids() -> Result<Running, String> {
     let all = processes_with_args();
     if all.is_empty() {
         return Err("the running processes cannot be read".into());
     }
-    Ok(all.iter().filter(|p| is_claude(p)).map(|p| p.pid).collect())
+    let mut running = Running::default();
+    for p in &all {
+        match (is_claude(p), p.args.is_empty()) {
+            (true, _) => running.claude.insert(p.pid),
+            // Its arguments cannot be read: it may be Claude Code (#171 P2).
+            (false, true) => running.unsure.insert(p.pid),
+            (false, false) => false,
+        };
+    }
+    Ok(running)
+}
+
+/// The processes that run now, as `claude_pids` tells them.
+#[derive(Clone, Debug, Default)]
+pub struct Running {
+    /// Claude Code, by name or arguments.
+    pub claude: std::collections::HashSet<u32>,
+    /// Not Claude Code by name, and its arguments cannot be read: whether it is cannot
+    /// be told.
+    pub unsure: std::collections::HashSet<u32>,
 }
 
 /// Whether a process is Claude Code, by its name or its arguments.

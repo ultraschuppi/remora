@@ -32,6 +32,11 @@
 //!                           what git would: `last ID DAYS SUBJECT`, `unpushed N`, `file NAME`,
 //!                           `folder NAME BYTES`, `link NAME`, `total BYTES`, `point TEXT`,
 //!                           `against TEXT`; one per line
+//! listed fix | feat/fix | ~/src/shop-wt | 34 d | #41 merged | 2.4 GB | could go
+//!                           a row of the list of worktrees that could go (`W`), instead of
+//!                           what git would say: name, branch, the folder it lives under,
+//!                           idle, pull request, size (`-` for none), then `could go` or the
+//!                           first reason against it
 //! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
 //!                           its branch); find offers it
 //! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
@@ -101,6 +106,8 @@ pub struct Scenario {
     pub making: Vec<(String, String)>,
     /// What a plan to remove a worktree says, by name: `removal NAME WHAT ...`.
     pub removals: Vec<(String, String)>,
+    /// The list of worktrees that could go, row by row: `listed NAME | ... | WHY`.
+    pub listed: Vec<crate::board::WorktreeRow>,
     /// remora's own load, a second each, oldest first: `load CPU MB [PAINT_MS]`.
     pub load: Vec<crate::resources::Bucket>,
     /// Worktrees that came from another: child, parent.
@@ -172,6 +179,7 @@ impl Scenario {
         let mut kept = Vec::new();
         let mut making = Vec::new();
         let mut removals = Vec::new();
+        let mut listed = Vec::new();
         let mut load = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
@@ -260,6 +268,16 @@ impl Scenario {
                     }),
                     _ => return Err(err("expected `load CPU MB [PAINT_MS]`".into())),
                 }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("listed ") {
+                let cells: Vec<&str> = rest.split('|').map(str::trim).collect();
+                let &[name, branch, under, idle, pr, size, why] = cells.as_slice() else {
+                    return Err(err(
+                        "expected `listed NAME | BRANCH | UNDER | IDLE | PR | SIZE | WHY`".into(),
+                    ));
+                };
+                listed.push(listed_row(name, branch, under, idle, pr, size, why));
                 continue;
             }
             if let Some(rest) = line.strip_prefix("removal ") {
@@ -433,6 +451,7 @@ impl Scenario {
             kept,
             making,
             removals,
+            listed,
             load,
             nested,
             update,
@@ -489,6 +508,17 @@ impl Scenario {
                 let (plan, sizes) = staged_removal(&dir, branch.as_deref(), &said);
                 hub.stage_removal(plan, sizes);
             }
+        }
+        if !self.listed.is_empty() {
+            let could = self.listed.iter().filter(|r| r.against.is_none()).count();
+            hub.stage_worktree_list(crate::board::WorktreesView {
+                rows: self.listed.clone(),
+                head: format!(
+                    "{} worktrees in 1 repository: {could} could go",
+                    self.listed.len()
+                ),
+                busy: None,
+            });
         }
         hub.set_others(
             self.others
@@ -581,6 +611,40 @@ impl Player {
     }
 }
 
+/// A row of the list of worktrees that could go, as a scenario states it (`listed`). `-`
+/// is an empty cell. Its folder is where `removal NAME` stages a plan for `shop-wt` names.
+fn listed_row(
+    name: &str,
+    branch: &str,
+    under: &str,
+    idle: &str,
+    pr: &str,
+    size: &str,
+    why: &str,
+) -> crate::board::WorktreeRow {
+    let cell = |c: &str| {
+        if c == "-" {
+            String::new()
+        } else {
+            c.to_string()
+        }
+    };
+    let parent = match under.strip_prefix("~/") {
+        Some(rest) => format!("/home/me/{rest}"),
+        None => format!("/home/me/src/{under}"),
+    };
+    crate::board::WorktreeRow {
+        path: format!("{parent}/{name}"),
+        name: name.to_string(),
+        branch: cell(branch),
+        under: under.to_string(),
+        idle: cell(idle),
+        pr: cell(pr),
+        size: cell(size),
+        against: (why != "could go").then(|| why.to_string()),
+        read: true,
+    }
+}
 /// The plan to remove a worktree that a scenario states (`removal NAME ...`), as if git
 /// had said it: for shots of the plan, which has no real worktree to read.
 fn staged_removal(

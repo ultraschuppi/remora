@@ -146,6 +146,8 @@ pub fn overview_cmd(key: &Key, shift: bool) -> Cmd {
         Key::Named(NamedKey::ArrowDown) => Cmd::Down,
         // Shift+D, never d: removing a worktree is not one letter away from splitting.
         Key::Character(s) if s == "D" => Cmd::Remove,
+        // Shift+W: the list of worktrees that could go; w alone makes a new one.
+        Key::Character(s) if s == "W" => Cmd::Worktrees,
         // Arrows move; `Tab` and `/` stay as second ways to next waiting and find.
         Key::Character(s) => letter_cmd(s).unwrap_or(match s.to_lowercase().as_str() {
             // Only on the board: they act on the selected tile, or answer a question.
@@ -335,6 +337,8 @@ mod tests {
         use winit::keyboard::Key;
         let key = |s: &str| overview_cmd(&Key::Character(s.into()), s != s.to_lowercase());
         assert_eq!(key("D"), Cmd::Remove);
+        assert_eq!(key("W"), Cmd::Worktrees);
+        assert_eq!(key("w"), Cmd::NewWork);
         assert_eq!(key("d"), Cmd::Split);
     }
 

@@ -1381,6 +1381,24 @@ fn ctl(hub: &Arc<Hub>, web: &Web, body: &Value) -> Result<Value, String> {
             let dir = session.dir().map(|d| d.to_string_lossy().to_string());
             Ok(json!({ "id": session.id, "dir": dir, "link": web.link_to_show(session.id) }))
         }
+        // The list of worktrees that could go (#170 step 2): it removes nothing.
+        "worktrees" => {
+            let sizes = body.get("sizes").and_then(Value::as_bool).unwrap_or(false);
+            let under = body.get("under").and_then(Value::as_str);
+            let view = hub.worktrees_for_ctl(sizes);
+            let rows: Vec<Value> = view
+                .rows
+                .iter()
+                .filter(|r| under.is_none_or(|u| r.under.contains(u)))
+                .map(|r| {
+                    json!({
+                        "path": r.path, "name": r.name, "branch": r.branch, "under": r.under,
+                        "idle": r.idle, "pr": r.pr, "size": r.size, "against": r.against,
+                    })
+                })
+                .collect();
+            Ok(json!({ "head": view.head, "worktrees": rows }))
+        }
         // Without a confirm it only says the plan; with the word and the plan's id it
         // removes the worktree if that is still the plan (#170).
         "remove-worktree" => {
@@ -1768,7 +1786,7 @@ pub fn ctl_reach(port: u16, key: &str, body: &Value) -> Result<Value, Unanswered
     // own limit, so its answer says what happened rather than "gone".
     let wait = match body["cmd"].as_str() {
         // Removing a large worktree can take long too.
-        Some("worktree" | "remove-worktree") => 620,
+        Some("worktree" | "remove-worktree" | "worktrees") => 620,
         _ => 10,
     };
     stream

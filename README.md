@@ -160,6 +160,7 @@ hooks, for that run only. Nothing to set up.
 | `x` | `Ctrl+Shift+X` | close the selected terminal; it asks, `y` says yes (an ended one closes at once) |
 | `p` | | choose which worktree the selected one stands under: "No parent" puts it at the top level, "Automatic" undoes your choice |
 | `Shift+D` | | remove the selected worktree from the disk: a plan first, then you type `remove` |
+| `Shift+W` | | the worktrees that could go, of every repository on the board: `Enter` opens the plan for one |
 | `m` | | hide or show the load chart at the end of the bottom line |
 
 Closing the last terminal of a worktree also takes the worktree off the board (not off
@@ -181,6 +182,17 @@ The heading says `removing` with the time. Any other word, or `Esc`, keeps it.
 to do it.
 
 ![the plan to remove a worktree](docs/shots/removing.png)
+
+**`Shift+W`** lists every worktree of the repositories on the board, on the board or not:
+its branch, the folder it lives under, how long nothing happened in it, its pull request
+and its size. One could go when nothing happened for 14 days (no commit, no changed file,
+no Claude Code conversation there) and no pull request is open; those come first, largest
+first. The others say the first reason against them. `Shift+Tab` narrows the list to one
+folder, such as the worktrees an agent tool made inside the checkout. `Enter` opens the plan
+above for the one chosen: nothing goes without it and the word. `remora ctl worktrees` prints
+the same list. remora never tells you about them on its own.
+
+![the list of worktrees that could go](docs/shots/could-go.png)
 
 ## Pull requests and the browser
 
