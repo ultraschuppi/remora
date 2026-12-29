@@ -1138,3 +1138,16 @@ Calls made by agents while building remora, newest last. One short entry each: w
     for a worktree git keeps as `locked initializing`. A worktree that could not be made
     keeps its tile until it is closed, and nobody starts a terminal there; the removal
     plan says it could not be made, not that it is still being made.
+
+108. **A restart waits for a worktree being made, at most 2 minutes** (#179). A restart
+    asked for while git made a worktree went on: the worktree was there afterwards, its
+    terminal and the prompt handed over were not, and `ctl worktree` did not get its
+    answer. Now `start_worktree` notes the folder (`starting`) until its terminal is in
+    the list or it could not be made, and a restart is not due meanwhile, as for a
+    removal. The note is made under the spawn gate and `decide_restart` looks again
+    under it, so a worktree asked for between the two is waited for too, never cut off.
+    Unlike a removal the wait has a limit (`RESTART_MAKE_WAIT_MS`): a fetch or a hook
+    that hangs must not hold remora for ever. After it the restart goes, and the worktree
+    may be there without its terminal. The header and `ctl restart` say what it waits
+    for. A worktree whose tile was closed while git ran is waited for too: git still
+    works in it.

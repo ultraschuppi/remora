@@ -51,7 +51,10 @@ refused with "remora is restarting: try again in a moment", so a script can try 
 Every shell and agent remora said it started is back after the restart. A terminal
 started with a command (`remora ctl new -- PROGRAM`, or the program of
 `remora serve -- PROGRAM`) is ended and not run again. A restart that waits
-(`--when-idle`, or for git to remove a worktree) refuses nothing until it goes.
+(`--when-idle`, or for git to remove a worktree) refuses nothing until it goes. A
+worktree asked for before the restart gets its terminal first, with the prompt given with
+it: the restart waits while git makes it, at most 2 minutes, and the header says for which
+and how long. One git takes longer for may be there afterwards without its terminal.
 At a restart each program is told its terminal closes, as closing a terminal window
 does, and gets up to 7 seconds, all of them together, to save and end. What still runs
 then is ended, with what it started; the next remora starts the shells and agents again.
