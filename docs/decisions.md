@@ -1062,7 +1062,13 @@ Calls made by agents while building remora, newest last. One short entry each: w
       repository, and one walk at a time for sizes, only while the list is open. Opening
       it waits for none of that.
     - **Quiet:** no notice, light or message.
-    The same push makes two of the plan's checks more exact. A path whose very root is
-    not there (a drive not connected) lies outside every folder that is. A session file
+    The same push makes two of the plan's checks more exact. A worktree git lists on a
+    path whose very root is not there (a drive not connected) lies outside every folder
+    that is (`listed_within`), so it blocks no other removal. Anything that runs now on
+    such a path (a terminal, Claude Code, where remora started, a worktree being made)
+    cannot be told (`surely_within`): a drive that was a `subst` of the worktree may be
+    gone while the program still works in it. Do not merge the two. A session file
     whose pid runs with arguments that cannot be read cannot be told, rather than
-    counting as no Claude Code.
+    counting as no Claude Code. Every program `run_within` starts, gh too, loses the
+    variables that point git at another repository, and its pipes count within its
+    time limit.

@@ -828,8 +828,9 @@ pub fn fetch_origin_default(dir: &Path) -> Result<String, String> {
 /// How long a git command that only reads may take while a removal is planned.
 pub const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// What git is never told from outside while it checks or removes a worktree: these
-/// would make it look at another repository, index or work tree than the one named.
+/// What git, and gh which runs git, is never told from outside: these would make it look
+/// at another repository, index or work tree than the one named. `run_within` leaves them
+/// out for every program it runs (#175 A2).
 const FOREIGN_GIT: [&str; 6] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -850,9 +851,6 @@ fn git_ended(
     limit: Option<std::time::Duration>,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     let mut git = std::process::Command::new("git");
-    for var in FOREIGN_GIT {
-        git.env_remove(var);
-    }
     git.arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false", "-c", "core.safecrlf=false"])
@@ -880,6 +878,9 @@ fn run_within(
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
     use std::process::Stdio;
+    for var in FOREIGN_GIT {
+        command.env_remove(var);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -889,15 +890,20 @@ fn run_within(
         std::io::ErrorKind::NotFound => format!("{program} is not installed"),
         _ => format!("{program} could not be started: {e}"),
     })?;
-    // A pipe that cannot be read to its end is no answer, never an empty one.
+    // A pipe that cannot be read to its end is no answer, never an empty one. Read on a
+    // thread of its own, which says when it is done: a program that left a pipe open to
+    // something it started keeps that thread, not the caller.
     let take = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let (done, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                pipe.read_to_end(&mut bytes)?;
-            }
-            Ok(bytes)
-        })
+            let read = match pipe {
+                Some(mut pipe) => pipe.read_to_end(&mut bytes).map(|_| bytes),
+                None => Ok(bytes),
+            };
+            let _ = done.send(read);
+        });
+        got
     };
     let out = take(
         child
@@ -925,15 +931,19 @@ fn run_within(
             Err(e) => return Err(format!("{what} could not be waited for: {e}")),
         }
     };
+    // Its pipes within what is left of the limit: they can outlive it (#175 B1).
     let unread = |e: String| format!("what {what} said could not be read: {e}");
-    let out = out
-        .join()
-        .map_err(|_| unread("the reader stopped".into()))?
-        .map_err(|e| unread(e.to_string()))?;
-    let said = err
-        .join()
-        .map_err(|_| unread("the reader stopped".into()))?
-        .map_err(|e| unread(e.to_string()))?;
+    let read = |got: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        let read = match limit {
+            Some(l) => got
+                .recv_timeout(l.saturating_sub(start.elapsed()))
+                .map_err(|_| unread(format!("it was still open after {} s", l.as_secs()))),
+            None => got.recv().map_err(|_| unread("the reader stopped".into())),
+        };
+        read?.map_err(|e| unread(e.to_string()))
+    };
+    let out = read(out)?;
+    let said = read(err)?;
     Ok((status, out, said))
 }
 
@@ -1063,11 +1073,22 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
 /// Whether `inner` is in `outer` for a removal's checks. A path that is not there is
 /// judged by where it would be: a worktree whose folder was deleted, or a terminal's,
 /// loses nothing and blocks nothing elsewhere (#171). None when a path is there and
-/// cannot be resolved, or cannot be looked at: the caller counts that against.
+/// cannot be resolved, or cannot be looked at: the caller counts that against. So is one
+/// on a root that is not there: a program working on a drive that was a `subst` of the
+/// worktree, or a link to it, may still work in it (#175 A1).
 pub fn surely_within(inner: &Path, outer: &Path) -> Option<bool> {
     match (resolved(inner)?, resolved(outer)?) {
         (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
-        // A drive that is not connected: nothing on it lies in a folder that is there.
+        _ => None,
+    }
+}
+
+/// The same for a worktree git lists: one on a drive that is not connected lies in no
+/// folder that is there, and blocks no other removal (#171 P1). Only for git's list:
+/// git keeps where it was, and nothing runs there.
+pub fn listed_within(inner: &Path, outer: &Path) -> Option<bool> {
+    match (resolved(inner)?, resolved(outer)?) {
+        (Where::At(inner), Where::At(outer)) => Some(inner.starts_with(outer)),
         (Where::Nowhere, Where::At(_)) | (Where::At(_), Where::Nowhere) => Some(false),
         (Where::Nowhere, Where::Nowhere) => None,
     }
@@ -1209,7 +1230,7 @@ pub fn removal_facts(dir: &Path) -> Result<Facts, String> {
     }
     for other in listed.iter().filter(|l| l.path != me.path) {
         // One that cannot be resolved may be inside: no.
-        match surely_within(Path::new(&other.path), &real) {
+        match listed_within(Path::new(&other.path), &real) {
             Some(false) => {}
             Some(true) => against.push(format!("another worktree is inside it: {}", other.path)),
             None => against.push(format!("another worktree may be inside it: {}", other.path)),
@@ -1688,6 +1709,8 @@ fn prs_asking(main: &Path, gh: &str) -> Prs {
             .arg(PR_PAGE.to_string())
             .args(["--json", "number,state,headRefName"])
             .current_dir(main)
+            // The repository is the one `main` is, never one named from outside.
+            .env_remove("GH_REPO")
             .env("GH_PROMPT_DISABLED", "1");
         #[cfg(windows)]
         {
@@ -1894,6 +1917,43 @@ pub(crate) mod tests {
         assert!(matches!(prs_of(&page, &[]), Prs::Unknown(why) if why.contains("1000")));
     }
 
+    #[test]
+    fn a_program_run_is_never_pointed_at_another_repository_from_outside() {
+        // remora started with another repository's GIT_DIR: gh, which runs git, would
+        // report that one's pull requests (#175 A2).
+        let (main, _) = real_repo("run-foreign");
+        let (other, _) = real_repo("run-foreign-other");
+        let mut git = std::process::Command::new("git");
+        git.args(["rev-parse", "--absolute-git-dir"])
+            .current_dir(&main)
+            .env("GIT_DIR", other.join(".git"));
+        let (status, out, _) = run_within(git, "git rev-parse", None).unwrap();
+        assert!(status.success());
+        let said = String::from_utf8_lossy(&out).trim().to_string();
+        let shop = std::path::PathBuf::from(&said);
+        assert!(
+            within(&shop, &main.join(".git")) && within(&main.join(".git"), &shop),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_pipe_left_open_by_what_a_program_started_ends_at_its_limit_too() {
+        // The program ends at once; what it started keeps its output open (#175 B1).
+        #[cfg(windows)]
+        let mut leaves = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        leaves.args(["/c", "start /b ping -n 8 127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut leaves = std::process::Command::new("sh");
+        #[cfg(not(windows))]
+        leaves.args(["-c", "sleep 8 &"]);
+        let asked = std::time::Instant::now();
+        let got = run_within(leaves, "leaves", Some(std::time::Duration::from_secs(1)));
+        let why = got.err().unwrap_or_default();
+        assert!(why.contains("still open after 1 s"), "{why}");
+        assert!(asked.elapsed() < std::time::Duration::from_secs(5));
+    }
     #[test]
     fn a_program_that_does_not_answer_is_stopped_at_its_limit() {
         #[cfg(windows)]
@@ -2457,9 +2517,13 @@ pub(crate) mod tests {
             .find(|root| !Path::new(root).exists())
             .expect("a drive letter nothing uses");
         let gone = Path::new(&free).join("wt").join("fix");
-        assert_eq!(surely_within(&gone, &linked), Some(false));
-        assert_eq!(surely_within(&linked, &gone), Some(false));
-        assert_eq!(surely_within(&gone, &gone), None);
+        assert_eq!(listed_within(&gone, &linked), Some(false));
+        assert_eq!(listed_within(&linked, &gone), Some(false));
+        assert_eq!(listed_within(&gone, &gone), None);
+        // What runs there now may be in it all the same, through a drive that was a
+        // `subst` of it: that cannot be told (#175 A1).
+        assert_eq!(surely_within(&gone, &linked), None);
+        assert_eq!(surely_within(&linked, &gone), None);
         // A worktree git lists there blocks no other removal (#171 P1).
         let spelled = gone.to_string_lossy().replace('\\', "/");
         let admin = main.join(".git").join("worktrees").join("away");

@@ -1049,6 +1049,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn what_runs_on_a_drive_that_is_gone_cannot_be_told() {
+        // A drive that was a `subst` of the worktree is gone: a program working there may
+        // still work in it (#175 A1).
+        let (_, _, linked, _) = board("hub-rm-no-drive");
+        let free = ('D'..='Z')
+            .map(|c| format!("{c}:\\"))
+            .find(|root| !Path::new(root).exists())
+            .expect("a drive letter nothing uses");
+        let away = Path::new(&free).join("src");
+        let running = crate::hooks::Running {
+            claude: [7].into(),
+            unsure: Default::default(),
+        };
+        let said = claude_reasons(&linked, &[(7, Some(away.clone()))], &running);
+        assert!(
+            said.len() == 1 && said[0].contains("cannot be told"),
+            "{said:?}"
+        );
+        let home = where_is(&away, &linked, "in it".into(), "cannot be told".into());
+        assert_eq!(home.as_deref(), Some("cannot be told"));
+    }
+    #[test]
     fn the_word_waits_for_the_walk_and_a_repository_inside_stops_it() {
         let (hub, _, linked, key) = board("hub-rm-walk");
         let inner = linked.join("target").join("lib");
