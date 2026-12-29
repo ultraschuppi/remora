@@ -1096,4 +1096,6 @@ Calls made by agents while building remora, newest last. One short entry each: w
     nothing, and a restart where every program ends by itself waits about 0.15 s. The
     next remora waits 15 s for the state folder, more than twice `END_WAIT` (checked when
     it builds). A test has a program save on the signal and one ignore it, with a child:
-    the first has saved, the second and its child are gone.
+    the first has saved, the second and its child are gone. What comes back is what was
+    saved, as before: shells and agents. A terminal started with a command is ended and
+    not run again.

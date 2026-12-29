@@ -752,7 +752,9 @@ fn a_new_key_is_kept_even_when_ctl_cannot_find_it() {
 #[test]
 fn a_remora_that_is_not_there_is_told_from_one_that_refused() {
     use server::Unanswered;
-    let none = server::ctl_reach(free_port(), "k", &json!({"cmd": "list"}));
+    // Port 0: nothing listens there, nor can anything else take it meanwhile, as it
+    // could a port just let go of; a connection to it fails at once on every system.
+    let none = server::ctl_reach(0, "k", &json!({"cmd": "list"}));
     assert_eq!(none.unwrap_err(), Unanswered::NotRunning);
     let web = listen(None);
     let refused = server::ctl_reach(web.port, "old", &json!({"cmd": "list"}));
