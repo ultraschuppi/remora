@@ -1130,7 +1130,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
       as running, unless the user closed it: at a shutdown the agents get SIGTERM with
       remora and often end first. The hub keeps such terminals for that long after
       they leave the board. A conversation that ended within that time (SessionEnd, or
-      no longer found below the shell) is kept too. So a shell left with `exit` just
+      no longer found below the shell) is kept too, unless another terminal runs it now
+      (it was moved there): it comes back once, where it runs. So a shell left with `exit` just
       before comes back once, on purpose. Ended by itself (`serve` once every program
       ended and no view is open, the window once the program named on its command line
       ended), remora writes nothing, as before: what `persist` last wrote stays, which

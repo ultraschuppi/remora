@@ -917,6 +917,22 @@ impl Session {
     /// the user closed its terminal: when remora is asked to quit at a shutdown or a
     /// logout, the agents are often asked to end first (#180).
     pub fn saved_counting(&self, recent: Duration) -> Option<Saved> {
+        self.saved_from(recent, true)
+    }
+
+    /// As `saved_counting`, without a conversation that ended here: it was moved to
+    /// another terminal, which runs it now.
+    pub fn saved_counting_without_left(&self, recent: Duration) -> Option<Saved> {
+        self.saved_from(recent, false)
+    }
+
+    /// The conversation that runs here, as the hooks said or as found below the shell.
+    pub fn running_conversation(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        s.agent_id.clone().or_else(|| s.found_agent.clone())
+    }
+
+    fn saved_from(&self, recent: Duration, with_left: bool) -> Option<Saved> {
         if self.dormant || self.pty.is_none() {
             return None;
         }
@@ -928,7 +944,7 @@ impl Session {
         let left = s
             .left
             .as_ref()
-            .filter(|(_, _, at)| !s.closed && at.elapsed() <= recent);
+            .filter(|(_, _, at)| with_left && !s.closed && at.elapsed() <= recent);
         let resume = s
             .agent_id
             .clone()

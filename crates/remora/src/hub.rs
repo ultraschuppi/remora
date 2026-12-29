@@ -1509,16 +1509,39 @@ impl Hub {
     }
 
     fn saved_without(&self, id: u32, recent: Duration) -> String {
-        let mut list: Vec<Option<Saved>> = self
-            .list()
+        let sessions: Vec<Arc<Session>> = self.list().into_iter().filter(|s| s.id != id).collect();
+        // A conversation that ended in one terminal and runs in another now was moved
+        // there: it comes back once, where it runs (#180).
+        let running: Vec<(u32, String)> = sessions
             .iter()
-            .filter(|s| s.id != id)
-            .map(|s| s.saved_counting(recent))
+            .filter_map(|s| Some((s.id, s.running_conversation()?)))
+            .collect();
+        let elsewhere = |id: u32, conversation: &str| {
+            running
+                .iter()
+                .any(|(other, c)| *other != id && c == conversation)
+        };
+        let mut list: Vec<Option<Saved>> = sessions
+            .iter()
+            .map(|s| {
+                let saved = s.saved_counting(recent)?;
+                match &saved.resume {
+                    Some(c) if elsewhere(s.id, c) && s.running_conversation().is_none() => {
+                        s.saved_counting_without_left(recent)
+                    }
+                    _ => Some(saved),
+                }
+            })
             .collect();
         if !recent.is_zero() {
             for (at, when, saved) in self.reaped.lock().unwrap().iter() {
                 if when.elapsed() <= recent {
-                    list.insert((*at).min(list.len()), Some(saved.clone()));
+                    let mut saved = saved.clone();
+                    if saved.resume.as_deref().is_some_and(|c| elsewhere(0, c)) {
+                        saved.resume = None;
+                        saved.agent = false;
+                    }
+                    list.insert((*at).min(list.len()), Some(saved));
                 }
             }
         }
@@ -2010,8 +2033,6 @@ impl Hub {
         }
     }
 
-    /// Stops writing the saved list as terminals end, and writes it down as it is now:
-    /// for a restart, which must find every terminal that runs at this moment.
     /// Stops `persist` as remora ends, and writes the list down as the ending needs:
     /// before the programs are ended, so that they come back (#180).
     pub fn save_at_end(&self, ending: Ending) {
@@ -2024,6 +2045,8 @@ impl Hub {
         }
     }
 
+    /// Stops writing the saved list as terminals end, and writes it down as it is now:
+    /// for a restart, which must find every terminal that runs at this moment.
     /// `recent` as for `saved_counting`.
     pub fn freeze_and_save(&self, recent: Duration) {
         self.find_agents();
@@ -4114,6 +4137,37 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 1);
         hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
+    }
+
+    #[test]
+    fn a_conversation_moved_to_another_terminal_just_before_a_quit_is_saved_once() {
+        // Left in one terminal, resumed in another, then Ctrl+C within the 5 s (#180).
+        let hub = Hub::new(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let event =
+            |name: &str| json!({"hook_event_name": name, "session_id": "moved-1"}).to_string();
+        let first = hub.spawn(&[], Some(&dir)).unwrap();
+        let other = hub.spawn(&[], Some(&dir)).unwrap();
+        let then = hub.spawn(&[], Some(&dir)).unwrap();
+        first.hook(&event("SessionStart"));
+        first.hook(&event("SessionEnd"));
+        then.hook(&event("SessionStart"));
+        let text = hub.saved_counting(RECENTLY_ENDED);
+        assert_eq!(text.matches("moved-1").count(), 1, "{text}");
+        let list: Value = serde_json::from_str(&text).unwrap();
+        let list = list["sessions"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["agent"], false, "{text}");
+        assert_eq!(list[2]["resume"], "moved-1", "{text}");
+        // Not moved: it still comes back where it ended.
+        then.hook(&json!({"hook_event_name": "SessionStart", "session_id": "new-1"}).to_string());
+        let text = hub.saved_counting(RECENTLY_ENDED);
+        assert_eq!(text.matches("moved-1").count(), 1, "{text}");
+        assert!(text.contains("new-1"), "{text}");
+        for s in [first, other, then] {
+            s.kill();
+        }
+        hub.cleanup();
     }
 
     #[test]
