@@ -1087,15 +1087,22 @@ Calls made by agents while building remora, newest last. One short entry each: w
     before sometimes ran on unseen on Windows (2 of 4 tries). First as closing the
     terminal does, all at once, so a program can save: on Windows the pseudo console is
     closed (CTRL_CLOSE_EVENT), on macOS and Linux it gets SIGHUP. remora waits until the
-    system says every program ended, at most `END_WAIT` (5 s), then ends what still runs
-    with all it started, by process (the children found by parent and start time). Not
-    the hard end alone: a program ended at once cannot save. Not the close alone: closing
-    the console did not end some PowerShells started a moment before (6 of 6 loaded
-    tries left one or two; why they miss the signal is not known). It waits for the programs, not their terminals: a closed console ends its
-    output at once while its program runs on. With both, 8 of 8 loaded tries left
-    nothing, and a restart where every program ends by itself waits about 0.15 s. The
-    next remora waits 15 s for the state folder, more than twice `END_WAIT` (checked when
-    it builds). A test has a program save on the signal and one ignore it, with a child:
-    the first has saved, the second and its child are gone. What comes back is what was
-    saved, as before: shells and agents. A terminal started with a command is ended and
-    not run again.
+    system says every program ended, at most `END_WAIT` (7 s), then ends what still runs
+    with all it started, by process: the children are found by parent and start time in
+    one snapshot, and each is ended only while its number still has that start time.
+    `END_WAIT` is more than the about 5 s Windows gives a program slow in its close
+    handler before it ends it; at 5 s chance decided which came first, and with it
+    whether that program's detached children lived. A program that does not end in time
+    is ended with everything it started, detached servers too; one that ends in time
+    leaves those running. Not the hard end alone: a program ended at once cannot save.
+    Not the close alone: closing the console did not end some PowerShells started a
+    moment before (6 of 6 loaded tries left one or two; why they miss the signal is not
+    known). It waits for the programs, not their terminals: a closed console ends the
+    terminal's output at once while its program may run on. With both, 8 of 8 loaded
+    tries left nothing, and a restart where every program ends by itself waits about
+    0.15 s. The next remora is started only after that and waits 15 s for the state
+    folder, which covers the rest of the exit; it is kept above twice `END_WAIT`
+    (checked when it builds). A test has a program save on the signal and one ignore
+    it, with a child: the first has saved, the second and its child are gone. What
+    comes back is what was saved, as before: shells and agents. A terminal started with
+    a command is ended and not run again.

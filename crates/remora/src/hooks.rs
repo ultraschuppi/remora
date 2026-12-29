@@ -436,20 +436,27 @@ pub fn processes_born() -> Vec<(u32, u32, u64)> {
         .collect()
 }
 
-/// Ends these processes at once (SIGKILL; TerminateProcess on Windows).
-pub fn kill_processes(pids: impl IntoIterator<Item = u32>) {
+/// Ends these processes at once (SIGKILL; TerminateProcess on Windows), each given as
+/// (process, started at) from `processes_born`. One whose number now belongs to a
+/// process started at another time is left alone: the one meant has ended, and its
+/// number went to another.
+pub fn kill_processes(procs: impl IntoIterator<Item = (u32, u64)>) {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
     let Ok(mut system) = System::new() else {
         return;
     };
-    let pids: Vec<Pid> = pids.into_iter().map(Pid::from_u32).collect();
+    let procs: Vec<(Pid, u64)> = procs
+        .into_iter()
+        .map(|(pid, born)| (Pid::from_u32(pid), born))
+        .collect();
+    let pids: Vec<Pid> = procs.iter().map(|p| p.0).collect();
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&pids),
         true,
         ProcessRefreshKind::nothing(),
     );
-    for pid in &pids {
-        if let Some(p) = system.process(*pid) {
+    for (pid, born) in procs {
+        if let Some(p) = system.process(pid).filter(|p| p.start_time() == born) {
             p.kill();
         }
     }
@@ -962,6 +969,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_process_is_ended_only_when_it_is_the_one_that_was_seen() {
+        // A number given with another start time belongs to another process now: it lives
+        // on. Given with its own, it ends (#177 C2).
+        #[cfg(windows)]
+        let mut slow = std::process::Command::new("ping");
+        #[cfg(windows)]
+        slow.args(["-n", "30", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut slow = std::process::Command::new("sleep");
+        #[cfg(not(windows))]
+        slow.arg("30");
+        let mut child = slow.stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        let born = processes_born()
+            .into_iter()
+            .find(|p| p.0 == pid)
+            .map(|p| p.2)
+            .expect("the process in the snapshot");
+        kill_processes([(pid, born + 5)]);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "ended with a wrong time"
+        );
+        kill_processes([(pid, born)]);
+        let start = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "still running with its own start time"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 
     fn temp_file(name: &str, content: Option<&str>) -> PathBuf {
         let dir = std::env::temp_dir().join(crate::test_dir()).join(name);

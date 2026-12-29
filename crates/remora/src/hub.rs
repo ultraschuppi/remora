@@ -2386,7 +2386,9 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
 }
 
 /// How long the programs of a remora that restarts get to end by themselves, together.
-pub const END_WAIT: Duration = Duration::from_secs(5);
+/// More than Windows gives a program slow in its close handler (about 5 s, then Windows
+/// ends it): the hard end is left for programs that do not react at all (#177 C1).
+pub const END_WAIT: Duration = Duration::from_secs(7);
 
 /// What a terminal asked for while remora restarts is told: a script can try again.
 pub const RESTARTING: &str = "remora is restarting: try again in a moment";

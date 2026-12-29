@@ -577,27 +577,32 @@ impl Session {
         let Some(top) = self.pid().filter(|_| !self.program_ended()) else {
             return;
         };
-        let mut tree = vec![top];
-        let mut i = 0;
-        while i < tree.len() {
-            let parent = tree[i];
-            let born = procs.iter().find(|p| p.0 == parent).map_or(0, |p| p.2);
-            // A child started after its parent: a number reused by another is not.
-            let children: Vec<u32> = procs
-                .iter()
-                .filter(|p| p.1 == parent && p.2 >= born && !tree.contains(&p.0))
-                .map(|p| p.0)
-                .collect();
-            tree.extend(children);
-            i += 1;
-        }
         // The program itself through its own handle, the rest by number, the deepest first.
         if let Some(pty) = &self.pty {
             let _ = pty.killer.lock().unwrap().kill();
         }
+        // Not in the snapshot: it has ended since, and so nothing below it is known.
+        let Some(top_born) = procs.iter().find(|p| p.0 == top).map(|p| p.2) else {
+            return;
+        };
+        // (process, started at), each with its start time from the snapshot.
+        let mut tree = vec![(top, top_born)];
+        let mut i = 0;
+        while i < tree.len() {
+            let (parent, born) = tree[i];
+            // A child started after its parent: a number reused by another is not.
+            let children: Vec<(u32, u64)> = procs
+                .iter()
+                .filter(|p| p.1 == parent && p.2 >= born && !tree.iter().any(|t| t.0 == p.0))
+                .map(|p| (p.0, p.2))
+                .collect();
+            tree.extend(children);
+            i += 1;
+        }
         crate::hooks::kill_processes(tree.iter().skip(1).rev().copied());
+        // On macOS and Linux the handle only hangs up: the program by number too.
         #[cfg(not(windows))]
-        crate::hooks::kill_processes([top]);
+        crate::hooks::kill_processes([(top, top_born)]);
     }
 
     /// The program of a scripted session ends by itself.
