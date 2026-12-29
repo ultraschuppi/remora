@@ -356,20 +356,23 @@ fn run(a: Args) -> Result<(), String> {
                 // The hub's own note too: a terminal closed between two looks still ran.
                 ran |= hub.ran() || hub.list().iter().any(|s| !s.dormant);
                 let done = ran && (hub.deserted() || hub.done_unwatched());
-                if done || hub.restart_due() {
+                // Once decided, no terminal starts any more (#174).
+                if done || hub.decide_restart() {
                     break;
                 }
             }
-            let restart = hub.restart_due();
+            let restart = hub.restarting();
+            web.unregister();
+            // Both ports free before the next remora asks for them (#172), and no
+            // request still comes in when the list is saved (#174).
+            web.close();
             if restart {
                 hub.freeze_and_save();
+                hub.end_terminals();
             } else {
                 hub.freeze();
             }
-            web.unregister();
             hub.cleanup();
-            // Both ports free before the next remora asks for them (#172).
-            web.close();
             if restart {
                 server::start_successor()?;
             }

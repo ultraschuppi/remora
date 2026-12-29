@@ -1038,3 +1038,18 @@ Calls made by agents while building remora, newest last. One short entry each: w
     a restart), and in a remora started any other way, it is an error at once. Each half
     alone fixes the case seen. Do not drop one because the other suffices: closing
     guards what the next one cannot see, and waiting guards a slow end.
+
+106. **A restart, once decided, refuses new terminals before it saves; then it ends the
+    old ones itself** (#174). Terminals asked for while remora restarted were confirmed
+    and then lost: the list was saved first and the listener closed last, so requests
+    accepted in between still started terminals. Now the hub decides the restart
+    (`decide_restart`): it waits for any terminal half started to be in the list, and
+    from then on every start is refused ("remora is restarting"). Closing the listener
+    alone would not do: a request it already accepted still runs. Then the listener
+    closes, then the list is saved. A restart that waits (when idle, for a removal) is
+    decided only when it goes. The decision is kept, not asked again: a restart when idle
+    could stop being due between the loop and the save. After saving, remora ends each
+    of its programs (`end_terminals`): left to end with remora, one started a moment
+    before sometimes ran on unseen on Windows (2 of 4 tries; with this, 0 of 5). On
+    Windows that ends the program at once rather than closing its console; on macOS and
+    Linux it is the hang-up the program got anyway. The next remora starts them again.

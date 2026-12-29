@@ -281,3 +281,77 @@ fn restart_on_a_fixed_port_comes_back_on_that_port() {
         !state.join("instance.json").exists()
     });
 }
+
+/// How many terminals `remora ctl list` names.
+fn listed(state: &std::path::Path) -> usize {
+    let (ok, text) = ctl(state, &["list", "--json"]);
+    assert!(ok, "{text}");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let all = v.as_array().or(v["sessions"].as_array()).unwrap();
+    all.iter()
+        .filter(|s| !s["dormant"].as_bool().unwrap_or(false))
+        .count()
+}
+
+#[test]
+fn terminals_started_during_a_restart_are_there_after_it_or_refused() {
+    // Several clients start terminals while remora restarts (#174): each one remora
+    // confirmed is there afterwards; the others were told to try again.
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let state = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-busy");
+    let _ = std::fs::remove_dir_all(&state);
+    let _stop = StopOnDrop(state.clone());
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve"])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let old = instance_pid(&state).unwrap();
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
+    let (stop, confirmed, refused) = (
+        AtomicBool::new(false),
+        AtomicUsize::new(1),
+        AtomicUsize::new(0),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    let (ok, said) = ctl(&state, &["new"]);
+                    if ok {
+                        confirmed.fetch_add(1, Ordering::SeqCst);
+                    } else if said.contains("restarting") {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let (ok, said) = ctl(&state, &["restart"]);
+        assert!(ok, "{said}");
+        wait_until("the first remora ended", || {
+            first.try_wait().unwrap().is_some()
+        });
+        wait_until("a new remora registered", || {
+            instance_pid(&state).is_some_and(|pid| pid != old)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        stop.store(true, Ordering::SeqCst);
+    });
+    let confirmed = confirmed.load(Ordering::SeqCst);
+    assert_eq!(
+        listed(&state),
+        confirmed,
+        "{} refused as restarting",
+        refused.load(Ordering::SeqCst)
+    );
+}

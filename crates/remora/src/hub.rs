@@ -112,6 +112,8 @@ pub struct Hub {
     scripted_model: Mutex<Option<crate::model::Resolved>>,
     /// True once remora is closing: the saved list stays as it is.
     frozen: AtomicBool,
+    /// True once a restart is decided: no terminal starts any more (#174).
+    restarting: AtomicBool,
     /// Where `persist` writes.
     save_file: Mutex<Option<PathBuf>>,
     /// Which worktree came from which, by folder.
@@ -430,6 +432,7 @@ impl Hub {
             models_from_files: AtomicBool::new(false),
             scripted_model: Mutex::new(None),
             frozen: AtomicBool::new(false),
+            restarting: AtomicBool::new(false),
             save_file: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
             parents_file: Mutex::new(None),
@@ -470,6 +473,9 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
+        if self.restarting() {
+            return Err(RESTARTING.into());
+        }
         let plan = self.plan_worktree(from, name, from_base)?;
         make_worktree(&plan)?;
         self.mark_own(&plan.dir);
@@ -496,6 +502,9 @@ impl Hub {
         model: Option<&str>,
         from_base: crate::board::Base,
     ) -> Result<Arc<Session>, String> {
+        if self.restarting() {
+            return Err(RESTARTING.into());
+        }
         let plan = self.plan_worktree(from, name, from_base)?;
         self.making.lock().unwrap().push(plan.dir.clone());
         // Before the tile, so that it stands where the terminal will.
@@ -1150,6 +1159,9 @@ impl Hub {
         // Held until the terminal is in the list, so a removal that claims the folder
         // meanwhile sees it.
         let gate = self.spawn_gate.read().unwrap();
+        if self.restarting() {
+            return Err(RESTARTING.into());
+        }
         if cwd.is_some_and(|d| self.being_removed(d)) {
             return Err("this worktree is being removed".into());
         }
@@ -1229,6 +1241,9 @@ impl Hub {
         model: Option<&str>,
         restarted: bool,
     ) -> Result<Arc<Session>, String> {
+        if self.restarting() {
+            return Err(RESTARTING.into());
+        }
         let named = self.agent_program.lock().unwrap().clone();
         let mut command = named
             .unwrap_or_else(hooks::find_claude)
@@ -1801,6 +1816,27 @@ impl Hub {
         }
     }
 
+    /// Decides the restart once it is due (`restart_due`), and from then on no terminal
+    /// starts, wherever it is asked for: what is starting now is in the list when this
+    /// returns, so the list saved after it is whole (#174). True once decided; a restart
+    /// that waits (for idle, for a removal) is not decided until it is due.
+    pub fn decide_restart(&self) -> bool {
+        if self.restarting() {
+            return true;
+        }
+        if !self.restart_due() {
+            return false;
+        }
+        let _gate = self.spawn_gate.write().unwrap();
+        self.restarting.store(true, Ordering::SeqCst);
+        true
+    }
+
+    /// Whether a restart is decided: remora is going, and starts no terminal.
+    pub fn restarting(&self) -> bool {
+        self.restarting.load(Ordering::SeqCst)
+    }
+
     /// A key or click in remora (the window or a browser view): a restart when idle
     /// waits for calm again, and a warning that runs stops.
     pub fn note_input(&self) {
@@ -1914,6 +1950,15 @@ impl Hub {
             if std::fs::write(&temp, self.saved()).is_ok() {
                 let _ = std::fs::rename(&temp, &file);
             }
+        }
+    }
+
+    /// Ends every program of this remora, once its list is saved for a restart: the next
+    /// remora starts them again from that list. Left to end with remora itself, one
+    /// started a moment before sometimes ran on, unseen, on Windows (#174).
+    pub fn end_terminals(&self) {
+        for s in self.list() {
+            s.kill();
         }
     }
 
@@ -2302,6 +2347,9 @@ fn watch_worktrees(hub: Weak<Hub>, home: Option<PathBuf>) {
         std::thread::sleep(Duration::from_secs(3));
     }
 }
+
+/// What a terminal asked for while remora restarts is told: a script can try again.
+pub const RESTARTING: &str = "remora is restarting: try again in a moment";
 
 /// How long a pull request that was looked up counts as known.
 /// How long remora waits after the last key in it before a restart when idle.
@@ -3836,6 +3884,80 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn once_a_restart_is_decided_every_terminal_confirmed_is_in_the_list_and_no_more_start() {
+        // Several clients start shells while the restart is decided (#174).
+        let hub = Arc::new(Hub::new(Clock::real(), || {}));
+        hub.request_restart(false);
+        let confirmed: Vec<Vec<Arc<Session>>> = std::thread::scope(|scope| {
+            let clients: Vec<_> = (0..4)
+                .map(|_| {
+                    let hub = hub.clone();
+                    scope.spawn(move || {
+                        let mut got = Vec::new();
+                        for _ in 0..6 {
+                            match hub.spawn(&[], None) {
+                                Ok(s) => got.push(s),
+                                Err(e) => assert_eq!(e, RESTARTING),
+                            }
+                        }
+                        got
+                    })
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(hub.decide_restart());
+            clients.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        // What it saves now has every terminal a client was told of.
+        let list = hub.list();
+        let confirmed: Vec<_> = confirmed.into_iter().flatten().collect();
+        for s in &confirmed {
+            assert!(list.iter().any(|l| l.id == s.id), "terminal {} lost", s.id);
+        }
+        assert_eq!(list.len(), confirmed.len());
+        // From now on, nothing starts, wherever it is asked for.
+        assert_eq!(hub.spawn(&[], None).err().unwrap(), RESTARTING);
+        assert_eq!(hub.spawn_agent(None).err().unwrap(), RESTARTING);
+        let new = hub.new_worktree(None, "late", None, None, crate::board::Base::Here);
+        assert_eq!(new.err().unwrap(), RESTARTING);
+        assert!(hub.decide_restart(), "decided once, it stays decided");
+        for s in &confirmed {
+            hub.close(s);
+        }
+    }
+
+    #[test]
+    fn a_restart_is_decided_only_once_the_terminals_starting_are_in_the_list() {
+        let hub = Arc::new(Hub::new(Clock::real(), || {}));
+        hub.request_restart(false);
+        // A terminal half started: past the check, not yet in the list.
+        let starting = hub.spawn_gate.read().unwrap();
+        let deciding = {
+            let hub = hub.clone();
+            std::thread::spawn(move || hub.decide_restart())
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !deciding.is_finished(),
+            "decided before the terminal was in"
+        );
+        drop(starting);
+        assert!(deciding.join().unwrap());
+    }
+
+    #[test]
+    fn a_restart_that_waits_is_not_decided_and_terminals_still_start() {
+        let clock = Clock::fixed();
+        let hub = Hub::new(clock.clone(), || {});
+        hub.request_restart(true);
+        // A key just now: the restart when idle waits for calm.
+        hub.note_input();
+        assert!(!hub.decide_restart());
+        assert!(!hub.restarting());
+        let shell = hub.spawn(&[], None).unwrap();
+        hub.close(&shell);
+    }
     #[test]
     fn a_restart_when_idle_waits_for_the_user_and_warns_first() {
         let hub = Hub::new(Clock::fixed(), || {});
