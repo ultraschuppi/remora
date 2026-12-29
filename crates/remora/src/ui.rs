@@ -264,6 +264,9 @@ pub struct Input {
     /// True to type the word that removes the selected worktree (`D`, #170); its plan
     /// shows above the line (`Ui::removal`).
     pub remove: bool,
+    /// True for the list of worktrees that could go (`W`, #170 step 2): the arrows
+    /// choose, Enter opens the plan to remove the one chosen (`Ui::worktrees`).
+    pub worktrees: bool,
     pub at: Option<usize>,
     pub text: String,
     /// Which of the matches Enter goes to.
@@ -276,6 +279,23 @@ pub struct Input {
 }
 
 impl Input {
+    /// The line of the list of worktrees that could go.
+    pub fn worktrees() -> Input {
+        Input {
+            find: false,
+            parent: false,
+            agent: false,
+            launch: false,
+            remove: false,
+            worktrees: true,
+            at: None,
+            text: String::new(),
+            pick: 0,
+            model: 0,
+            base: Base::Here,
+        }
+    }
+
     /// The model chosen, as `--model` takes it; None for Claude Code's own default.
     pub fn model_name(&self) -> Option<&'static str> {
         self.model
@@ -749,6 +769,14 @@ fn line_keys(input: &Input, model: &str, plan: Option<&crate::board::RemovalView
             cancel,
         ];
     }
+    if input.worktrees {
+        return vec![
+            hint("up/down", "choose", 0),
+            hint("enter", "plan to remove it", 0),
+            hint("shift+tab", "one folder", 1),
+            hint("esc", "close", 0),
+        ];
+    }
     // Removing takes the typed word and Enter; Escape keeps the worktree.
     if input.remove {
         return match plan {
@@ -870,6 +898,15 @@ pub struct Ui {
     /// How many plan lines the box had room for when last drawn: a page, and how far
     /// down it goes.
     removal_room: std::cell::Cell<usize>,
+    /// The list of worktrees that could go, while it is open (#170 step 2). Only the
+    /// window has one.
+    pub worktrees: Option<crate::board::WorktreesView>,
+    /// The row chosen in it, by its path: rows move as sizes are read.
+    pub worktrees_pick: Option<String>,
+    /// The folder it is narrowed to, by its name: folders join the list as it is read.
+    pub worktrees_folder: Option<String>,
+    /// The first row the box shows.
+    worktrees_top: std::cell::Cell<usize>,
     /// The browser view without a live connection to remora (#163): the board is hidden,
     /// since its lights may no longer hold, and this says why.
     pub offline: Option<&'static str>,
@@ -916,6 +953,10 @@ impl Ui {
             removal: None,
             removal_top: 0,
             removal_room: std::cell::Cell::new(10),
+            worktrees: None,
+            worktrees_pick: None,
+            worktrees_folder: None,
+            worktrees_top: std::cell::Cell::new(0),
         }
     }
 
@@ -1460,10 +1501,16 @@ impl Ui {
         let m = r.metrics(px);
         let pad = (12.0 * s).round();
         let view = self.removal.as_ref();
-        let name = view
-            .and_then(|v| list.iter().find(|i| i.group.key == v.key))
-            .or(list.get(self.cursor))
-            .map_or(String::new(), |i| i.group.name.clone());
+        // The tile's name on the board; a worktree from the list may have none there.
+        let name = match view {
+            Some(v) => list
+                .iter()
+                .find(|i| i.group.key == v.key)
+                .map_or(v.name.clone(), |i| i.group.name.clone()),
+            None => list
+                .get(self.cursor)
+                .map_or(String::new(), |i| i.group.name.clone()),
+        };
         let plan: &[(String, bool)] = view.map_or(&[], |v| &v.lines);
         let busy = view.and_then(|v| v.busy.clone());
         let ready = view.is_some_and(|v| v.ready);
@@ -1541,11 +1588,214 @@ impl Ui {
         self.removal_top = top as usize;
     }
 
+    /// The folders the list's worktrees live under, each once, in order.
+    pub fn worktree_folders(&self) -> Vec<String> {
+        let mut folders: Vec<String> = self
+            .worktrees
+            .iter()
+            .flat_map(|v| v.rows.iter().map(|r| r.under.clone()))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
+    /// The rows the list shows: all, or those under the folder chosen.
+    pub fn shown_worktrees(&self) -> Vec<&crate::board::WorktreeRow> {
+        let folder = &self.worktrees_folder;
+        self.worktrees
+            .iter()
+            .flat_map(|v| v.rows.iter())
+            .filter(|r| folder.as_ref().is_none_or(|f| r.under == *f))
+            .collect()
+    }
+
+    /// Which of the rows shown is chosen: the one picked, else the first.
+    fn worktree_index(&self) -> usize {
+        let rows = self.shown_worktrees();
+        self.worktrees_pick
+            .as_ref()
+            .and_then(|p| rows.iter().position(|r| r.path == *p))
+            .unwrap_or(0)
+    }
+
+    /// Chooses the row `by` rows down (up when negative), as far as there are rows.
+    pub fn move_worktree_pick(&mut self, by: i32) {
+        let rows = self.shown_worktrees();
+        if rows.is_empty() {
+            return;
+        }
+        let at = (self.worktree_index() as i64 + i64::from(by)).clamp(0, rows.len() as i64 - 1);
+        self.worktrees_pick = Some(rows[at as usize].path.clone());
+    }
+
+    /// A key in the list: the arrows choose, Shift+Tab narrows it to the next folder,
+    /// Enter opens the plan to remove the one chosen, Escape closes it.
+    fn worktrees_key(&mut self, cmd: Cmd) -> Effect {
+        match cmd {
+            Cmd::Up => self.move_worktree_pick(-1),
+            Cmd::Down => self.move_worktree_pick(1),
+            Cmd::Scroll(pages) => {
+                let page = self.worktrees_page();
+                self.move_worktree_pick(-pages * page)
+            }
+            Cmd::Base => {
+                // The next folder by name, then all again.
+                let folders = self.worktree_folders();
+                self.worktrees_folder = match &self.worktrees_folder {
+                    None => folders.first().cloned(),
+                    Some(now) => folders.iter().find(|f| *f > now).cloned(),
+                };
+                self.worktrees_pick = None;
+                self.worktrees_top.set(0);
+            }
+            Cmd::Open => {
+                let rows = self.shown_worktrees();
+                let Some(row) = rows.get(self.worktree_index()) else {
+                    return Effect::None;
+                };
+                self.worktrees_pick = Some(row.path.clone());
+                // Step 1's plan and word, over the list; the list comes back after it.
+                self.input = Some(Input {
+                    remove: true,
+                    worktrees: false,
+                    ..Input::worktrees()
+                });
+                self.removal_top = 0;
+                return Effect::RemoveListed;
+            }
+            Cmd::Cancel | Cmd::Toggle => {
+                self.input = None;
+                self.worktrees = None;
+                return Effect::CloseWorktrees;
+            }
+            _ => {}
+        }
+        Effect::None
+    }
+
+    /// How many rows a page of the list is: as many as the box showed.
+    fn worktrees_page(&self) -> i32 {
+        (self.removal_room.get().max(1)) as i32
+    }
+
+    /// The list of worktrees that could go, where the plan's box stands: a head line, then
+    /// a row each, those that could go first. The chosen row is bright.
+    fn worktrees_box(&self, r: &mut Renderer) {
+        let (w, h) = r.size();
+        let s = self.scale;
+        let px = (14.0 * s).round();
+        let m = r.metrics(px);
+        let pad = (12.0 * s).round();
+        let row = m.ch + pad * 0.5;
+        let by = (h * 0.12).round();
+        let view = self.worktrees.clone().unwrap_or_default();
+        let rows = self.shown_worktrees();
+        let pick = self.worktree_index();
+        // Room below the three lines on top; a longer list scrolls with the choice.
+        let room = (((h - by - 2.0 * pad) / row).floor() as usize)
+            .saturating_sub(5)
+            .max(3);
+        self.removal_room.set(room);
+        let mut top = self
+            .worktrees_top
+            .get()
+            .min(rows.len().saturating_sub(room));
+        if pick < top {
+            top = pick;
+        } else if pick >= top + room {
+            top = pick + 1 - room;
+        }
+        self.worktrees_top.set(top);
+        let end = (top + room).min(rows.len());
+        let bw = (m.cw * 150.0 + 2.0 * pad).min(w - 4.0 * pad);
+        let bx = ((w - bw) / 2.0).round();
+        let scrolls = rows.len() > room;
+        let body = 3 + (end - top).max(1) + usize::from(scrolls);
+        let bh = row * body as f32 + 1.5 * pad;
+        let b = (2.0 * s).round();
+        r.rect(bx - b, by - b, bw + 2.0 * b, bh + 2.0 * b, SELECTED, 1.0);
+        r.rect(bx, by, bw, bh, STRIP, 1.0);
+        let cols = ((bw - 2.0 * pad) / m.cw).max(1.0) as usize;
+        let (x, mut y) = (bx + pad, by + pad);
+        let lead = r.text(x, y, px, TEXT, "worktrees that could go  ");
+        r.text(
+            x + lead,
+            y,
+            px,
+            DIM,
+            &clip(&view.head, cols.saturating_sub(25)),
+        );
+        y += row;
+        let folders = self.worktree_folders();
+        let folder = match &self.worktrees_folder {
+            Some(f) => format!("under {f} only"),
+            None => format!("under any of {} folders", folders.len()),
+        };
+        let said = match &view.busy {
+            Some(busy) => format!("{folder}  ·  {busy}…"),
+            None => folder,
+        };
+        r.text(x, y, px, DIM, &clip(&said, cols));
+        y += row;
+        // Columns: name, branch, folder, idle, pull request, size, then why not or "could go".
+        let widths = [18, 20, 24, 6, 13, 9];
+        let head = ["name", "branch", "under", "idle", "pull request", "size"];
+        let mut cx = x;
+        for (title, width) in head.iter().zip(widths) {
+            r.text(cx, y, px, DIM, title);
+            cx += m.cw * (width + 1) as f32;
+        }
+        y += row;
+        if rows.is_empty() {
+            r.text(x, y, px, DIM, "none yet");
+        }
+        for (i, wt) in rows[top..end].iter().enumerate() {
+            let chosen = top + i == pick;
+            if chosen {
+                r.rect(
+                    bx + pad * 0.5,
+                    y - pad * 0.25,
+                    bw - pad,
+                    row,
+                    HERE_BAND,
+                    1.0,
+                );
+            }
+            let color = match (chosen, wt.against.is_none()) {
+                (true, _) | (false, true) => TEXT,
+                (false, false) => DIM,
+            };
+            let cells = [&wt.name, &wt.branch, &wt.under, &wt.idle, &wt.pr, &wt.size];
+            let mut cx = x;
+            for (cell, width) in cells.iter().zip(widths) {
+                r.text(cx, y, px, color, &clip(cell, width));
+                cx += m.cw * (width + 1) as f32;
+            }
+            let left = cols.saturating_sub(widths.iter().sum::<usize>() + widths.len());
+            let (why, tone) = match (&wt.against, wt.read) {
+                (_, false) => ("reading".to_string(), DIM),
+                (None, true) => ("could go".to_string(), TEXT),
+                (Some(why), true) => (why.clone(), DIM),
+            };
+            r.text(cx, y, px, tone, &clip(&why, left));
+            y += row;
+        }
+        let below = rows.len() - end;
+        if top > 0 || below > 0 {
+            let said = format!("{top} above, {below} below: up/down, page up/down or the wheel");
+            r.text(x, y, px, DIM, &said);
+        }
+    }
+
     /// The line the user types into, over whatever is shown: to find a terminal, or to
     /// name a new worktree and say what its agent should do first.
     fn line<T: Tile>(&self, r: &mut Renderer, input: &Input, sessions: &[T], list: &[Item]) {
         if input.remove {
             return self.removal_box(r, input, list);
+        }
+        if input.worktrees {
+            return self.worktrees_box(r);
         }
         let (w, h) = r.size();
         let s = self.scale;
@@ -2539,6 +2789,8 @@ impl Ui {
         // Only in the list of all keys: the line has no room to spare for it.
         if all {
             keys.push(hint("m", "load chart, or none", 4));
+            keys.push(hint("shift+d", "remove worktree", 4));
+            keys.push(hint("shift+w", "worktrees that could go", 4));
         }
         if !all {
             keys.push(hint("?", "all keys", 0));
@@ -2691,6 +2943,10 @@ impl Ui {
         let Some(input) = self.input.as_mut() else {
             return Effect::None;
         };
+        // The list of worktrees that could go: the arrows choose, Enter opens its plan.
+        if input.worktrees {
+            return self.worktrees_key(cmd);
+        }
         // The line for the word that removes a worktree takes text, Enter and Escape only.
         if input.remove {
             match cmd {
@@ -2932,6 +3188,7 @@ impl Ui {
                     agent: true,
                     launch: false,
                     remove: false,
+                    worktrees: false,
                     at: bare.then_some(self.cursor),
                     text: String::new(),
                     pick: 0,
@@ -2948,6 +3205,7 @@ impl Ui {
                     agent: false,
                     launch: true,
                     remove: false,
+                    worktrees: false,
                     at: bare.then_some(self.cursor),
                     text: String::new(),
                     pick: 0,
@@ -2965,6 +3223,7 @@ impl Ui {
                     agent: false,
                     launch: false,
                     remove: false,
+                    worktrees: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
@@ -2982,6 +3241,7 @@ impl Ui {
                             agent: false,
                             launch: false,
                             remove: false,
+                            worktrees: false,
                             at: None,
                             text: String::new(),
                             pick: 0,
@@ -3001,6 +3261,7 @@ impl Ui {
                     agent: false,
                     launch: false,
                     remove: true,
+                    worktrees: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
@@ -3010,6 +3271,14 @@ impl Ui {
                 self.removal_top = 0;
                 return Effect::Remove(self.cursor);
             }
+            // Only on the board: the list, with the plan of step 1 behind each row.
+            Cmd::Worktrees if self.mode == Mode::Overview => {
+                self.input = Some(Input::worktrees());
+                self.worktrees_pick = None;
+                self.worktrees_folder = None;
+                self.worktrees_top.set(0);
+                return Effect::Worktrees;
+            }
             Cmd::NewWork => {
                 self.input = Some(Input {
                     find: false,
@@ -3017,6 +3286,7 @@ impl Ui {
                     agent: false,
                     launch: false,
                     remove: false,
+                    worktrees: false,
                     at: None,
                     text: String::new(),
                     pick: 0,
@@ -3355,6 +3625,42 @@ fn here(items: &[Item], cursor: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_folder_the_list_is_narrowed_to_stays_as_more_are_read() {
+        use crate::board::{WorktreeRow, WorktreesView};
+        let row = |name: &str, under: &str| WorktreeRow {
+            path: format!("/home/me/{under}/{name}"),
+            name: name.into(),
+            under: under.into(),
+            ..WorktreeRow::default()
+        };
+        let view = |rows: Vec<WorktreeRow>| WorktreesView {
+            rows,
+            ..WorktreesView::default()
+        };
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.worktrees = Some(view(vec![row("a", "shop/.claude"), row("b", "~/src/wt")]));
+        ui.worktrees_key(Cmd::Base);
+        ui.worktrees_key(Cmd::Base);
+        assert_eq!(ui.worktrees_folder.as_deref(), Some("~/src/wt"));
+        // Another repository's folder is read, sorting before it: the list stays narrowed.
+        ui.worktrees = Some(view(vec![
+            row("a", "shop/.claude"),
+            row("c", "~/src/ash"),
+            row("b", "~/src/wt"),
+        ]));
+        let names: Vec<&str> = ui
+            .shown_worktrees()
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(names, ["b"]);
+        // On from it, then all again.
+        ui.worktrees_key(Cmd::Base);
+        assert_eq!(ui.worktrees_folder, None);
+        assert_eq!(ui.shown_worktrees().len(), 3);
+    }
     use super::*;
     use crate::board::Group;
 

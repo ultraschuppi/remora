@@ -1,0 +1,41 @@
+# The list of worktrees that could go (#170 step 2): Shift+W on the board. Every worktree
+# of the repository, on the board or not, with the folder it lives under, how long nothing
+# happened in it, its pull request and its size. Those that could go come first, largest
+# first; the others say the first reason against them. Enter opens the plan of step 1 for
+# the one chosen, and only its typed word removes it. All names are made up.
+#
+# The rows stand in for what git, gh and the walk would say: a scenario has no real
+# worktree.
+#
+# Image:    remora shot --scenario scenarios/could-go.scn --at 12000 --do "worktrees down" --out could-go.png
+# One folder: Shift+Tab narrows the list to the worktrees an agent tool made in the checkout.
+# Image:    remora shot --scenario scenarios/could-go.scn --at 12000 --do "worktrees base" --out could-go-folder.png
+# Enter: the plan of step 1, over the list; Escape there brings the list back.
+# Image:    remora shot --scenario scenarios/could-go.scn --at 12000 --do "worktrees open" --out could-go-plan.png
+
+session shop 80x16
+@0 \e]0;shop: tidy the cart\x07
+^0 {"hook_event_name":"Stop","cwd":"/src/shop"}
+@0 > tidy the cart totals\n\nDone.\n
+
+worktree search feat/search {"number":41,"state":"merged","checks":"passing"}
+worktree checkout feat/checkout {"number":44,"state":"open","checks":"passing"}
+worktree reports feat/reports
+
+listed search | feat/search | ~/src/shop-wt | 34 d | #41 merged | 3.2 GB | could go
+listed tidy-ivy | agent/tidy-ivy | shop/.claude/worktrees | 96 d | - | 2.8 GB | could go
+listed calm-fern | agent/calm-fern | shop/.claude/worktrees | 173 d | - | 1.9 GB | could go
+listed coupon | feat/coupon | ~/src/shop-wt | 41 d | #29 closed | 640 MB | could go
+listed bold-moss | agent/bold-moss | shop/.claude/worktrees | 52 d | - | 12 MB | could go
+listed reports | feat/reports | ~/src/shop-wt | 2 d | - | 1.3 GB | 13 changed or new files
+listed old-spike | spike/canvas | ~/src/shop-wt | 61 d | - | 210 MB | 2 commits on no branch
+listed quick-elm | agent/quick-elm | shop/.claude/worktrees | 9 d | - | 88 MB | active 9 d ago
+listed checkout | feat/checkout | ~/src/shop-wt | today | #44 open | 46 MB | a terminal is open in it: checkout
+listed shop | main | ~/src | today | - | - | the main worktree
+
+removal search last 9c1e2a4 34 count searches without results
+removal search file .env
+removal search folder target/ 2576980378
+removal search folder node_modules/ 865075200
+removal search total 3489660928
+removal search point pull request #41 is merged: its branch stays

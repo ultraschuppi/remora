@@ -1184,6 +1184,10 @@ impl App {
                 self.ui.input = None;
                 self.ui.message = Some(crate::board::REMOVE_ELSEWHERE.into());
             }
+            Effect::Worktrees | Effect::CloseWorktrees | Effect::RemoveListed => {
+                self.ui.input = None;
+                self.ui.message = Some(crate::board::WORKTREES_ELSEWHERE.into());
+            }
             Effect::Start(false) => self.follow_new = self.send(&format!("new {here}")),
             Effect::Start(true) => {
                 let text = self.ui.submitted.take().unwrap_or_default();

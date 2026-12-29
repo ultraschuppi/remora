@@ -495,6 +495,19 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
             let path: PathBuf = path.components().collect();
             json!({"cmd": "remove-worktree", "path": path, "confirm": confirm, "plan": plan})
         }
+        "worktrees" => {
+            let (mut sizes, mut under) = (false, None);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--json" => json_out = true,
+                    "--sizes" => sizes = true,
+                    "--under" => under = Some(it.next().ok_or("--under needs a folder")?.clone()),
+                    other => return Err(format!("unknown option {other}")),
+                }
+            }
+            json!({"cmd": "worktrees", "sizes": sizes, "under": under})
+        }
         "close" | "focus" => json!({"cmd": word, "id": id()?}),
         "overview" | "next" | "update" => json!({"cmd": word}),
         "login" => {
@@ -547,6 +560,8 @@ fn ctl_command(args: &[String]) -> Result<(), String> {
                 s["badge"]["text"].as_str().unwrap_or("")
             );
         }
+    } else if let Some(rows) = answer["worktrees"].as_array() {
+        print_worktrees(&answer, rows);
     } else if let Some(plan) = answer["plan"].as_array() {
         for line in plan {
             println!("{}", line.as_str().unwrap_or(""));
@@ -850,5 +865,104 @@ fn main() -> ExitCode {
             eprintln!("remora: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `remora ctl worktrees`: the list of worktrees that could go, as the window shows it.
+fn print_worktrees(answer: &serde_json::Value, rows: &[serde_json::Value]) {
+    let text = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    println!("{}", answer["head"].as_str().unwrap_or(""));
+    println!();
+    let here = std::env::current_dir().ok();
+    let cells = |r: &serde_json::Value| {
+        let why = match r["against"].as_str() {
+            None => "could go".to_string(),
+            Some(why) => why.to_string(),
+        };
+        [
+            pasteable(&text(r, "path"), here.as_deref()),
+            text(r, "branch"),
+            text(r, "idle"),
+            text(r, "pr"),
+            text(r, "size"),
+            why,
+        ]
+    };
+    let all: Vec<[String; 6]> = rows.iter().map(cells).collect();
+    let head = ["path", "branch", "idle", "pull request", "size", ""];
+    let mut widths = head.map(str::len);
+    for row in &all {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let line = |cells: &[String]| {
+        let padded: Vec<String> = cells
+            .iter()
+            .zip(widths)
+            .map(|(c, w)| format!("{c:w$}"))
+            .collect();
+        println!("{}", padded.join("  ").trim_end());
+    };
+    line(&head.map(String::from));
+    for row in &all {
+        line(row);
+    }
+    if rows.iter().any(|r| r["against"].is_null()) {
+        println!();
+        println!("To remove one: remora ctl remove-worktree PATH shows its plan first.");
+    }
+}
+
+/// A worktree's folder as one pastes it after `remove-worktree`: from here when it is
+/// inside this folder, else whole; in quotes when it holds a space.
+fn pasteable(path: &str, here: Option<&std::path::Path>) -> String {
+    let whole = remora_ui::git::shown(path);
+    let from_here = here
+        .and_then(|h| std::path::Path::new(&whole).strip_prefix(h).ok())
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(|r| r.to_string_lossy().to_string());
+    let path = from_here.unwrap_or(whole);
+    match path.contains(' ') {
+        true => format!("\"{path}\""),
+        false => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pasteable;
+    use std::path::Path;
+
+    #[test]
+    fn a_worktree_is_printed_as_one_pastes_it() {
+        let here = Path::new(if cfg!(windows) {
+            r"C:\src\shop"
+        } else {
+            "/src/shop"
+        });
+        let inside = if cfg!(windows) {
+            "C:/src/shop/.claude/worktrees/a1"
+        } else {
+            "/src/shop/.claude/worktrees/a1"
+        };
+        let away = if cfg!(windows) {
+            "C:/src/shop-wt/fix"
+        } else {
+            "/src/shop-wt/fix"
+        };
+        let spaced = if cfg!(windows) {
+            "C:/my src/fix"
+        } else {
+            "/my src/fix"
+        };
+        let from_here = Path::new(".claude").join("worktrees").join("a1");
+        assert_eq!(pasteable(inside, Some(here)), from_here.to_string_lossy());
+        assert_eq!(pasteable(away, Some(here)), remora_ui::git::shown(away));
+        assert_eq!(pasteable(away, None), remora_ui::git::shown(away));
+        assert_eq!(
+            pasteable(spaced, Some(here)),
+            format!("\"{}\"", remora_ui::git::shown(spaced))
+        );
     }
 }
