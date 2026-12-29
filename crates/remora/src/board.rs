@@ -826,7 +826,7 @@ pub struct RemovalView {
 }
 
 /// One worktree in the list of those that could go (#170 step 2).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorktreeRow {
     /// As git names it: Enter opens its plan.
     pub path: String,

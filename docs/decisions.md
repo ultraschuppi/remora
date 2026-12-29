@@ -1039,6 +1039,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - **Reasons:** a row that cannot go says its first reason, with remora's reasons
       first (the same `add_reasons` as the plan). What cannot be told is a reason: an
       unknown pull request blocks like an open one.
+    - **Pull requests:** only a repository with a remote that may be on GitHub has any
+      to ask for. That means github.com, a host gh knows, a name with "github" in it, or
+      an ssh alias, which gh resolves. Without such a remote, or when gh itself says none
+      is on a host it knows, there is no reason against: otherwise nothing could ever go
+      in a GitLab or local repository. Open pull requests are asked for on their own, and
+      a full page of them (1000) cannot be told. gh gets 30 s.
     - **Reading:** on a worker, at most four gits at a time, one `gh pr list` per
       repository, and one walk at a time for sizes, only while the list is open. Opening
       it waits for none of that.

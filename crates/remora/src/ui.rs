@@ -903,8 +903,8 @@ pub struct Ui {
     pub worktrees: Option<crate::board::WorktreesView>,
     /// The row chosen in it, by its path: rows move as sizes are read.
     pub worktrees_pick: Option<String>,
-    /// The folder it is narrowed to: 0 for all, else 1 + an index into `folders`.
-    pub worktrees_folder: usize,
+    /// The folder it is narrowed to, by its name: folders join the list as it is read.
+    pub worktrees_folder: Option<String>,
     /// The first row the box shows.
     worktrees_top: std::cell::Cell<usize>,
     /// The browser view without a live connection to remora (#163): the board is hidden,
@@ -955,7 +955,7 @@ impl Ui {
             removal_room: std::cell::Cell::new(10),
             worktrees: None,
             worktrees_pick: None,
-            worktrees_folder: 0,
+            worktrees_folder: None,
             worktrees_top: std::cell::Cell::new(0),
         }
     }
@@ -1602,10 +1602,7 @@ impl Ui {
 
     /// The rows the list shows: all, or those under the folder chosen.
     pub fn shown_worktrees(&self) -> Vec<&crate::board::WorktreeRow> {
-        let folder = self
-            .worktrees_folder
-            .checked_sub(1)
-            .and_then(|i| self.worktree_folders().get(i).cloned());
+        let folder = &self.worktrees_folder;
         self.worktrees
             .iter()
             .flat_map(|v| v.rows.iter())
@@ -1643,8 +1640,12 @@ impl Ui {
                 self.move_worktree_pick(-pages * page)
             }
             Cmd::Base => {
-                self.worktrees_folder =
-                    (self.worktrees_folder + 1) % (self.worktree_folders().len() + 1);
+                // The next folder by name, then all again.
+                let folders = self.worktree_folders();
+                self.worktrees_folder = match &self.worktrees_folder {
+                    None => folders.first().cloned(),
+                    Some(now) => folders.iter().find(|f| *f > now).cloned(),
+                };
                 self.worktrees_pick = None;
                 self.worktrees_top.set(0);
             }
@@ -1727,11 +1728,7 @@ impl Ui {
         );
         y += row;
         let folders = self.worktree_folders();
-        let folder = match self
-            .worktrees_folder
-            .checked_sub(1)
-            .and_then(|i| folders.get(i))
-        {
+        let folder = match &self.worktrees_folder {
             Some(f) => format!("under {f} only"),
             None => format!("under any of {} folders", folders.len()),
         };
@@ -3278,7 +3275,7 @@ impl Ui {
             Cmd::Worktrees if self.mode == Mode::Overview => {
                 self.input = Some(Input::worktrees());
                 self.worktrees_pick = None;
-                self.worktrees_folder = 0;
+                self.worktrees_folder = None;
                 self.worktrees_top.set(0);
                 return Effect::Worktrees;
             }
@@ -3628,6 +3625,42 @@ fn here(items: &[Item], cursor: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_folder_the_list_is_narrowed_to_stays_as_more_are_read() {
+        use crate::board::{WorktreeRow, WorktreesView};
+        let row = |name: &str, under: &str| WorktreeRow {
+            path: format!("/home/me/{under}/{name}"),
+            name: name.into(),
+            under: under.into(),
+            ..WorktreeRow::default()
+        };
+        let view = |rows: Vec<WorktreeRow>| WorktreesView {
+            rows,
+            ..WorktreesView::default()
+        };
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.worktrees = Some(view(vec![row("a", "shop/.claude"), row("b", "~/src/wt")]));
+        ui.worktrees_key(Cmd::Base);
+        ui.worktrees_key(Cmd::Base);
+        assert_eq!(ui.worktrees_folder.as_deref(), Some("~/src/wt"));
+        // Another repository's folder is read, sorting before it: the list stays narrowed.
+        ui.worktrees = Some(view(vec![
+            row("a", "shop/.claude"),
+            row("c", "~/src/ash"),
+            row("b", "~/src/wt"),
+        ]));
+        let names: Vec<&str> = ui
+            .shown_worktrees()
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(names, ["b"]);
+        // On from it, then all again.
+        ui.worktrees_key(Cmd::Base);
+        assert_eq!(ui.worktrees_folder, None);
+        assert_eq!(ui.shown_worktrees().len(), 3);
+    }
     use super::*;
     use crate::board::Group;
 

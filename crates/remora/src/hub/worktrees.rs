@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use super::removal::{size, Plan};
 use super::Hub;
 use crate::board::{WorktreeRow, WorktreesView};
-use crate::git::{self, Glance, PrMark};
+use crate::git::{self, Glance, PrMark, Prs};
 
 /// How long nothing may have happened in a worktree before it could go: a commit, a
 /// changed file git has, or Claude Code writing a conversation there.
@@ -29,8 +29,8 @@ const DAY: u64 = 86_400;
 #[derive(Clone, Debug, PartialEq)]
 enum Seen<T> {
     Waiting,
-    /// It was asked and could not say.
-    Unknown,
+    /// It was asked and could not say: why.
+    Unknown(String),
     Known(T),
 }
 
@@ -124,7 +124,7 @@ impl Row {
                 Seen::Known(Some(pr)) if pr.state == "open" => {
                     return Some(format!("pull request #{} is open", pr.number))
                 }
-                Seen::Unknown => {
+                Seen::Unknown(_) => {
                     return Some("whether a pull request is open cannot be told".into())
                 }
                 Seen::Waiting => return Some("its pull request is being looked up".into()),
@@ -158,7 +158,7 @@ impl Row {
         };
         let pr = match (&self.pr, &self.branch) {
             (Seen::Known(Some(pr)), _) => format!("#{} {}", pr.number, pr.state),
-            (Seen::Unknown, Some(_)) => "PR ?".into(),
+            (Seen::Unknown(_), Some(_)) => "PR ?".into(),
             _ => String::new(),
         };
         let size = match (self.size, self.sizing) {
@@ -254,6 +254,15 @@ fn view_of(rows: &[Row], repos: usize, done: bool, now: u64) -> WorktreesView {
     let mut head = format!("{worktrees} in {repos}: {could} could go");
     if held > 0 {
         head.push_str(&format!(", holding {} as read so far", size(held)));
+    }
+    // What stops every row of a repository is said once, with why.
+    if let Some(why) = rows.iter().find_map(|r| match &r.pr {
+        Seen::Unknown(why) => Some(why),
+        _ => None,
+    }) {
+        head.push_str(&format!(
+            "; whether pull requests are open cannot be told ({why})"
+        ));
     }
     let unread = shown.iter().filter(|(v, _)| !v.read).count();
     let sizing = rows.iter().any(|r| r.sizing);
@@ -454,9 +463,12 @@ impl Hub {
                     let prs = git::prs_by_branch(Path::new(main));
                     for row in rows.lock().unwrap().iter_mut().filter(|r| r.repo == *main) {
                         row.pr = match (&prs, &row.branch) {
-                            (None, _) => Seen::Unknown,
-                            (Some(prs), Some(branch)) => Seen::Known(prs.get(branch).cloned()),
-                            (Some(_), None) => Seen::Known(None),
+                            // Not on GitHub: no pull request to ask for, none against it.
+                            (Prs::NoGitHub, _) | (_, None) => Seen::Known(None),
+                            (Prs::Unknown(why), _) => Seen::Unknown(why.clone()),
+                            (Prs::Known(prs), Some(branch)) => {
+                                Seen::Known(prs.get(branch).cloned())
+                            }
                         };
                     }
                     self.wake();
@@ -583,8 +595,14 @@ mod tests {
         assert_eq!(row.against(NOW), None);
         assert_eq!(row.view(NOW).pr, "#41 merged");
         // What cannot be told is against; a detached one has no pull request to ask for.
-        row.pr = Seen::Unknown;
+        row.pr = Seen::Unknown("gh is not installed".into());
         assert!(row.against(NOW).unwrap().contains("cannot be told"));
+        // Said once for the whole list too, with why.
+        let head = view_of(std::slice::from_ref(&row), 1, true, NOW).head;
+        assert!(
+            head.ends_with("cannot be told (gh is not installed)"),
+            "{head}"
+        );
         row.branch = None;
         row.detached = true;
         assert_eq!(row.against(NOW), None);
@@ -666,16 +684,15 @@ mod tests {
         let view = hub.worktrees_for_ctl(true);
         assert_eq!(view.rows.len(), 3, "{view:?}");
         let row = |name: &str| view.rows.iter().find(|r| r.name == name).unwrap().clone();
-        // No remote here: gh cannot say whether a pull request is open, and the row says so.
-        assert_eq!(row("a1").pr, "PR ?");
-        let unknown = "whether a pull request is open cannot be told";
-        assert_eq!(row("a1").against.unwrap(), unknown);
+        // No remote here: no pull request to ask gh for, and none against it.
+        assert_eq!(row("a1").pr, "");
+        assert_eq!(row("a1").against.unwrap(), "1 changed or new file");
         assert!(
             row("a1").under.ends_with(".claude/worktrees"),
             "{:?}",
             row("a1")
         );
-        assert_eq!(row("fix").against.unwrap(), unknown);
+        assert_eq!(row("fix").against.unwrap(), "active today");
         assert_eq!(row("fix").idle, "today");
         assert_eq!(row("shop").against.unwrap(), "the main worktree");
         // Sizes were asked for: each that git was asked about has one.
@@ -683,6 +700,7 @@ mod tests {
         assert!(view
             .head
             .starts_with("3 worktrees in 1 repository: 0 could go"));
+        assert!(!view.head.contains("cannot be told"), "{}", view.head);
         assert!(view.rows.iter().all(|r| r.read));
     }
 

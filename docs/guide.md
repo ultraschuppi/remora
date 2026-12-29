@@ -172,8 +172,12 @@ pauses it, and the header says why. It never switches a branch.
   there (from Claude Code's own folder of conversations); a refreshed git index does not
   count. One could go after 14 such days with no open pull request; those come first,
   largest first. The others say the first reason against them: the main worktree, a
-  terminal or Claude Code in it, an open pull request (or that it cannot be told, when
-  `gh` cannot answer), changed or new files, commits on no branch, recent activity.
+  terminal or Claude Code in it, an open pull request, changed or new files, commits on
+  no branch, recent activity. Pull requests are asked of `gh` only for a repository with
+  a remote that may be on GitHub (github.com, a GitHub Enterprise host gh knows, or an
+  ssh alias); elsewhere there are none to ask for. When `gh` cannot answer there (not
+  installed, not signed in, offline, more than 30 s), whether one is open cannot be told:
+  that stops every row of the repository, and the line at the top says why.
 
   `Up`/`Down` choose, `Shift+Tab` narrows the list to one folder at a time, `Enter` opens
   the plan above for the one chosen; after the plan the list is back. Removing stays one
@@ -181,7 +185,7 @@ pauses it, and the header says why. It never switches a branch.
   about four worktrees at a time and `gh` once per repository, on a worker, so the board
   does not wait; sizes are read one folder at a time, and only while the list is open.
   There is no notice, light or message about them. `remora ctl worktrees` prints the same
-  list.
+  list, each with its path as you would give it to `remora ctl remove-worktree`.
 
   ![the list of worktrees that could go](shots/could-go.png)
 - **Colour strip:** a thin strip (light mint, dark violet, light pink, in turn) marks
