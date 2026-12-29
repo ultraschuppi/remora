@@ -122,7 +122,25 @@ pauses it, and the header says why. It never switches a branch.
 - **Leaving:** closing the last terminal of a worktree takes the worktree off the board
   (it stays on disk; find brings it back), unless it holds work that is nowhere else; then
   it stays as a hollow tile that says `3 uncommitted` or `2 unpushed`. remora never
-  removes a worktree.
+  removes a worktree on its own.
+- **Removing:** `Shift+D` on the board opens a plan for the selected worktree, read on the
+  spot: the folder, its branch (it stays, with all its commits; remora deletes no branch),
+  the last commit, commits on no remote, an open pull request (it stays too), and what goes
+  that git does not have: ignored files by name first (`.env`), then ignored folders with
+  their size, and links (what a link points to stays). Sizes say what the folder holds,
+  not what removing frees: on macOS and Linux they count blocks on disk, on Windows file
+  sizes. They are read only while the plan is open; until then a folder says `reading…`.
+  It cannot go while it is the main worktree or the folder remora started in, holds a
+  terminal or an agent running outside remora, has changed or untracked files, has commits
+  on no branch, remote branch or tag, is in a rebase, merge, cherry-pick or bisect, is
+  locked, or holds another worktree; nor when git fails or does not answer. Typing
+  `remove` and `Enter` reads everything again first; if anything differs, you get the new
+  plan instead and nothing is removed. Then `git worktree remove` runs, without `--force`,
+  and no terminal can start there meanwhile. If git refuses, remora says why. If it stops
+  halfway (on Windows a file held open can do that), remora names the folder that is left
+  and deletes none of it.
+
+  ![the plan to remove a worktree](shots/removing.png)
 
   ![a worktree that keeps its tile](shots/leaving.png)
 - **Colour strip:** a thin strip (light mint, dark violet, light pink, in turn) marks
@@ -259,6 +277,10 @@ it does nothing. The hooks only report, except for the note after a restart (see
     remora ctl new --resume ID         # Claude Code picking up conversation ID
     remora ctl new --cwd ../other -- npm test
     remora ctl worktree feat/search --prompt "add a search box" --model sonnet
+    remora ctl remove-worktree ../shop-wt/feat-search
+                                       # the plan and its id; changes nothing
+    remora ctl remove-worktree --confirm remove --plan ID -- ../shop-wt/feat-search
+                                       # removes it, if that is still the plan
     remora ctl focus 3                 # zoom the window into terminal 3
     remora ctl next                    # ... into the next one that waits for you
     remora ctl close 3

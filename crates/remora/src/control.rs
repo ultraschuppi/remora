@@ -584,6 +584,7 @@ impl Control {
     /// once in the footer when it comes, so it is not missed.
     pub fn refresh(&mut self) {
         use crate::hub::Update;
+        self.removal();
         self.ui.others = others(&self.hub);
         self.ui.launchers = self.hub.launchers();
         // Zoomed into a terminal: what changed in its worktree is seen. The band in focus
@@ -645,11 +646,29 @@ impl Control {
         }
     }
 
+    /// Keeps the plan to remove a worktree and its line in step: the plan shows while
+    /// the line is open, a line closed any way closes the plan, and what a removal came
+    /// to is said once, closing the line.
+    fn removal(&mut self) {
+        let line = self.ui.input.as_ref().is_some_and(|i| i.remove);
+        if !line && self.hub.removal_open() {
+            self.hub.close_removal();
+        }
+        if let Some(said) = self.hub.take_removal_said() {
+            if line {
+                self.ui.input = None;
+            }
+            self.ui.message = Some(said);
+        }
+        self.ui.removal = self.hub.removal_view();
+    }
+
     /// Carries out one command in a window of `w` x `h` pixels.
     pub fn apply(&mut self, cmd: Cmd, w: f32, h: f32) {
         // The user is busy in remora: a restart when idle waits for calm.
         self.hub.note_input();
         self.apply_view(cmd, w, h);
+        self.removal();
         let open = self.ui.input.is_some() || self.rest.iter().any(|v| v.ui.input.is_some());
         self.hub.set_line_open(0, open);
     }
@@ -684,7 +703,7 @@ impl Control {
     /// Keeps an open line across a restart: what kind it is, what was typed, the model
     /// picked, and where (the selected worktree, and whether it starts in a bare tile).
     pub fn save_line(&self, file: &Path) {
-        let Some(input) = &self.ui.input else {
+        let Some(input) = self.ui.input.as_ref().filter(|i| !i.remove) else {
             let _ = std::fs::remove_file(file);
             return;
         };
@@ -726,6 +745,7 @@ impl Control {
             parent: flag("parent"),
             agent: flag("agent"),
             launch: flag("launch"),
+            remove: false,
             at,
             text: v
                 .get("text")
@@ -795,6 +815,27 @@ impl Control {
                     Err(e) => self.ui.message = Some(e),
                 }
             }
+            // Git is read apart: the plan fills in while the window goes on.
+            Effect::Remove(i) => {
+                // The worktree the tile stands under; git says what it is, a scenario says
+                // it for a folder that is not there.
+                let key = list.get(i).map(|s| s.group().key).filter(|k| !k.is_empty());
+                let opened = match key {
+                    Some(key) => self.hub.open_removal(Path::new(&key), &key),
+                    None => Err("no worktree here to remove".into()),
+                };
+                if let Err(e) = opened {
+                    self.ui.input = None;
+                    self.ui.message = Some(e);
+                }
+            }
+            Effect::ConfirmRemove => {
+                let word = self.ui.submitted.take().unwrap_or_default();
+                if let Err(e) = self.hub.confirm_removal(&word) {
+                    self.ui.message = Some(e);
+                }
+            }
+            Effect::CancelRemove => self.hub.close_removal(),
             Effect::None => {}
             Effect::Quit => self.quit = true,
             Effect::Start(agent) => self.new_session(agent),
@@ -1904,6 +1945,53 @@ worktree spare spike/search
         assert_eq!(ctl.ui.others.len(), 1);
     }
 
+    #[test]
+    fn shift_d_opens_a_plan_the_word_removes_and_escape_keeps_the_worktree() {
+        use crate::git::tests::{real_repo, run_git};
+        let (main, linked) = real_repo("ctl-remove");
+        std::fs::write(linked.join(".env"), "TOKEN=x\n").unwrap();
+        let hub = Hub::new(Clock::real(), || {});
+        hub.add_dormant(&linked, None);
+        let mut ctl = Control::new(hub, Mode::Overview);
+        let wait = |ctl: &mut Control, what: &str, check: &dyn Fn(&Control) -> bool| {
+            let start = std::time::Instant::now();
+            loop {
+                ctl.refresh();
+                if check(ctl) {
+                    return;
+                }
+                assert!(start.elapsed().as_secs() < 30, "timed out: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let ready = |c: &Control| c.ui.removal.as_ref().is_some_and(|v| v.ready);
+        run(&mut ctl, "remove");
+        assert!(ctl.ui.input.as_ref().is_some_and(|i| i.remove));
+        wait(&mut ctl, "the plan", &ready);
+        let plan = ctl.ui.removal.clone().unwrap();
+        assert!(plan.lines.iter().any(|(l, _)| l == "  .env"), "{plan:?}");
+        // Escape keeps it, and the plan closes with the line.
+        run(&mut ctl, "cancel");
+        assert!(ctl.ui.input.is_none() && ctl.ui.removal.is_none());
+        assert!(!ctl.hub.removal_open());
+        // A wrong word says so and removes nothing; the word does.
+        run(&mut ctl, "remove");
+        wait(&mut ctl, "the plan again", &ready);
+        run(&mut ctl, "type:keep open");
+        assert!(ctl
+            .ui
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("nothing was removed"));
+        assert!(linked.exists() && ctl.ui.input.is_some());
+        run(&mut ctl, "type:remove open");
+        wait(&mut ctl, "it is removed", &|c| c.ui.input.is_none());
+        let said = ctl.ui.message.clone().unwrap();
+        assert!(said.contains("its branch feat/fix stays"), "{said}");
+        assert!(!linked.exists());
+        assert!(run_git(&main, &["branch", "--list", "feat/fix"]).contains("feat/fix"));
+    }
     #[test]
     fn shift_tab_in_the_new_worktree_line_picks_where_it_comes_off_from_once() {
         use crate::board::Base;

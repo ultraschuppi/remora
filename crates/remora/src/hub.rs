@@ -13,6 +13,9 @@ use crate::hooks;
 use crate::session::{default_command, Clock, Kind, Session};
 use serde_json::{json, Value};
 
+mod removal;
+pub use removal::{plan_lines, Plan as RemovalPlan, WORD as REMOVE_WORD};
+
 /// Something only the window can do, asked for from outside.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
@@ -138,6 +141,16 @@ pub struct Hub {
     /// How each worktree `start_worktree` began came out: the terminal's id, or why
     /// not. For `ctl worktree`, which waits for it (`await_worktree`).
     made: Mutex<HashMap<PathBuf, Result<u32, String>>>,
+    /// The plan to remove a worktree that the window has open, and its removal (#170).
+    removal: Mutex<Option<removal::Removal>>,
+    /// Counts the plans opened: a worker of an older one changes nothing.
+    removal_gen: std::sync::atomic::AtomicU64,
+    /// The folders of worktrees being removed: nothing starts there meanwhile.
+    removing: Mutex<Vec<PathBuf>>,
+    /// What the last removal the window asked for came to, until it is said.
+    removal_said: Mutex<Option<String>>,
+    /// Plans a scenario states, by folder: used in place of what git would say.
+    staged_removals: Mutex<HashMap<PathBuf, (RemovalPlan, git::Sizes)>>,
 }
 
 /// Where updating this remora from its source checkout stands.
@@ -420,6 +433,11 @@ impl Hub {
             update_source: Mutex::new(None),
             making: Mutex::new(Vec::new()),
             made: Mutex::new(HashMap::new()),
+            removal: Mutex::new(None),
+            removal_gen: std::sync::atomic::AtomicU64::new(0),
+            removing: Mutex::new(Vec::new()),
+            removal_said: Mutex::new(None),
+            staged_removals: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1112,6 +1130,10 @@ impl Hub {
         };
         // Without a folder it starts where remora did; say so, so the tile knows its place.
         let cwd = cwd.or(self.home.as_deref());
+        // A worktree being removed: no terminal starts there, not even a restart.
+        if cwd.is_some_and(|d| self.being_removed(d)) {
+            return Err("this worktree is being removed".into());
+        }
         let (cols, rows) = *self.grid.lock().unwrap();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let env: Vec<(String, String)> = self

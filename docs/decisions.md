@@ -114,6 +114,7 @@ Calls made by agents while building remora, newest last. One short entry each: w
     `git worktree add -b NAME` and put the folder at `<repository>-wt/<name>` beside the
     repository. This is the one place where remora runs git to change something. Removing
     a worktree can lose work, so that stays with the user.
+    Narrowed by decision 103: remora removes one when the user asks, after a plan.
 36. **A first prompt is an argument, not typed text.** The new agent is started as
     `claude "<prompt>"`. remora still never sends keys to a terminal on its own.
 37. **Numbers mean worktrees; the same number again walks its terminals.** With one
@@ -989,3 +990,17 @@ Calls made by agents while building remora, newest last. One short entry each: w
     `ctl list` gained `background`, left out during a turn, when nobody knows it. chrono came
     in for the local time; only the sender has it. Left out on purpose: cost, load, the tool in
     use (stale before it is drawn), titles, and a team program's alerts and logins.
+103. **remora removes a worktree only when asked, after a plan and a typed word** (#170,
+    narrowing 35). `Shift+D` (never `d`, which splits) or `remora ctl remove-worktree PATH`
+    shows a plan; only the word `remove` carries it out, and `ctl` needs the plan's id too, so
+    a yes belongs to one plan. Right before git runs everything is read again; any difference
+    gives a new plan and removes nothing. When in doubt it refuses: its own checks fail
+    closed (any git error, time-out or unknown answer is a no), unlike `git::unfinished`, which
+    only colours a light. Git does the removing, `git worktree remove -- PATH`, never with
+    `--force`, and only a worktree its own list names. remora deletes nothing itself, no
+    branch, and not what git leaves when it stops halfway: it names that folder instead.
+    Ignored files go with the worktree without git asking, so the plan names them, single
+    files first. Sizes are read only while a plan is open, on a worker that a closed plan
+    stops, without following links; by blocks on Unix, by file size on Windows, where the
+    blocks are not to be had cheaply. The browser view does not remove: its protocol is
+    unchanged, and `D` there says where it works.

@@ -27,6 +27,11 @@
 //!                           request as above)
 //! making docs-site fetching origin
 //!                           that worktree is still being made, in this step, from time 0
+//! removal docs-site file .env
+//!                           what a plan to remove that worktree (`D`) says, instead of
+//!                           what git would: `last ID DAYS SUBJECT`, `unpushed N`, `file NAME`,
+//!                           `folder NAME BYTES`, `link NAME`, `total BYTES`, `point TEXT`,
+//!                           `against TEXT`; one per line
 //! other old-spike spike/x  a worktree of the repository that is not on the board (optional:
 //!                           its branch); find offers it
 //! launcher {"label":"Help","match":"https://chat.example.com/t/","prompt":"/thread-helper {url}"}
@@ -94,6 +99,8 @@ pub struct Scenario {
     pub kept: Vec<(String, String)>,
     /// Worktrees still being made, by name: `making NAME STEP`.
     pub making: Vec<(String, String)>,
+    /// What a plan to remove a worktree says, by name: `removal NAME WHAT ...`.
+    pub removals: Vec<(String, String)>,
     /// remora's own load, a second each, oldest first: `load CPU MB [PAINT_MS]`.
     pub load: Vec<crate::resources::Bucket>,
     /// Worktrees that came from another: child, parent.
@@ -164,6 +171,7 @@ impl Scenario {
         let mut worktrees = Vec::new();
         let mut kept = Vec::new();
         let mut making = Vec::new();
+        let mut removals = Vec::new();
         let mut load = Vec::new();
         let mut nested = Vec::new();
         let mut update = None;
@@ -251,6 +259,25 @@ impl Scenario {
                         paint_ms: n.get(2).copied(),
                     }),
                     _ => return Err(err("expected `load CPU MB [PAINT_MS]`".into())),
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("removal ") {
+                let known = [
+                    "last ",
+                    "unpushed ",
+                    "file ",
+                    "folder ",
+                    "link ",
+                    "total ",
+                    "point ",
+                    "against ",
+                ];
+                match rest.split_once(' ') {
+                    Some((name, what)) if known.iter().any(|k| what.starts_with(k)) => {
+                        removals.push((name.to_string(), what.to_string()))
+                    }
+                    _ => return Err(err("expected `removal NAME last|unpushed|file|folder|link|total|point|against ...`".into())),
                 }
                 continue;
             }
@@ -405,6 +432,7 @@ impl Scenario {
             worktrees,
             kept,
             making,
+            removals,
             load,
             nested,
             update,
@@ -450,6 +478,16 @@ impl Scenario {
             tile.set_kept(why.map(|(_, why)| why.clone()));
             if let Some((_, step)) = self.making.iter().find(|(n, _)| n == name) {
                 tile.set_making(Some(step));
+            }
+            let said: Vec<&str> = self
+                .removals
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, w)| w.as_str())
+                .collect();
+            if !said.is_empty() {
+                let (plan, sizes) = staged_removal(&dir, branch.as_deref(), &said);
+                hub.stage_removal(plan, sizes);
             }
         }
         hub.set_others(
@@ -541,4 +579,60 @@ impl Player {
         hub.clock.set(until_ms);
         hub.regroup();
     }
+}
+
+/// The plan to remove a worktree that a scenario states (`removal NAME ...`), as if git
+/// had said it: for shots of the plan, which has no real worktree to read.
+fn staged_removal(
+    dir: &std::path::Path,
+    branch: Option<&str>,
+    said: &[&str],
+) -> (crate::hub::RemovalPlan, crate::git::Sizes) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut facts = crate::git::Facts {
+        spelled: dir.display().to_string(),
+        main: "/home/me/src/shop".into(),
+        head: "4f2c9e1d".repeat(5),
+        branch: branch.map(str::to_string),
+        last: ("4f2c9e1".into(), now, String::new()),
+        unpushed: Some(0),
+        files: Vec::new(),
+        folders: Vec::new(),
+        links: Vec::new(),
+        against: Vec::new(),
+    };
+    let (mut against, mut points) = (Vec::new(), Vec::new());
+    let mut sizes = crate::git::Sizes::default();
+    for line in said {
+        let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match what {
+            "last" => {
+                let mut parts = rest.splitn(3, ' ');
+                let id = parts.next().unwrap_or("").to_string();
+                let days: u64 = parts.next().and_then(|d| d.parse().ok()).unwrap_or(0);
+                let subject = parts.next().unwrap_or("").to_string();
+                facts.last = (id, now.saturating_sub(days * 86400), subject);
+            }
+            "unpushed" => facts.unpushed = rest.parse().ok(),
+            "file" => facts.files.push(rest.to_string()),
+            "folder" => {
+                let (name, bytes) = rest.split_once(' ').unwrap_or((rest, ""));
+                facts.folders.push(name.to_string());
+                sizes.folders.push(bytes.parse().ok());
+            }
+            "link" => facts.links.push(rest.to_string()),
+            "total" => sizes.total = rest.parse().ok(),
+            "point" => points.push(rest.to_string()),
+            _ => against.push(rest.to_string()),
+        }
+    }
+    let plan = crate::hub::RemovalPlan {
+        dir: dir.to_path_buf(),
+        facts: Some(facts),
+        against,
+        points,
+    };
+    (plan, sizes)
 }

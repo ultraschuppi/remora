@@ -585,6 +585,8 @@ pub enum Cmd {
     Find,
     /// Open the line that makes a new worktree.
     NewWork,
+    /// Open the plan to remove the selected worktree, and the line for the word (#170).
+    Remove,
     /// In that line: the next place the new worktree comes off from (`Base`).
     Base,
     /// Open the line that starts an agent from a pasted link, by the user's launchers.
@@ -640,6 +642,7 @@ impl Cmd {
             "alone" => Cmd::Alone,
             "find" => Cmd::Find,
             "new-work" => Cmd::NewWork,
+            "remove" => Cmd::Remove,
             "launch" => Cmd::Launch,
             "base" => Cmd::Base,
             "thread" => Cmd::Thread,
@@ -728,6 +731,10 @@ impl Base {
 pub const NO_THREAD: &str =
     "no review thread: no pull request here, or no line in it that .remora/pr.json's thread_line names";
 
+/// What `D` says in the browser view, which never removes a worktree.
+pub const REMOVE_ELSEWHERE: &str =
+    "removing a worktree works in the window, or with remora ctl remove-worktree";
+
 /// What `r` says on a tile with no pull request.
 pub const NO_PR: &str = "no pull request here";
 
@@ -773,6 +780,31 @@ pub enum Effect {
     Meter(bool),
     /// Open the pull request of the tile at this index. Without one, the user gets `NO_PR`.
     Pr(usize),
+    /// Open a plan to remove the worktree of the tile at this index (`D`). A browser view
+    /// says where that works instead.
+    Remove(usize),
+    /// The user typed a word for the open plan and pressed Enter (`Ui::submitted`).
+    ConfirmRemove,
+    /// The plan was closed.
+    CancelRemove,
+}
+
+/// What the window shows of a worktree the user asked to remove (#170): the plan, and
+/// whether the word removes it now. The browser view never gets one: it says where
+/// removing works instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemovalView {
+    /// The group key of the worktree.
+    pub key: String,
+    /// The plan, line by line: the text, and whether it is against removing.
+    pub lines: Vec<(String, bool)>,
+    /// Typing the word and Enter removes it now.
+    pub ready: bool,
+    /// What happens instead of waiting for the word, and since how long (ms): reading
+    /// what git says, checking again, removing.
+    pub busy: Option<(String, u64)>,
+    /// True while git removes it: Escape then only closes the view.
+    pub removing: bool,
 }
 
 /// The user's choice of what a worktree stands under.

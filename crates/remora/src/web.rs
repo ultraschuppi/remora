@@ -1179,6 +1179,11 @@ impl App {
             // A browser tab never ends remora; the question is only asked in the window.
             // Quitting is for the window or the command line.
             Effect::None | Effect::Quit => {}
+            // Removing a worktree deletes files: only the window and `ctl` do it (#170).
+            Effect::Remove(_) | Effect::ConfirmRemove | Effect::CancelRemove => {
+                self.ui.input = None;
+                self.ui.message = Some(crate::board::REMOVE_ELSEWHERE.into());
+            }
             Effect::Start(false) => self.follow_new = self.send(&format!("new {here}")),
             Effect::Start(true) => {
                 let text = self.ui.submitted.take().unwrap_or_default();
