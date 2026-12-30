@@ -1011,6 +1011,16 @@ impl Session {
         self.shared.lock().unwrap().kept = why;
     }
 
+    /// Whether a program that is no agent has the alternate screen (`Tile::whole_screen`).
+    pub fn whole_screen(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        let agent = s.kind == Kind::Agent
+            || s.agent.is_some()
+            || s.agent_id.is_some()
+            || s.found_agent.is_some();
+        !agent && s.parser.screen().alternate_screen()
+    }
+
     /// What its processes burn, when it stayed above one core long enough to say.
     pub fn busy(&self) -> Option<u32> {
         let s = self.shared.lock().unwrap();
@@ -1278,6 +1288,9 @@ impl Tile for Arc<Session> {
     fn cost(&self) -> Option<Option<u64>> {
         Session::cost(self)
     }
+    fn whole_screen(&self) -> bool {
+        Session::whole_screen(self)
+    }
     fn busy(&self) -> Option<u32> {
         Session::busy(self)
     }
@@ -1349,6 +1362,21 @@ mod tests {
         assert_eq!(url.as_deref(), Some("https://example.com/pull/7"));
         assert_eq!(viewer.screen().contents(), "main PR #7");
         assert_eq!(viewer.screen().cursor_position(), (0, 10));
+    }
+
+    #[test]
+    fn an_editor_has_the_whole_screen_and_an_agent_never_does() {
+        let s = Session::scripted(1, "shell", 40, 4, Clock::fixed());
+        assert!(!s.whole_screen());
+        s.feed(b"\x1b[?1049h\x1b[Hnotes.txt");
+        assert!(s.whole_screen());
+        // An agent may draw there too, and what it said last still counts.
+        s.hook(r#"{"hook_event_name":"SessionStart","session_id":"one"}"#);
+        assert!(!s.whole_screen());
+        s.hook(r#"{"hook_event_name":"SessionEnd","session_id":"one"}"#);
+        assert!(s.whole_screen());
+        s.feed(b"\x1b[?1049l");
+        assert!(!s.whole_screen());
     }
 
     #[test]

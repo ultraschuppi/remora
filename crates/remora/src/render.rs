@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use fontdue::{Font, FontSettings};
 
+use crate::preview::Line;
+
 pub const DEFAULT_FG: [u8; 3] = [0xd8, 0xd8, 0xd8];
 pub const DEFAULT_BG: [u8; 3] = [0x16, 0x16, 0x1a];
 const CURSOR: [u8; 3] = [0xb4, 0xb4, 0xb4];
@@ -462,11 +464,7 @@ impl Renderer {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         let (cw, ch) = (m.cw, m.ch);
-        let cursor = if !cursor || screen.hide_cursor() || screen.scrollback() > 0 {
-            None
-        } else {
-            Some(screen.cursor_position())
-        };
+        let cursor = cursor_of(screen).filter(|_| cursor);
 
         let mut fronts: Vec<Inst> = Vec::new();
         for row in 0..rows {
@@ -477,57 +475,105 @@ impl Renderer {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let mut fg = resolve(cell.fgcolor(), DEFAULT_FG);
-                let mut bg = resolve(cell.bgcolor(), DEFAULT_BG);
-                if cell.inverse() {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if cell.dim() {
-                    fg = mix(fg, bg, 0.45);
-                }
-                if cursor == Some((row, col)) {
-                    bg = CURSOR;
-                    fg = DEFAULT_BG;
-                }
-                let span = if cell.is_wide() { 2.0 } else { 1.0 };
                 let (x, y) = (
                     ox + (col as f32 * cw).round(),
                     oy + (row as f32 * ch).round(),
                 );
+                let span = if cell.is_wide() { 2.0 } else { 1.0 };
                 let cell_w = ox + ((col as f32 + span) * cw).round() - x;
                 let cell_h = oy + ((row as f32 + 1.0) * ch).round() - y;
-                if bg != DEFAULT_BG {
-                    let inst = self.solid(x, y, cell_w, cell_h, bg, 1.0);
-                    self.list.push(inst);
-                }
-                if cell.underline() {
-                    let t = (px / 14.0).round().max(1.0);
-                    fronts.push(self.solid(x, y + m.ascent + t, cell_w, t, fg, 1.0));
-                }
-                let Some(c) = cell.contents().chars().next() else {
-                    continue;
-                };
-                if c == ' ' {
-                    continue;
-                }
-                if let Some(g) = self.glyph(c, px) {
-                    // Centre glyphs that are wider than their cells (symbols from the
-                    // fallback fonts); normal glyphs keep their own bearing.
-                    let avail = cw * span;
-                    let gx = if g.w + g.xmin > avail {
-                        x + ((avail - g.w) / 2.0).round()
-                    } else {
-                        x + g.xmin
-                    };
-                    fronts.push(Inst {
-                        rect: [gx, y + m.ascent - g.ymin - g.h, g.w, g.h],
-                        uv: g.uv,
-                        color: self.color(fg, 1.0),
-                    });
-                }
+                let under = cursor == Some((row, col));
+                self.cell(&mut fronts, cell, [x, y, cell_w, cell_h], px, under);
             }
         }
         self.list.append(&mut fronts);
+    }
+
+    /// The last lines of a terminal screen (`preview::tail`) with their top left at (x, y).
+    pub fn lines(
+        &mut self,
+        screen: &vt100::Screen,
+        lines: &[Line],
+        x: f32,
+        y: f32,
+        px: f32,
+        cursor: bool,
+    ) {
+        let m = self.metrics(px);
+        let (ox, oy) = (x.round(), y.round());
+        let cursor = cursor_of(screen).filter(|_| cursor);
+        let mut fronts: Vec<Inst> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let y = oy + (i as f32 * m.ch).round();
+            let cell_h = oy + ((i as f32 + 1.0) * m.ch).round() - y;
+            let mut col = 0.0;
+            for at in line {
+                let cell = at.and_then(|(row, col)| screen.cell(row, col));
+                let span = match cell {
+                    Some(cell) if cell.is_wide() => 2.0,
+                    _ => 1.0,
+                };
+                if let Some(cell) = cell {
+                    let x = ox + (col * m.cw).round();
+                    let cell_w = ox + ((col + span) * m.cw).round() - x;
+                    let under = cursor.is_some() && cursor == *at;
+                    self.cell(&mut fronts, cell, [x, y, cell_w, cell_h], px, under);
+                }
+                col += span;
+            }
+        }
+        self.list.append(&mut fronts);
+    }
+
+    /// One cell of a terminal screen in `[x, y, w, h]`: its background now, its text and
+    /// underline into `fronts`, which go over all backgrounds.
+    fn cell(
+        &mut self,
+        fronts: &mut Vec<Inst>,
+        cell: &vt100::Cell,
+        [x, y, w, h]: [f32; 4],
+        px: f32,
+        cursor: bool,
+    ) {
+        let m = self.metrics(px);
+        let mut fg = resolve(cell.fgcolor(), DEFAULT_FG);
+        let mut bg = resolve(cell.bgcolor(), DEFAULT_BG);
+        if cell.inverse() {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        if cell.dim() {
+            fg = mix(fg, bg, 0.45);
+        }
+        if cursor {
+            bg = CURSOR;
+            fg = DEFAULT_BG;
+        }
+        if bg != DEFAULT_BG {
+            let inst = self.solid(x, y, w, h, bg, 1.0);
+            self.list.push(inst);
+        }
+        if cell.underline() {
+            let t = (px / 14.0).round().max(1.0);
+            fronts.push(self.solid(x, y + m.ascent + t, w, t, fg, 1.0));
+        }
+        let Some(c) = cell.contents().chars().next().filter(|c| *c != ' ') else {
+            return;
+        };
+        if let Some(g) = self.glyph(c, px) {
+            // Centre glyphs that are wider than their cells (symbols from the
+            // fallback fonts); normal glyphs keep their own bearing.
+            let avail = m.cw * if cell.is_wide() { 2.0 } else { 1.0 };
+            let gx = if g.w + g.xmin > avail {
+                x + ((avail - g.w) / 2.0).round()
+            } else {
+                x + g.xmin
+            };
+            fronts.push(Inst {
+                rect: [gx, y + m.ascent - g.ymin - g.h, g.w, g.h],
+                uv: g.uv,
+                color: self.color(fg, 1.0),
+            });
+        }
     }
 
     /// Sends the frame to `view`. Returns true when the frame should be drawn once more
@@ -601,6 +647,11 @@ impl Renderer {
         queue.submit([encoder.finish()]);
         std::mem::take(&mut self.atlas_was_reset)
     }
+}
+
+/// Where the cursor shows: not while the program hides it, nor when scrolled back.
+pub fn cursor_of(screen: &vt100::Screen) -> Option<(u16, u16)> {
+    (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position())
 }
 
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
