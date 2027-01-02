@@ -1,0 +1,74 @@
+# Numbers the user gave (#185): `k` then a digit gives the selected terminal that key, and
+# the digit opens it from then on, wherever its tile stands. The number stands in a bright
+# box at the start of the title, on large and small tiles and in focus. Tiles without one
+# show none, and the headings no longer count worktrees. All names are made up.
+#
+# Pictures in docs/shots: numbers.png (Board) and numbers-focus.png (Focus).
+#
+# Board:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --out numbers.png
+# Focus:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "jump:1 wait:400" --out numbers-focus.png
+# Giving:     remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number" --out numbers-ask.png
+# Given:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number jump:4" --out numbers-given.png
+
+session lead 120x36
+number 0
+@0 \e]0;lead: plan the next release\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop"}
+@+100 \e[?25l\e[1m> plan the next release\e[0m\n\n\e[32m●\e[0m Read(docs/plan.md)\n\n\e[32m●\e[0m Agent(api: pages for the order list)\n\n\e[32m●\e[0m Three pieces run: api, web and cart. I look again when one of them stops.\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n> \n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m
+^+500 {"hook_event_name":"Stop"}
+
+session shop-sh 120x36
+@0 \e]0;shell\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ git log --oneline -3\na1c9e02 Merge the cart totals\n77d0b1f Receipts by mail\n0be2f41 Search ranks by stock\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session design 120x36
+branch feat/design
+number 1
+@0 \e]0;design: how orders get pages\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/design"}
+@+100 \e[?25l\e[1m> how should the order list get pages?\e[0m\n\n\e[32m●\e[0m Read(src/orders/list.ts)\n\n\e[32m●\e[0m Pages of 50, the old address gives the first one. Written to docs/pages.md.\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n> \n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m
+^+500 {"hook_event_name":"Stop"}
+
+session api 120x36
+branch feat/api
+number 2
+@0 \e]0;api: pages for the order list\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/api"}
+@+100 \e[?25l\e[1m> add pages to /orders\e[0m\n\n\e[32m●\e[0m Update(src/orders/list.ts)\n\n\e[32m●\e[0m Bash(npm test -- orders)\n\n\e[32m●\e[0m The list now comes in pages of 50. All 18 tests pass.\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n> \n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m
+^+500 {"hook_event_name":"Stop"}
+
+session api-test 120x36
+branch feat/api
+number 7
+@0 \e]0;npm test\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/api"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm test -- orders\nok 18 passed, 0 failed\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session web 120x36
+branch feat/web
+@0 \e]0;web: order table with pages\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/web"}
+@+100 \e[?25l\e[1m> use the new pages in the order table\e[0m\n\n\e[32m●\e[0m Read(src/orders/table.tsx)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make migrate\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session web-dev 120x36
+branch feat/web
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/web"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3000\nGET /orders 200 in 41 ms\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session cart 120x36
+branch feat/cart
+number 3
+@0 \e]0;cart: totals with tax\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/cart"}
+@+100 \e[?25l\e[1m> why are the cart totals wrong with a voucher?\e[0m\n\n\e[32m●\e[0m Update(src/cart/totals.ts)\n\n\e[32m●\e[0m The tax was added after the voucher. Fixed, with a test for each case.\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n> \n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m
+^+500 {"hook_event_name":"Stop"}
+
+session docs 120x36
+branch feat/docs
+@0 \e]0;docs: how to deploy\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/docs"}
+@+100 \e[?25l\e[1m> write down how we deploy\e[0m\n\n\e[32m●\e[0m Write(docs/deploy.md)\n\n\e[32m●\e[0m The guide is written. Two steps still need a person.\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n> \n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m
+^+500 {"hook_event_name":"Stop"}

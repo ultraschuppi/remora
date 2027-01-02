@@ -909,6 +909,9 @@ fn describe(session: &Session) -> Value {
         "short_badge": session.short_badge().map(|b| b.text),
         "thread": session.pr().and_then(|p| p.thread),
         "pr_url": session.pr().and_then(|p| p.url),
+        // The key the user gave it, 0 to 9, or null (#185). 0 is a number like any other.
+        "number": session.number(),
+        "comes_back": session.comes_back(),
     })
 }
 
@@ -1176,6 +1179,11 @@ fn stream_board(
                         }
                         None
                     }
+                    // `number ID N`: gives that terminal the key N, or takes it back (#185).
+                    ("number", Some(id)) => match kind.parse::<u8>() {
+                        Ok(n) => hub.give_number(id, n).err(),
+                        Err(_) => Some("a number is 0 to 9".to_string()),
+                    },
                     // A key or click in the browser view, and its own line open or not:
                     // a restart when idle waits for both to settle.
                     ("busy", _) => {
@@ -1973,6 +1981,17 @@ mod tests {
         let e = socket.read(&mut [0u8; 1]).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
         assert!(start.elapsed() >= limit && start.elapsed() < limit * 40);
+    }
+
+    #[test]
+    fn the_browser_view_is_told_each_terminals_number_zero_too() {
+        use crate::session::Clock;
+        let hub = crate::hub::Hub::new(Clock::fixed(), || {});
+        let (a, b) = (hub.add_scripted("a", 80, 24), hub.add_scripted("b", 80, 24));
+        hub.give_number(a.id, 0).unwrap();
+        assert_eq!(super::describe(&a)["number"], serde_json::json!(0));
+        assert!(super::describe(&b)["number"].is_null());
+        assert_eq!(super::describe(&a)["comes_back"], serde_json::json!(true));
     }
 
     #[test]

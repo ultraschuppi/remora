@@ -951,6 +951,11 @@ impl Control {
                 }
                 self.refresh();
             }
+            Effect::Number(i, number) => {
+                if let Err(why) = self.hub.give_number(list[i].id, number) {
+                    self.ui.message = Some(why);
+                }
+            }
             Effect::Close(i) => {
                 self.hub.close(&list[i]);
                 // A scripted session is gone at once; a program takes a moment and
@@ -1055,6 +1060,38 @@ mod tests {
                 ctl.apply(cmd, W, H);
             }
         }
+    }
+
+    #[test]
+    fn a_number_given_on_the_board_stays_with_its_terminal_wherever_it_moves() {
+        let (mut ctl, _player) = five();
+        let id_at = |ctl: &Control, i: usize| ctl.hub.list()[i].id;
+        let c = id_at(&ctl, 2);
+        // `k` then `3` on the third tile: the hub has it, the board says so.
+        run(&mut ctl, "right right number jump:3");
+        assert_eq!(ctl.hub.get(c).unwrap().number(), Some(3));
+        assert!(ctl.ui.message.clone().unwrap().starts_with("3 is"));
+        // Its tile moves; 3 still opens it, and 1 (nobody's) does nothing.
+        assert!(ctl.hub.move_session(c, -2));
+        run(&mut ctl, "jump:1");
+        assert_eq!(ctl.ui.mode, Mode::Overview);
+        run(&mut ctl, "jump:3");
+        assert_eq!(ctl.ui.mode, Mode::Focus);
+        assert_eq!(ctl.selected().map(|s| s.id), Some(c));
+        // Given to another from a terminal's board again: it moves there.
+        run(&mut ctl, "toggle right number jump:3");
+        let numbered: Vec<u32> = ctl
+            .hub
+            .list()
+            .iter()
+            .filter(|s| s.number() == Some(3))
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(numbered.len(), 1);
+        assert_ne!(numbered[0], c);
+        // Taken back: digits count worktrees again.
+        run(&mut ctl, "number jump:3");
+        assert!(ctl.hub.list().iter().all(|s| s.number().is_none()));
     }
 
     #[test]

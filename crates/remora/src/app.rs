@@ -408,6 +408,13 @@ impl ApplicationHandler<()> for App {
                 if self.ctl.ui.preedit.is_some() {
                     return;
                 }
+                // A question takes the next key, and nothing else acts on it (#185).
+                if self.ctl.ui.asking() && self.ctl.ui.input.is_none() {
+                    if !keys::is_modifier(&event.logical_key) {
+                        self.apply(keys::answer_cmd(&event, self.mods));
+                    }
+                    return;
+                }
                 if self.shortcut(&event) {
                     return;
                 }

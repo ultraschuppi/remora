@@ -269,6 +269,9 @@ impl TeamView {
     }
 }
 
+/// Why `k` refuses on a tile without a terminal (#185).
+pub const NO_NUMBER_HERE: &str = "no terminal here to number: start one first";
+
 /// What the controls need to know of one tile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
@@ -277,6 +280,10 @@ pub struct Item {
     pub group: Group,
     /// Its pull request links a review thread, so `t` has somewhere to go.
     pub thread: bool,
+    /// The key the user gave it, 0 to 9 (#185).
+    pub number: Option<u8>,
+    /// Remora starts it again after a restart, and its number with it.
+    pub comes_back: bool,
 }
 
 /// The models `w` offers, after Claude Code's own default (no `--model`). Claude Code
@@ -431,6 +438,8 @@ pub fn items<T: Tile>(tiles: &[T]) -> Vec<Item> {
         title: t.title(),
         group: t.group(),
         thread: t.has_thread(),
+        number: t.number(),
+        comes_back: t.comes_back(),
     };
     tiles.iter().map(item).collect()
 }
@@ -484,6 +493,14 @@ pub trait Tile {
     /// A worktree being made here: the step, and how long it has taken so far (ms).
     fn making(&self) -> Option<(String, u64)> {
         None
+    }
+    /// The key the user gave it, 0 to 9 (#185).
+    fn number(&self) -> Option<u8> {
+        None
+    }
+    /// Whether remora starts it again after a restart, and its number with it.
+    fn comes_back(&self) -> bool {
+        false
     }
 }
 
@@ -560,8 +577,12 @@ pub enum Cmd {
     New,
     /// Start Claude Code in a new session, reporting to remora.
     Agent,
-    /// Select session number N (from 1) and zoom into it.
+    /// A digit, 0 to 9: the terminal the user gave that number, else (while nobody has
+    /// one) the worktree of that place on the board, from 1. Just after `Number`, the
+    /// number to give.
     Jump(usize),
+    /// Give the selected terminal a number: the next key says which (#185).
+    Number,
     /// Scroll the terminal in focus back by this many pages (negative: forward).
     Scroll(i32),
     /// Mark text in the terminal in focus: from row and column to row and column of what
@@ -657,6 +678,7 @@ impl Cmd {
             "pr" => Cmd::Pr,
             "keys" => Cmd::Keys,
             "meter" => Cmd::Meter,
+            "number" => Cmd::Number,
             "erase" => Cmd::Erase,
             "cancel" => Cmd::Cancel,
             _ => {
@@ -773,6 +795,9 @@ pub enum Effect {
     Back,
     /// Close the session at this index for good.
     Close(usize),
+    /// Give the terminal at this index this number, or take it back if it has it (#185):
+    /// `Hub::give_number`.
+    Number(usize, u8),
     /// Quit remora: the user said yes to cutting off the turns that run.
     Quit,
     /// Put the worktree at this index of `Ui::others` on the board, and select its tile.
@@ -1240,6 +1265,8 @@ mod tests {
             title: String::new(),
             group,
             thread: false,
+            number: None,
+            comes_back: false,
         };
         assert_eq!(tab_name(&item), "docs");
         item.state = State::Idle;

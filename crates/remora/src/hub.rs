@@ -1170,6 +1170,49 @@ impl Hub {
         self.sessions.lock().unwrap().clone()
     }
 
+    /// Gives terminal `id` the key `number` (#185), taking it from whichever terminal had
+    /// it; gives it back to nobody when `id` has it already. The one place a number is
+    /// given while remora runs: the window and the browser view both come here, and the
+    /// list stays locked throughout, so two terminals never have one number.
+    pub fn give_number(&self, id: u32, number: u8) -> Result<Numbered, String> {
+        if number > 9 {
+            return Err("a number is 0 to 9".into());
+        }
+        let done = {
+            let list = self.sessions.lock().unwrap();
+            let target = list.iter().find(|s| s.id == id).ok_or("no such terminal")?;
+            if target.dormant {
+                return Err(crate::board::NO_NUMBER_HERE.into());
+            }
+            if target.number() == Some(number) {
+                target.set_number(None);
+                Numbered::Taken
+            } else {
+                let mut from = None;
+                for other in list.iter().filter(|s| s.number() == Some(number)) {
+                    other.set_number(None);
+                    from = Some(other.id);
+                }
+                target.set_number(Some(number));
+                Numbered::Given { from }
+            }
+        };
+        self.wake();
+        Ok(done)
+    }
+
+    /// Gives `number` to `session` if no terminal has it: for terminals started again
+    /// from the saved list, whose file may have been damaged.
+    fn give_number_if_free(&self, session: &Session, number: Option<u8>) {
+        let Some(number) = number.filter(|n| *n <= 9) else {
+            return;
+        };
+        let list = self.sessions.lock().unwrap();
+        if !list.iter().any(|s| s.number() == Some(number)) {
+            session.set_number(Some(number));
+        }
+    }
+
     pub fn get(&self, id: u32) -> Option<Arc<Session>> {
         self.sessions
             .lock()
@@ -1567,23 +1610,45 @@ impl Hub {
             })
             .collect();
         if !recent.is_zero() {
-            for (at, when, saved) in self.reaped.lock().unwrap().iter() {
-                if when.elapsed() <= recent {
-                    let mut saved = saved.clone();
-                    if saved.resume.as_deref().is_some_and(|c| elsewhere(0, c)) {
-                        saved.resume = None;
-                        saved.agent = false;
-                    }
-                    list.insert((*at).min(list.len()), Some(saved));
+            // A number is one terminal's (#185): one in the list keeps it over one that
+            // ended, and of two that ended, the one that ended later.
+            let live: Vec<u8> = list.iter().flatten().filter_map(|s| s.number).collect();
+            let reaped: Vec<(usize, Instant, Saved)> = self
+                .reaped
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, when, _)| when.elapsed() <= recent)
+                .cloned()
+                .collect();
+            for (i, (at, when, saved)) in reaped.iter().enumerate() {
+                let mut saved = saved.clone();
+                if saved.resume.as_deref().is_some_and(|c| elsewhere(0, c)) {
+                    saved.resume = None;
+                    saved.agent = false;
                 }
+                let later = |(j, (_, other, s)): (usize, &(usize, Instant, Saved))| {
+                    s.number == saved.number && (*other, j) > (*when, i)
+                };
+                if saved.number.is_some_and(|n| live.contains(&n))
+                    || reaped.iter().enumerate().any(later)
+                {
+                    saved.number = None;
+                }
+                list.insert((*at).min(list.len()), Some(saved));
             }
         }
         let list: Vec<Value> = list
             .into_iter()
             .flatten()
             .map(|s| {
-                json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume,
-                        "turn_open": s.turn_open, "model": s.model })
+                let mut entry = json!({ "dir": s.dir, "agent": s.agent, "resume": s.resume,
+                        "turn_open": s.turn_open, "model": s.model });
+                // Left out without one: an older remora reads the file as it always did.
+                if let Some(number) = s.number {
+                    entry["number"] = json!(number);
+                }
+                entry
             })
             .collect();
         json!({ "sessions": list }).to_string()
@@ -1620,6 +1685,9 @@ impl Hub {
         };
         let mut started = 0;
         for item in value["sessions"].as_array().into_iter().flatten() {
+            // Checked before narrowing: 259 is no number, not 3. One a terminal started
+            // before has (a damaged file) is not given a second time.
+            let number = item["number"].as_u64().filter(|n| *n <= 9).map(|n| n as u8);
             let Some(dir) = item["dir"]
                 .as_str()
                 .map(PathBuf::from)
@@ -1644,12 +1712,14 @@ impl Hub {
                 if item["turn_open"].as_bool() == Some(true) {
                     agent.mark_interrupted();
                 }
+                self.give_number_if_free(&agent, number);
                 started += 1;
             } else if let Ok(shell) = self.spawn(&[], Some(&dir)) {
                 if agent {
                     shell.remember_agent(resume);
                 }
                 shell.set_outside(outside);
+                self.give_number_if_free(&shell, number);
                 started += 1;
             }
         }
@@ -2506,6 +2576,15 @@ struct WorktreePlan {
 /// a big repository: never on the window's thread.
 fn make_worktree(plan: &WorktreePlan) -> Result<(), String> {
     make_worktree_with(plan, |_| {})
+}
+
+/// What `Hub::give_number` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Numbered {
+    /// The terminal has the number now; `from` had it before.
+    Given { from: Option<u32> },
+    /// It had the number, and now nobody has.
+    Taken,
 }
 
 /// The steps a worktree being made goes through, as its tile says them (#112).
@@ -4202,6 +4281,188 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 1);
         hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
+    }
+
+    #[test]
+    fn a_number_is_one_terminals_and_the_same_again_takes_it_back() {
+        let hub = Hub::new(Clock::fixed(), || {});
+        let (a, b) = (hub.add_scripted("a", 80, 24), hub.add_scripted("b", 80, 24));
+        assert_eq!(hub.give_number(a.id, 3), Ok(Numbered::Given { from: None }));
+        // Given to another, it moves, and says from which.
+        let moved = hub.give_number(b.id, 3);
+        assert_eq!(moved, Ok(Numbered::Given { from: Some(a.id) }));
+        assert_eq!((a.number(), b.number()), (None, Some(3)));
+        assert_eq!(hub.give_number(b.id, 3), Ok(Numbered::Taken));
+        assert_eq!(b.number(), None);
+        // 0 is a number like any other; one terminal has one number at most.
+        hub.give_number(a.id, 0).unwrap();
+        hub.give_number(a.id, 5).unwrap();
+        assert_eq!(a.number(), Some(5));
+        assert!(hub.give_number(a.id, 10).is_err());
+        assert!(hub.give_number(999, 4).is_err());
+        // A worktree nobody is in takes none.
+        let bare = hub.add_dormant(&std::env::temp_dir(), None);
+        assert_eq!(
+            hub.give_number(bare.id, 4),
+            Err(crate::board::NO_NUMBER_HERE.to_string())
+        );
+        assert_eq!(bare.number(), None);
+    }
+
+    #[test]
+    fn a_number_given_again_just_before_a_quit_from_outside_is_saved_once() {
+        // A (3) ends by itself, the user gives 3 to B, remora is asked to quit within
+        // the 5 s: only B comes back with 3.
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("renumbered");
+        let hub = Hub::new(Clock::real(), || {});
+        let shells: Vec<Arc<Session>> = ["a", "b", "c"]
+            .iter()
+            .map(|name| {
+                std::fs::create_dir_all(root.join(name)).unwrap();
+                hub.spawn(&[], Some(&root.join(name))).unwrap()
+            })
+            .collect();
+        // Each folder with its number, in the order of the folders.
+        let numbers = |hub: &Hub| -> Vec<(String, Option<u64>)> {
+            let text = hub.saved_counting(RECENTLY_ENDED);
+            let list: Value = serde_json::from_str(&text).unwrap();
+            let mut out: Vec<(String, Option<u64>)> = list["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    let dir = PathBuf::from(s["dir"].as_str().unwrap());
+                    let name = dir.file_name().unwrap().to_string_lossy().to_string();
+                    (name, s["number"].as_u64())
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        let want = |b: Option<u64>| vec![("a".into(), None), ("b".into(), b), ("c".into(), None)];
+        let procs = hooks::processes_born();
+        let end = |s: &Arc<Session>| {
+            // Ended in front of the user: it leaves the list.
+            s.set_watched(9, true);
+            s.end_tree(&procs);
+            wait_for("it ended", || s.exited());
+            hub.reap();
+        };
+        hub.give_number(shells[0].id, 3).unwrap();
+        end(&shells[0]);
+        hub.give_number(shells[1].id, 3).unwrap();
+        assert_eq!(numbers(&hub), want(Some(3)));
+        // Both ended: the one that ended later keeps it.
+        std::thread::sleep(Duration::from_millis(20));
+        end(&shells[1]);
+        assert_eq!(hub.list().len(), 1);
+        assert_eq!(numbers(&hub), want(Some(3)));
+        hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
+    }
+
+    #[test]
+    fn numbers_come_back_with_their_terminals_and_a_damaged_one_is_no_number() {
+        let root = std::env::temp_dir().join(crate::test_dir()).join("numbers");
+        let dir = |name: &str| root.join(name);
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            std::fs::create_dir_all(dir(name)).unwrap();
+        }
+        let saved = json!({ "sessions": [
+            { "dir": dir("a"), "agent": false, "number": 0 },
+            { "dir": dir("b"), "agent": false, "number": 9 },
+            { "dir": dir("c"), "agent": false, "number": 10 },
+            { "dir": dir("d"), "agent": false, "number": -1 },
+            { "dir": dir("e"), "agent": false, "number": "3" },
+            // Checked before narrowing: not 3.
+            { "dir": dir("f"), "agent": false, "number": 259 },
+            // Its folder is gone: it is skipped and leaves its number to the next.
+            { "dir": dir("gone"), "agent": false, "number": 5 },
+            { "dir": dir("g"), "agent": false, "number": 5 },
+            // A second 0 from a damaged file: the first one keeps it.
+            { "dir": dir("h"), "agent": false, "number": 0 },
+        ]});
+        let numbers = |hub: &Hub| -> Vec<(String, Option<u8>)> {
+            let name = |s: &Session| {
+                s.dir()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            };
+            hub.list().iter().map(|s| (name(s), s.number())).collect()
+        };
+        let want: Vec<(String, Option<u8>)> = [
+            ("a", Some(0)),
+            ("b", Some(9)),
+            ("c", None),
+            ("d", None),
+            ("e", None),
+            ("f", None),
+            ("g", Some(5)),
+            ("h", None),
+        ]
+        .map(|(n, d)| (n.to_string(), d))
+        .to_vec();
+        let hub = Hub::new(Clock::real(), || {});
+        assert_eq!(hub.restore_with(&saved.to_string(), |_| None), 8);
+        assert_eq!(numbers(&hub), want);
+        // Written as a plain number, and left out where there is none.
+        let text = hub.saved();
+        let list: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(list["sessions"][0]["number"], json!(0), "{text}");
+        assert_eq!(list["sessions"][1]["number"], json!(9), "{text}");
+        assert!(list["sessions"][2].get("number").is_none(), "{text}");
+        // Round trip: the same numbers again.
+        let next = Hub::new(Clock::real(), || {});
+        assert_eq!(next.restore_with(&text, |_| None), 8);
+        assert_eq!(numbers(&next), want);
+        for s in hub.list().into_iter().chain(next.list()) {
+            s.kill();
+        }
+    }
+
+    #[test]
+    fn an_agent_keeps_its_number_whichever_way_it_comes_back() {
+        let root = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("agent-numbers");
+        let (one, two, three) = (root.join("one"), root.join("two"), root.join("three"));
+        for d in [&one, &two, &three] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Resumed, and a shell because the conversation runs outside remora.
+        let saved = json!({ "sessions": [
+            { "dir": one, "agent": true, "resume": "r-1", "number": 1 },
+            { "dir": two, "agent": true, "resume": "held-2", "number": 2 },
+        ]});
+        let hub = Hub::with_hooks(Clock::real(), || {});
+        hub.set_agent_program(Some(lasting_agent()));
+        let holder = |id: &str| (id == "held-2").then_some(4242);
+        assert_eq!(hub.restore_with(&saved.to_string(), holder), 2);
+        let list = hub.list();
+        let at = |d: &Path| list.iter().find(|s| s.dir().as_deref() == Some(d)).unwrap();
+        assert!(at(&one).command.join(" ").ends_with("--resume r-1"));
+        assert_eq!(at(&one).number(), Some(1));
+        assert_eq!(at(&two).outside(), Some(4242));
+        assert_eq!(at(&two).number(), Some(2));
+        // A shell because Claude Code is missing here.
+        let next = Hub::with_hooks(Clock::real(), || {});
+        next.set_agent_program(None);
+        let saved = json!({ "sessions": [
+            { "dir": three, "agent": true, "resume": "r-3", "number": 3 },
+        ]});
+        assert_eq!(next.restore_with(&saved.to_string(), |_| None), 1);
+        let shell = next.list().remove(0);
+        assert!(!shell.command.iter().any(|a| a == "r-3"));
+        assert_eq!(shell.number(), Some(3));
+        for s in hub.list().into_iter().chain(next.list()) {
+            s.kill();
+        }
+        hub.cleanup();
+        next.cleanup();
     }
 
     #[test]
