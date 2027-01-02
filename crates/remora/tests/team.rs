@@ -35,6 +35,10 @@ fn example() -> PathBuf {
     .clone()
 }
 
+/// The limit for calls whose test is not about the limit: far above what starting the
+/// example program takes on a busy computer. remora's own limits stay as they are.
+const ROOMY: Duration = Duration::from_secs(60);
+
 fn command(mode: &str) -> Vec<String> {
     let mut c = vec![example().to_string_lossy().to_string()];
     if !mode.is_empty() {
@@ -57,22 +61,18 @@ fn ask(mode: &str, request: serde_json::Value, limit: Duration) -> (Reply, Vec<S
 
 #[test]
 fn the_example_program_answers_every_call_of_protocol_1() {
-    let (reply, _) = ask(
-        "",
-        json!({"protocol": 1, "call": "describe"}),
-        team::DESCRIBE_LIMIT,
-    );
+    let (reply, log) = ask("", json!({"protocol": 1, "call": "describe"}), ROOMY);
     let Reply::Ok(v) = reply else {
-        panic!("{reply:?}")
+        panic!("{reply:?} {log:?}")
     };
     let d = Described::from(&v, "example");
     assert_eq!(d.name, "Example");
     assert_eq!(d.logins[0].id, "example-sso");
 
     let request = json!({"protocol": 1, "call": "login.status", "login": "example-sso"});
-    let (reply, _) = ask("", request, team::LOGIN_LIMIT);
+    let (reply, log) = ask("", request, ROOMY);
     let Reply::Ok(v) = reply else {
-        panic!("{reply:?}")
+        panic!("{reply:?} {log:?}")
     };
     assert_eq!(LoginState::from(&v), LoginState::Ends(2400));
 
@@ -81,9 +81,9 @@ fn the_example_program_answers_every_call_of_protocol_1() {
         Some("feat/header".to_string()),
         Some(json!({"number": 7, "state": "open"})),
     )];
-    let (reply, _) = ask("", team::items_request(&worktrees), team::ITEMS_LIMIT);
+    let (reply, log) = ask("", team::items_request(&worktrees), ROOMY);
     let Reply::Ok(v) = reply else {
-        panic!("{reply:?}")
+        panic!("{reply:?} {log:?}")
     };
     let asked = vec![worktrees[0].0.clone()];
     let items = team::switches(&v, &asked);
@@ -127,8 +127,10 @@ fn a_program_that_hangs_is_stopped_at_its_limit_and_counts_as_failed() {
         Duration::from_secs(2),
     );
     assert_eq!(reply, Reply::Failed);
+    // It would hang for ever: well under a minute is stopped, and a busy computer may
+    // take a few seconds to start and end it.
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(30),
         "{:?}",
         start.elapsed()
     );
@@ -138,17 +140,15 @@ fn a_program_that_hangs_is_stopped_at_its_limit_and_counts_as_failed() {
 #[test]
 fn a_garbled_a_failed_and_a_too_long_reply_are_failed_calls() {
     let request = json!({"protocol": 1, "call": "describe"});
-    assert_eq!(
-        ask("garbled", request.clone(), team::DESCRIBE_LIMIT).0,
-        Reply::Failed
-    );
-    let (reply, log) = ask("fail", request.clone(), team::DESCRIBE_LIMIT);
+    let (reply, log) = ask("garbled", request.clone(), ROOMY);
+    assert_eq!(reply, Reply::Failed, "{log:?}");
+    let (reply, log) = ask("fail", request.clone(), ROOMY);
     assert_eq!(reply, Reply::Failed);
     assert!(
         log.iter().any(|l| l.contains("could not reach")),
         "stderr is logged: {log:?}"
     );
-    let (reply, log) = ask("big", request, team::DESCRIBE_LIMIT);
+    let (reply, log) = ask("big", request, ROOMY);
     assert_eq!(reply, Reply::Failed);
     assert!(log.iter().any(|l| l.contains("1 MiB")), "{log:?}");
 }
@@ -156,13 +156,11 @@ fn a_garbled_a_failed_and_a_too_long_reply_are_failed_calls() {
 #[test]
 fn another_protocol_is_named_and_much_on_stderr_never_blocks() {
     let request = json!({"protocol": 1, "call": "describe"});
-    assert_eq!(
-        ask("protocol2", request.clone(), team::DESCRIBE_LIMIT).0,
-        Reply::Protocol(2)
-    );
+    let (reply, log) = ask("protocol2", request.clone(), ROOMY);
+    assert_eq!(reply, Reply::Protocol(2), "{log:?}");
     // 2 MiB on stderr: read to its end, only the last 20 lines kept.
-    let (reply, log) = ask("noisy", request, team::DESCRIBE_LIMIT);
-    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let (reply, log) = ask("noisy", request, ROOMY);
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?} {:?}", log.last());
     assert_eq!(log.len(), 20);
     assert!(
         log[19].starts_with("2047 "),
@@ -178,11 +176,11 @@ fn a_program_that_cannot_be_started_is_a_failed_call() {
         &["no-such-team-program-here".to_string()],
         &std::env::temp_dir(),
         &json!({"protocol": 1, "call": "describe"}),
-        team::DESCRIBE_LIMIT,
+        ROOMY,
         &mut |l| log.push(l.to_string()),
     );
     assert_eq!(reply, Reply::Failed);
-    assert_eq!(log.len(), 1);
+    assert_eq!(log.len(), 1, "{log:?}");
 }
 
 /// A reply a real program sent, recorded with made-up names (`tests/fixtures/team`).

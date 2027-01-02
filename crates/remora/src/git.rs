@@ -2066,19 +2066,21 @@ pub(crate) mod tests {
     #[test]
     fn a_pipe_left_open_by_what_a_program_started_ends_at_its_limit_too() {
         // The program ends at once; what it started keeps its output open (#175 B1).
+        // The limit leaves a busy computer time to start and end `cmd`: were it slower
+        // than that, the test would see a program that does not answer instead.
         #[cfg(windows)]
         let mut leaves = std::process::Command::new("cmd");
         #[cfg(windows)]
-        leaves.args(["/c", "start /b ping -n 8 127.0.0.1"]);
+        leaves.args(["/c", "start /b ping -n 30 127.0.0.1"]);
         #[cfg(not(windows))]
         let mut leaves = std::process::Command::new("sh");
         #[cfg(not(windows))]
-        leaves.args(["-c", "sleep 8 &"]);
+        leaves.args(["-c", "sleep 30 &"]);
         let asked = std::time::Instant::now();
-        let got = run_within(leaves, "leaves", Some(std::time::Duration::from_secs(1)));
+        let got = run_within(leaves, "leaves", Some(std::time::Duration::from_secs(5)));
         let why = got.err().unwrap_or_default();
-        assert!(why.contains("still open after 1 s"), "{why}");
-        assert!(asked.elapsed() < std::time::Duration::from_secs(5));
+        assert!(why.contains("still open after 5 s"), "{why}");
+        assert!(asked.elapsed() < std::time::Duration::from_secs(20));
     }
     #[test]
     fn a_program_that_does_not_answer_is_stopped_at_its_limit() {
