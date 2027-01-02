@@ -1240,6 +1240,10 @@ fn restart(hub: &Hub, when_idle: bool, yes: bool) -> Result<Value, String> {
         ));
     }
     let wait = when_idle && !holding.is_empty();
+    // The caller hears it if the terminals could not come back, not "restarting" (#186).
+    // Written again when the restart is decided, and as remora ends.
+    hub.write_list_for_restart()
+        .map_err(|why| format!("not restarting: {why}"))?;
     hub.request_restart(wait);
     // A worktree being made gets its terminal first, for a while (#179).
     if let Some((dir, _)) = hub.worktree_starting() {
@@ -1601,19 +1605,116 @@ static RESTARTED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLo
 const SUCCESSOR_WAIT: Duration = Duration::from_secs(15);
 const _: () = assert!(SUCCESSOR_WAIT.as_secs() > 2 * crate::hub::END_WAIT.as_secs());
 
-/// Starts this program again with the same arguments, to pick up the terminals the
-/// saved list names. The new one waits for this one to let go of the state folder.
-/// `--fresh` is left out: a restart is meant to bring everything back.
-pub fn start_successor() -> Result<(), String> {
+/// Set for the remora a restart starts when the one before handed its terminals over
+/// (#186): it picks them up from `HANDOVER_FILE`. Read once, at start.
+const HANDOVER: &str = "REMORA_HANDOVER";
+
+/// Where a run without a saved list hands its terminals over, in the state folder.
+pub const HANDOVER_FILE: &str = "handover.json";
+
+static HANDED_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Takes `REMORA_HANDOVER` out of this remora's environment and remembers it. Called
+/// first thing in `main`, before any terminal or thread starts: a terminal must not
+/// inherit it, or a remora started from one would look for a handover.
+pub fn take_handover_flag() {
+    if std::env::var_os(HANDOVER).is_some() {
+        std::env::remove_var(HANDOVER);
+        HANDED_OVER.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Picks up what a real run starts with, and says where its list goes (#186):
+/// - a run that keeps a list reads `sessions.json` and goes on writing it, as before;
+/// - a run without one (`--fresh`, `-- COMMAND`) hands its terminals over at a restart,
+///   and picks up what the one before handed over if a restart started it.
+///
+/// A handover left over from a start that never came is removed, never picked up later.
+/// Says what the user should hear: a handover that was missing or broken.
+pub fn pick_up(hub: &std::sync::Arc<Hub>, keeps_list: bool) -> Result<Option<String>, String> {
+    pick_up_in(
+        hub,
+        &state_dir()?,
+        keeps_list,
+        HANDED_OVER.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+pub fn pick_up_in(
+    hub: &std::sync::Arc<Hub>,
+    dir: &std::path::Path,
+    keeps_list: bool,
+    handed_over: bool,
+) -> Result<Option<String>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let handover = dir.join(HANDOVER_FILE);
+    if keeps_list {
+        let _ = std::fs::remove_file(&handover);
+        let file = dir.join("sessions.json");
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            hub.restore(&text);
+        }
+        hub.persist(file);
+        return Ok(None);
+    }
+    hub.hand_over_to(handover.clone());
+    if !handed_over {
+        let _ = std::fs::remove_file(&handover);
+        return Ok(None);
+    }
+    let text = match std::fs::read_to_string(&handover) {
+        Ok(text) => text,
+        Err(e) => {
+            return Ok(Some(format!(
+                "the terminals of the remora before could not be picked up: {}: {e}",
+                handover.display()
+            )))
+        }
+    };
+    let whole = serde_json::from_str::<Value>(&text)
+        .ok()
+        .is_some_and(|v| v["sessions"].is_array());
+    if !whole {
+        let _ = std::fs::remove_file(&handover);
+        return Ok(Some(format!(
+            "the terminals of the remora before could not be picked up: {} is damaged",
+            handover.display()
+        )));
+    }
+    hub.restore(&text);
+    // Removed once they run: a restart again hands over anew.
+    let _ = std::fs::remove_file(&handover);
+    Ok(None)
+}
+
+/// The arguments the remora a restart starts gets (#186). Only what stands before the
+/// first `--` is remora's own; after it comes the program a run was started with.
+/// - A run with a saved list: the same arguments.
+/// - A run that hands over: `--fresh`, and the program is left out: its terminal is
+///   ended and not run again (decision 106); the others come from the handover.
+pub fn successor_args(args: &[String], hands_over: bool) -> Vec<String> {
+    if !hands_over {
+        return args.to_vec();
+    }
+    let own = args.iter().take_while(|a| *a != "--");
+    let mut next: Vec<String> = own.filter(|a| *a != "--fresh").cloned().collect();
+    next.push("--fresh".into());
+    next
+}
+
+/// Starts this program again, to pick up the terminals the saved list names, or those
+/// this run handed over (`successor_args`). The new one waits for this one to let go of
+/// the state folder.
+pub fn start_successor(hands_over: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot restart: {e}"))?;
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| a != "--fresh")
-        .collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut next = std::process::Command::new(exe);
-    next.args(args)
+    next.args(successor_args(&args, hands_over))
         .env(RESTART_WAIT, SUCCESSOR_WAIT.as_millis().to_string())
         .stdin(std::process::Stdio::null());
+    if hands_over {
+        next.env(HANDOVER, "1");
+    }
     if !takes_text(&mut std::io::stdout()) {
         next.stdout(std::process::Stdio::null());
     }
@@ -1992,6 +2093,129 @@ mod tests {
         assert_eq!(super::describe(&a)["number"], serde_json::json!(0));
         assert!(super::describe(&b)["number"].is_null());
         assert_eq!(super::describe(&a)["comes_back"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn a_restart_gives_the_next_remora_the_same_arguments_or_fresh_without_the_program() {
+        use super::successor_args;
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // A run with a saved list: as it was, never `--fresh`.
+        assert_eq!(
+            successor_args(&v(&["serve", "--port", "1"]), false),
+            v(&["serve", "--port", "1"])
+        );
+        assert_eq!(successor_args(&v(&[]), false), v(&[]));
+        // A run that hands over goes on as a fresh run.
+        assert_eq!(
+            successor_args(&v(&["serve", "--fresh"]), true),
+            v(&["serve", "--fresh"])
+        );
+        assert_eq!(
+            successor_args(&v(&["--fresh", "--all-worktrees"]), true),
+            v(&["--all-worktrees", "--fresh"])
+        );
+        // The program is not run again, with its own `--fresh` and all.
+        assert_eq!(
+            successor_args(&v(&["--port", "1", "--", "cmd", "--fresh"]), true),
+            v(&["--port", "1", "--fresh"])
+        );
+        assert_eq!(
+            successor_args(&v(&["serve", "--", "--"]), true),
+            v(&["serve", "--fresh"])
+        );
+    }
+
+    fn pick_up_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(crate::test_dir()).join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::create_dir_all(dir.join("here")).unwrap();
+        dir
+    }
+
+    fn list_of(dir: &std::path::Path) -> String {
+        serde_json::json!({ "sessions": [{ "dir": dir.to_string_lossy(), "agent": false }] })
+            .to_string()
+    }
+
+    #[test]
+    fn a_fresh_run_picks_up_what_was_handed_over_and_never_the_saved_list() {
+        use super::{pick_up_in, HANDOVER_FILE};
+        use crate::session::Clock;
+        let root = pick_up_dir("pick-up");
+        let state = root.join("state");
+        let list = list_of(&root.join("gone-old"));
+        std::fs::write(state.join("sessions.json"), &list).unwrap();
+        std::fs::write(state.join(HANDOVER_FILE), list_of(&root.join("here"))).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(Clock::real(), || {}));
+        assert_eq!(pick_up_in(&hub, &state, false, true), Ok(None));
+        assert_eq!(hub.list().len(), 1);
+        assert!(
+            hub.hands_over(),
+            "a fresh run again: it hands over at its restart"
+        );
+        assert!(
+            !state.join(HANDOVER_FILE).exists(),
+            "picked up, then removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(state.join("sessions.json")).unwrap(),
+            list
+        );
+        for s in hub.list() {
+            s.kill();
+        }
+        hub.cleanup();
+    }
+
+    #[test]
+    fn a_handover_that_is_missing_or_damaged_starts_empty_and_says_so() {
+        use super::{pick_up_in, HANDOVER_FILE};
+        use crate::session::Clock;
+        let root = pick_up_dir("pick-up-broken");
+        let state = root.join("state");
+        let list = list_of(&root.join("here"));
+        std::fs::write(state.join("sessions.json"), &list).unwrap();
+        for handover in [None, Some("{\"sessions\": [{\"dir\""), Some("[]")] {
+            if let Some(text) = handover {
+                std::fs::write(state.join(HANDOVER_FILE), text).unwrap();
+            }
+            let hub = Arc::new(crate::hub::Hub::new(Clock::real(), || {}));
+            let said = pick_up_in(&hub, &state, false, true).unwrap();
+            assert!(
+                said.unwrap().contains("could not be picked up"),
+                "{handover:?}"
+            );
+            assert!(hub.list().is_empty(), "never the saved list: {handover:?}");
+            assert!(!state.join(HANDOVER_FILE).exists());
+        }
+        assert_eq!(
+            std::fs::read_to_string(state.join("sessions.json")).unwrap(),
+            list
+        );
+    }
+
+    #[test]
+    fn a_handover_left_over_is_removed_at_a_start_no_restart_began() {
+        use super::{pick_up_in, HANDOVER_FILE};
+        use crate::session::Clock;
+        let root = pick_up_dir("pick-up-leftover");
+        let state = root.join("state");
+        let handover = list_of(&root.join("here"));
+        // A fresh start: nothing runs.
+        std::fs::write(state.join(HANDOVER_FILE), &handover).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(Clock::real(), || {}));
+        assert_eq!(pick_up_in(&hub, &state, false, false), Ok(None));
+        assert!(hub.list().is_empty());
+        assert!(!state.join(HANDOVER_FILE).exists());
+        // A normal start: its own list, and it keeps writing that.
+        std::fs::write(state.join(HANDOVER_FILE), &handover).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(Clock::real(), || {}));
+        assert_eq!(pick_up_in(&hub, &state, true, false), Ok(None));
+        assert!(hub.list().is_empty(), "no sessions.json: nothing");
+        assert!(!hub.hands_over());
+        assert!(!state.join(HANDOVER_FILE).exists());
+        hub.freeze();
     }
 
     #[test]

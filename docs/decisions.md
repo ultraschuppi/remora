@@ -156,8 +156,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
     warning, so: closing the window asks while agents are mid-turn, and `ctl restart`
     refuses, waits (`--when-idle`) or cuts off (`--yes`). An agent waiting for an answer
     is mid-turn too. A restart writes the saved list at once, starts the same program
-    with the same arguments (without `--fresh`), and the new one waits up to 15 s for
-    the old one to let go of the state folder.
+    with the same arguments, and the new one waits up to 15 s for the old one to let go
+    of the state folder. A run without a saved list (`--fresh`, `-- COMMAND`) hands its
+    terminals over instead, and the next one goes on as a fresh run (decision 112).
 44. **No downloads: remora updates from its own source checkout.** Until remora is
     public there are no CI builds or releases (the repository is private, and its CI
     minutes are a quota). A build notes its checkout (`build.rs`); remora fetches there
@@ -1272,3 +1273,32 @@ Calls made by agents while building remora, newest last. One short entry each: w
       that sent it to itself; `Ctrl+Shift+5` and `Ctrl+0` arrived). `0` on the board works.
     Not verified: real key events in the window, and the keys in browsers on macOS and
     Linux.
+112. **A run without a saved list hands its terminals over at a restart** (#186). A run
+    started with `--fresh` or `-- COMMAND` writes no `sessions.json`, and a restart left
+    `--fresh` out "to bring everything back": the next remora read the list of an earlier
+    run, so this run's terminals were lost and old ones came back. An update restarts the
+    same way.
+    - Such a run writes `handover.json` in the state folder at a restart, in the format
+      of the saved list. The next remora gets `--fresh` and `REMORA_HANDOVER`, picks the
+      terminals up, removes the file and goes on as a fresh run: it hands over again at
+      its own restart, and the earlier list stays as `--fresh` promises. A handover that
+      is missing or damaged starts nothing and says so; it never falls back to the list.
+      A handover left over (no restart started this remora) is removed, never picked up.
+    - A run with a saved list restarts as before: same arguments, no handover.
+    - `-- COMMAND` is left out for the next remora, with what follows it: that terminal
+      is ended and not run again (decision 106), and the others come back. An update that
+      restarts by itself once idle must not run `remora -- ./deploy.sh` twice.
+    - The list is written when the restart is decided (`decide_restart`), while window,
+      listener and programs all still run. If it cannot be written, the restart is taken
+      back, the header says why with the file and the system's error, and remora goes
+      on; `persist` is not frozen, so a run with a list keeps saving. `ctl restart`
+      writes once before it answers, so the caller hears the refusal. It is written again
+      as remora ends; if that fails, the first one stands. This also closes the failed
+      write that was ignored before, for runs with a list too.
+    - `REMORA_HANDOVER` is read and removed first thing in `main`, before any terminal
+      starts: a remora started from one of its terminals must not look for a handover.
+    - The hub gets the file from `main`/`app` (`server::pick_up`), never from the state
+      folder itself: a scenario holds no lock there, and hub tests must not write there.
+    - The update that brings this is still restarted by the old code: a `--fresh` run
+      loses its terminals that one last time.
+    Not verified: the window's own restart path (the same calls as `serve`).

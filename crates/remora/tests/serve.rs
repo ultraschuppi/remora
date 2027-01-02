@@ -145,7 +145,161 @@ fn restart_starts_a_new_remora_that_brings_the_terminals_back() {
     let id = list.split_whitespace().next().unwrap().to_string();
     assert!(list.contains("idle") || list.contains("working"), "{list}");
 
-    // Close it, so the new remora ends too.
+    // It goes on writing its list: a terminal opened now is in it (#186).
+    let (ok, said) = ctl(&state, &["new"]);
+    assert!(ok, "{said}");
+    wait_until("the new terminal is written down", || saved_in(&state) == 2);
+    assert!(!state.join("handover.json").exists());
+
+    // Close them, so the new remora ends too.
+    for id in [id, said.split_whitespace().next().unwrap().to_string()] {
+        let (ok, said) = ctl(&state, &["close", &id]);
+        assert!(ok, "{said}");
+    }
+    wait_until("the new remora ended", || {
+        !state.join("instance.json").exists()
+    });
+}
+
+/// How many terminals the state folder's saved list names.
+fn saved_in(state: &std::path::Path) -> usize {
+    let text = std::fs::read_to_string(state.join("sessions.json")).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v["sessions"].as_array().map(Vec::len))
+        .unwrap_or(0)
+}
+
+/// Restarts the remora of `state` and waits for the next one; its pid.
+fn restart_and_wait(state: &std::path::Path, first: Option<&mut std::process::Child>) -> u64 {
+    let old = instance_pid(state).unwrap();
+    let (ok, said) = ctl(state, &["restart", "--yes"]);
+    assert!(ok, "{said}");
+    if let Some(first) = first {
+        wait_until("the first remora ended", || {
+            first.try_wait().unwrap().is_some()
+        });
+    }
+    wait_until("a new remora registered", || {
+        instance_pid(state).is_some_and(|pid| pid != old)
+    });
+    instance_pid(state).unwrap()
+}
+
+#[test]
+fn a_fresh_run_keeps_its_terminals_through_restarts_and_leaves_the_list_alone() {
+    // `--fresh` leaves the list of an earlier run for the next normal start; a restart
+    // brings back this run's terminals, not that list (#186).
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-fresh");
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, old, new) = (root.join("state"), root.join("old"), root.join("new"));
+    for dir in [&state, &old, &new] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let list = serde_json::json!({ "sessions": [
+        { "dir": old.to_string_lossy(), "agent": false }
+    ] })
+    .to_string();
+    std::fs::write(state.join("sessions.json"), &list).unwrap();
+    let _stop = StopOnDrop(state.clone());
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve", "--fresh"])
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(std::env::temp_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let (ok, said) = ctl(&state, &["new", "--cwd", new.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    let folders = || {
+        let (ok, text) = ctl(&state, &["list", "--json"]);
+        assert!(ok, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let all = v.as_array().or(v["sessions"].as_array()).cloned().unwrap();
+        all.iter()
+            .filter(|s| !s["dormant"].as_bool().unwrap_or(false))
+            .map(|s| s["place"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<String>>()
+    };
+    let only_new = |dirs: Vec<String>| {
+        // The folder's name: the shell opened in `new`, not the list's `old`.
+        dirs == ["new"]
+    };
+    restart_and_wait(&state, Some(&mut first));
+    assert!(only_new(folders()), "{:?}", folders());
+    // And again: the one a restart started hands over too.
+    restart_and_wait(&state, None);
+    assert!(only_new(folders()), "{:?}", folders());
+    assert_eq!(
+        std::fs::read_to_string(state.join("sessions.json")).unwrap(),
+        list
+    );
+    assert!(
+        !state.join("handover.json").exists(),
+        "picked up and removed"
+    );
+
+    let (ok, text) = ctl(&state, &["list"]);
+    assert!(ok, "{text}");
+    let id = text.split_whitespace().next().unwrap().to_string();
+    let (ok, said) = ctl(&state, &["close", &id]);
+    assert!(ok, "{said}");
+    wait_until("the last remora ended", || {
+        !state.join("instance.json").exists()
+    });
+    assert_eq!(
+        std::fs::read_to_string(state.join("sessions.json")).unwrap(),
+        list
+    );
+}
+
+#[test]
+fn a_restart_of_a_run_with_a_program_keeps_the_others_and_runs_it_not_again() {
+    // `remora serve -- PROGRAM`: its terminal is ended and not run again (decision 106),
+    // the shell opened beside it comes back (#186).
+    let root = std::env::temp_dir()
+        .join(remora_ui::test_dir())
+        .join("serve-restart-command");
+    let _ = std::fs::remove_dir_all(&root);
+    let (state, here, shell) = (root.join("state"), root.join("here"), root.join("shell"));
+    for dir in [&state, &here, &shell] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let _stop = StopOnDrop(state.clone());
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["serve", "--"])
+        .args(closing_program(&here, false))
+        .env("REMORA_STATE_DIR", &state)
+        .current_dir(&here)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the first remora registered", || {
+        instance_pid(&state).is_some()
+    });
+    let log = || std::fs::read_to_string(here.join("log")).unwrap_or_default();
+    wait_until("the program is up", || log().contains("up"));
+    let (ok, said) = ctl(&state, &["new", "--cwd", shell.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    assert_eq!(listed(&state), 2);
+
+    restart_and_wait(&state, Some(&mut first));
+    assert_eq!(listed(&state), 1, "the shell, and not the program");
+    // Long enough for a program started again to say so.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(log().matches("up").count(), 1, "{}", log());
+    assert!(std::fs::read_to_string(state.join("sessions.json")).is_err());
+
+    let (ok, text) = ctl(&state, &["list"]);
+    assert!(ok, "{text}");
+    let id = text.split_whitespace().next().unwrap().to_string();
     let (ok, said) = ctl(&state, &["close", &id]);
     assert!(ok, "{said}");
     wait_until("the new remora ended", || {
