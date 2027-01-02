@@ -21,6 +21,33 @@ hook, its tile says `quiet` and for how long after five minutes without a sign.
 
 ![every light](shots/states.png)
 
+## Your own numbers
+
+`k` on the board, then a digit, gives the selected terminal that number, say `0` for the
+agent that leads and `1` for the one that designs. From then on that digit on the board,
+or `Ctrl+Shift` with it in a terminal, opens exactly that terminal, wherever its tile
+stands. The number stands in a bright box at the start of the terminal's title.
+
+![terminals with numbers](shots/numbers.png)
+
+- The same number again takes it back. A number another terminal has moves to this one,
+  and the bottom line says from which. `Esc` or any other key gives none; nothing else
+  happens with that key. A tile without a terminal takes no number.
+- Until you give the first number, `1`-`9` count the worktrees on the board, as the
+  headings show. From then on only your numbers count and the headings show none; taking
+  the last one back brings the counted ones back.
+- The number belongs to the terminal: it stays when tiles or worktrees move, and comes back
+  after a restart and an update. Closing the terminal frees it. It does not follow a
+  conversation moved to another terminal. A terminal remora does not start again (a
+  program other than a shell or Claude Code, or one that has ended) loses its number at a
+  restart, and the line says so when you give it.
+- On Windows, `Ctrl+Shift+0` is by default the system's key for switching to the
+  Japanese input method, and never reaches remora, in the window or a browser. `0` on the
+  board works; or take that key away in Windows' settings (Typing, Advanced keyboard
+  settings, Input language hot keys).
+
+  ![a number in the title of a terminal in focus](shots/numbers-focus.png)
+
 ## After a restart
 
 remora remembers which terminals run: the folder of each, and for Claude Code the

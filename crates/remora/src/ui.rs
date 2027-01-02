@@ -14,6 +14,9 @@ const BORDER: [u8; 3] = [0x2a, 0x2a, 0x33];
 const SELECTED: [u8; 3] = [0xd0, 0xd0, 0xd8];
 const TEXT: [u8; 3] = [0xd8, 0xd8, 0xd8];
 const DIM: [u8; 3] = [0x7c, 0x7c, 0x88];
+/// The box of a terminal's own number (#185): bright, and no hue.
+const NUMBER_BOX: [u8; 3] = [0xe6, 0xe6, 0xea];
+const NUMBER_TEXT: [u8; 3] = [0x16, 0x16, 0x1a];
 
 const BASE_PX: f32 = 15.0;
 /// The smallest text a tile shows a miniature in, before scaling. Under it the tile shows
@@ -837,6 +840,8 @@ pub struct Ui {
     pub zoom: f32,
     /// True while the overview asks whether to close the selected session.
     pub confirm_close: bool,
+    /// True after `k`: the next key is the number for the selected terminal (#185).
+    pub numbering: bool,
     /// The question while the overview asks whether to quit with agents in a turn.
     pub confirm_quit: Option<String>,
     /// What the header says about a newer remora: "update: 3 new commits".
@@ -927,6 +932,7 @@ impl Ui {
             scale,
             zoom: 1.0,
             confirm_close: false,
+            numbering: false,
             confirm_quit: None,
             update: None,
             team: Default::default(),
@@ -1014,6 +1020,7 @@ impl Ui {
         self.anim = None;
         self.selection = None;
         self.confirm_close = false;
+        self.numbering = false;
     }
 
     /// The terminals this view has open: the one in focus, or the columns side by side.
@@ -1052,7 +1059,7 @@ impl Ui {
     /// A question that takes the next key: in a terminal too, that key answers it and
     /// never reaches the program.
     pub fn asking(&self) -> bool {
-        self.confirm_close || self.confirm_quit.is_some()
+        self.confirm_close || self.numbering || self.confirm_quit.is_some()
     }
 
     pub fn animating(&self, now: u64) -> bool {
@@ -1066,6 +1073,7 @@ impl Ui {
             self.anim = Some((self.z(now), now));
             self.mode = mode;
             self.confirm_close = false;
+            self.numbering = false;
         }
     }
 
@@ -1386,10 +1394,12 @@ impl Ui {
 
     /// The heading of one worktree: the most pressing light of its terminals, its name,
     /// branch and pull request, and the number that jumps to it.
+    #[allow(clippy::too_many_arguments)]
     fn heading<T: Tile>(
         &self,
         r: &mut Renderer,
         number: usize,
+        counted: bool,
         head: Rect,
         tiles: &[T],
         selected: bool,
@@ -1431,7 +1441,7 @@ impl Ui {
             1.0,
         );
         let mut x = head.x + pad;
-        if number <= 9 {
+        if counted && number <= 9 {
             x += r.text(x, y, px, DIM, &number.to_string()) + m.cw;
         }
         x += r.text(x, y, px, light(state), mark(state)) + m.cw;
@@ -2084,6 +2094,16 @@ impl Ui {
         r.rect(rect.x, rect.y, edge, strip_h, hue, 1.0);
         let state = session.state();
         let mut x = rect.x + pad;
+        // The user's number for it (#185): a bright neutral box, as a key cap. Hue says
+        // the state or the worktree, so it has none.
+        if let Some(number) = session.number() {
+            let inner = (3.0 * s).round();
+            let (bw, bh) = ((m.cw + 2.0 * inner).round(), (m.ch + 2.0 * s).round());
+            let by = rect.y + ((strip_h - bh) / 2.0).round();
+            r.rect(x, by, bw, bh, NUMBER_BOX, 1.0);
+            r.text(x + inner, ty, px, NUMBER_TEXT, &number.to_string());
+            x += bw + m.cw;
+        }
         x += r.text(x, ty, px, light(state), mark(state)) + m.cw;
 
         let label = label(session, state);
@@ -2388,6 +2408,7 @@ impl Ui {
                 end = at - m.cw * 3.0;
             }
             let parents = parent_names(&list);
+            let counted = !given(&list);
             for band in &plan.bands {
                 r.rect(band.x, band.y, band.w, band.h, STRIP, 0.55);
             }
@@ -2397,6 +2418,7 @@ impl Ui {
                 self.heading(
                     r,
                     number + 1,
+                    counted,
                     *head,
                     tiles,
                     selected,
@@ -2722,6 +2744,20 @@ impl Ui {
                 ],
             };
         }
+        if self.numbering {
+            let item = items.get(self.cursor);
+            let title = item.map_or("", |i| i.title.as_str());
+            let mut hints = vec![hint("0-9", "give", 0)];
+            if let Some(d) = item.and_then(|i| i.number) {
+                hints.push(hint(d.to_string(), "take it back", 0));
+            }
+            hints.push(hint("any other key", "none", 0));
+            return Bottom {
+                lead: format!("number for \"{}\"?", clip(title, 40)),
+                loud: true,
+                hints,
+            };
+        }
         if self.confirm_close {
             let title = items.get(self.cursor).map_or("", |i| i.title.as_str());
             return Bottom {
@@ -2781,9 +2817,20 @@ impl Ui {
             keys.push(hint(open_key, "open", 0));
             keys.push(hint(next_key, next, 0));
             keys.push(hint(find_key, "find", 1));
-            if all || groups > 1 {
+            if all {
+                keys.push(hint("0-9", "the terminal with that number", 2));
+                keys.push(hint("1-9", "worktree, while no number is given", 2));
+            } else if given(items) {
+                keys.push(hint("0-9", "your terminals", 1));
+            } else if groups > 1 {
                 keys.push(hint("1-9", "worktree", 2));
             }
+            let does = match items.get(c).and_then(|i| i.number) {
+                _ if all => "give a number, 0-9; the same again takes it",
+                Some(_) => "number, or none",
+                None => "number",
+            };
+            keys.push(hint("k", does, 2));
             if all || terminals > 1 {
                 keys.push(hint("s", "side by side", 2));
                 let does = if all { "move in its worktree" } else { "move" };
@@ -2854,6 +2901,13 @@ impl Ui {
         }
         if all || worktrees(items) > 1 {
             keys.push(chord("up/down", "worktree", 2));
+        }
+        if all {
+            keys.push(chord("0-9", "the terminal with that number", 3));
+            keys.push(chord("1-9", "worktree, while no number is given", 3));
+        } else if given(items) {
+            keys.push(chord("0-9", "your terminals", 1));
+        } else if worktrees(items) > 1 {
             keys.push(chord("1-9", "worktree", 3));
         }
         // An ended terminal has nothing left to do here: closing it comes first.
@@ -3153,6 +3207,20 @@ impl Ui {
                 _ => Effect::None,
             };
         }
+        // And the number after `k`: a digit gives it, any other key gives none (#185).
+        if std::mem::take(&mut self.numbering) {
+            let digit = match cmd {
+                Cmd::Jump(d) => u8::try_from(d).ok().filter(|d| *d <= 9),
+                _ => None,
+            };
+            return match digit.filter(|_| self.cursor < n) {
+                Some(d) => {
+                    self.message = Some(numbered(items, self.cursor, d));
+                    Effect::Number(self.cursor, d)
+                }
+                None => Effect::None,
+            };
+        }
         if self.input.is_some() {
             return self.typed(cmd, items, now);
         }
@@ -3242,6 +3310,14 @@ impl Ui {
                 return Effect::None;
             }
             Cmd::Thread if n > 0 => return Effect::Thread(self.cursor),
+            // Only on the board: `k` in a terminal is the program's.
+            Cmd::Number if n > 0 && self.mode == Mode::Overview => {
+                match bare {
+                    true => self.message = Some(crate::board::NO_NUMBER_HERE.into()),
+                    false => self.numbering = true,
+                }
+                return Effect::None;
+            }
             Cmd::Pr if n > 0 => return Effect::Pr(self.cursor),
             Cmd::Find => {
                 self.input = Some(Input {
@@ -3350,6 +3426,18 @@ impl Ui {
                     self.land(i, items, now);
                 } else {
                     self.cursor = i;
+                }
+                return Effect::None;
+            }
+            // Once the user gave numbers, a digit goes to the terminal that has it, and
+            // only there (#185).
+            Cmd::Jump(number) if given(items) => {
+                let number = u8::try_from(number).ok();
+                if let Some(i) = items
+                    .iter()
+                    .position(|i| i.number.is_some() && i.number == number)
+                {
+                    self.land(i, items, now);
                 }
                 return Effect::None;
             }
@@ -3645,6 +3733,32 @@ fn wrap_words(text: &str, cols: usize) -> Vec<String> {
     out
 }
 
+/// True once the user gave a terminal a number: then only given numbers count, and the
+/// headings show no counted ones (#185).
+fn given(items: &[Item]) -> bool {
+    items.iter().any(|i| i.number.is_some())
+}
+
+/// What the line says once the terminal at `i` is given `number` (#185), told from the
+/// list before: so the window and the browser view say the same.
+fn numbered(items: &[Item], i: usize, number: u8) -> String {
+    let title = |i: &Item| format!("\"{}\"", clip(&i.title, 30));
+    let here = &items[i];
+    if here.number == Some(number) {
+        return format!("{} has no number now", title(here));
+    }
+    let mut said = format!("{number} is {} now", title(here));
+    if let Some(from) = items.iter().find(|o| o.number == Some(number)) {
+        said += &format!(", no longer {}", title(from));
+    }
+    // Only a shell or an agent whose program runs is started again, and its number
+    // with it.
+    if !here.comes_back {
+        said += ", until remora restarts";
+    }
+    said
+}
+
 /// The group key of the item at `cursor`, whose repository's launchers count.
 fn here(items: &[Item], cursor: usize) -> Option<&str> {
     items.get(cursor).map(|i| i.group.key.as_str())
@@ -3753,6 +3867,8 @@ mod tests {
                     title: "shell".into(),
                     group: group.clone(),
                     thread: false,
+                    number: None,
+                    comes_back: true,
                 });
             }
         }
@@ -4587,7 +4703,10 @@ mod tests {
                         "{k} on the board, so in a terminal"
                     );
                 }
-                None => assert!(["p", "m"].contains(&k.as_str()), "{k} only on the board"),
+                None => assert!(
+                    ["p", "m", "k"].contains(&k.as_str()),
+                    "{k} only on the board"
+                ),
             }
         }
         for k in &in_terminal {
@@ -4598,13 +4717,151 @@ mod tests {
             assert!(letter_cmd(k).is_some(), "{k} means something");
             assert!(on_board.contains(k), "{k} in a terminal, so on the board");
         }
-        // hjkl no longer move: arrows do.
-        assert_eq!(overview_cmd(&Key::Character("k".into()), false), Cmd::Other);
+        // hjkl no longer move: arrows do. `k` gives a number (#185).
+        assert_eq!(
+            overview_cmd(&Key::Character("k".into()), false),
+            Cmd::Number
+        );
+        assert_eq!(
+            overview_cmd(&Key::Character("0".into()), false),
+            Cmd::Jump(0)
+        );
         assert_eq!(
             overview_cmd(&Key::Character("L".into()), false),
             Cmd::Launch
         );
         assert_eq!(overview_cmd(&Key::Character("/".into()), false), Cmd::Find);
+    }
+
+    /// Items of `board` with these numbers given, by index.
+    fn numbered_board(spec: &[(&str, u8, usize)], numbers: &[(usize, u8)]) -> Vec<Item> {
+        let mut items = board(spec);
+        for (i, n) in numbers {
+            items[*i].number = Some(*n);
+        }
+        items
+    }
+
+    #[test]
+    fn k_then_a_digit_gives_the_selected_terminal_that_number() {
+        let items = numbered_board(&[("shop", 0, 2), ("docs", 0, 1)], &[(2, 4)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.cursor = 1;
+        ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+        assert!(ui.numbering && ui.asking());
+        assert!(
+            ui.bottom(&items).lead.starts_with("number for"),
+            "{:?}",
+            ui.bottom(&items)
+        );
+        // The number another terminal has moves here, and the line says from which.
+        let done = ui.apply(Cmd::Jump(4), &items, 1200.0, 800.0, 0);
+        assert_eq!(done, Effect::Number(1, 4));
+        assert!(!ui.asking());
+        let said = ui.message.clone().unwrap();
+        assert!(
+            said.starts_with("4 is") && said.contains("no longer"),
+            "{said}"
+        );
+        // The same number again takes it back.
+        let items = numbered_board(&[("shop", 0, 2), ("docs", 0, 1)], &[(1, 4)]);
+        ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+        assert_eq!(
+            ui.apply(Cmd::Jump(4), &items, 1200.0, 800.0, 0),
+            Effect::Number(1, 4)
+        );
+        assert!(ui.message.clone().unwrap().ends_with("has no number now"));
+        // Zero is a number too.
+        ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+        assert_eq!(
+            ui.apply(Cmd::Jump(0), &items, 1200.0, 800.0, 0),
+            Effect::Number(1, 0)
+        );
+    }
+
+    #[test]
+    fn while_remora_waits_for_the_number_no_other_key_acts() {
+        let items = board(&[("shop", 0, 2), ("docs", 0, 1)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        for cmd in [
+            Cmd::Cancel,
+            Cmd::Other,
+            Cmd::Close,
+            Cmd::Next,
+            Cmd::Agent,
+            Cmd::Right,
+        ] {
+            ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+            assert_eq!(
+                ui.apply(cmd, &items, 1200.0, 800.0, 0),
+                Effect::None,
+                "{cmd:?}"
+            );
+            assert!(
+                !ui.asking() && ui.input.is_none() && !ui.confirm_close,
+                "{cmd:?}"
+            );
+            assert_eq!((ui.cursor, ui.mode), (0, Mode::Overview), "{cmd:?}");
+        }
+        // A number past 9 (from a script) gives none either.
+        ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+        assert_eq!(
+            ui.apply(Cmd::Jump(12), &items, 1200.0, 800.0, 0),
+            Effect::None
+        );
+    }
+
+    #[test]
+    fn k_on_a_tile_without_a_terminal_or_in_a_terminal_gives_nothing() {
+        let items = board(&[("shop", 0, 1), ("docs", 0, 0)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.cursor = 1;
+        ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+        assert!(!ui.numbering);
+        assert_eq!(ui.message.as_deref(), Some(crate::board::NO_NUMBER_HERE));
+        let mut ui = Ui::new(Mode::Focus, 1.0);
+        ui.apply(Cmd::Number, &items, 1200.0, 800.0, 0);
+        assert!(!ui.numbering, "in a terminal k is the program's");
+    }
+
+    #[test]
+    fn once_numbers_are_given_a_digit_opens_exactly_that_terminal() {
+        let spec = [("shop", 0, 2), ("docs", 0, 1), ("api", 0, 2)];
+        // None given: digits count worktrees, as before.
+        let items = board(&spec);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.apply(Cmd::Jump(3), &items, 1200.0, 800.0, 0);
+        assert_eq!((ui.cursor, ui.mode), (3, Mode::Focus));
+        // Given: 3 is the terminal with 3, whatever its place; 1 is nobody's.
+        let items = numbered_board(&spec, &[(4, 3), (1, 0)]);
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        ui.apply(Cmd::Jump(1), &items, 1200.0, 800.0, 0);
+        assert_eq!(
+            (ui.cursor, ui.mode),
+            (0, Mode::Overview),
+            "a digit nobody has"
+        );
+        ui.apply(Cmd::Jump(3), &items, 1200.0, 800.0, 0);
+        assert_eq!((ui.cursor, ui.mode), (4, Mode::Focus));
+        // The same again stays there: walking the worktree is for counted numbers.
+        ui.apply(Cmd::Jump(3), &items, 1200.0, 800.0, 0);
+        assert_eq!(ui.cursor, 4);
+        ui.apply(Cmd::Jump(0), &items, 1200.0, 800.0, 0);
+        assert_eq!((ui.cursor, ui.mode), (1, Mode::Focus));
+        // The keys say so.
+        let keys: Vec<String> = ui
+            .focus_keys(&items, false)
+            .into_iter()
+            .map(|h| h.key)
+            .collect();
+        assert!(keys.contains(&"0-9".to_string()) && !keys.contains(&"1-9".to_string()));
+        ui.go(Mode::Overview, items.len(), 0);
+        let keys: Vec<String> = ui
+            .board_keys(&items, false)
+            .into_iter()
+            .map(|h| h.key)
+            .collect();
+        assert!(keys.contains(&"0-9".to_string()) && keys.contains(&"k".to_string()));
     }
 
     #[test]

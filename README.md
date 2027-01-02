@@ -49,7 +49,9 @@ there**, and `?` on the board lists them all.
 | arrows | | move the selection |
 | `Shift+Left/Right` | | move the terminal within its worktree; the first is the large tile |
 | `Shift+Up/Down` | | move the worktree up or down the board, with what stands under it |
-| `1`-`9` | `Ctrl+Shift+1`-`9` | go to that worktree's most pressing terminal; press again for its next one |
+| `k`, then `0`-`9` | | give the selected terminal that number (the same number again takes it back) |
+| `0`-`9` | `Ctrl+Shift+0`-`9` | open the terminal you gave that number |
+| `1`-`9` | `Ctrl+Shift+1`-`9` | until you give a number: go to that worktree's most pressing terminal; press again for its next one |
 | | `Ctrl+Shift+Left/Right` | the previous / next terminal, across worktrees, round and round |
 | | `Ctrl+Shift+Up/Down` | the previous / next worktree |
 | `b` | `Ctrl+Shift+B` | back to the terminal you were in before |

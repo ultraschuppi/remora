@@ -287,6 +287,9 @@ struct Mirror {
     thread: Option<String>,
     /// Its pull request.
     pr_url: Option<String>,
+    /// The key the user gave it (#185).
+    number: Option<u8>,
+    comes_back: bool,
     group: Group,
     parser: vt100::Parser<crate::board::Links>,
 }
@@ -324,6 +327,12 @@ impl Tile for Mirror {
     }
     fn has_thread(&self) -> bool {
         self.thread.is_some()
+    }
+    fn number(&self) -> Option<u8> {
+        self.number
+    }
+    fn comes_back(&self) -> bool {
+        self.comes_back
     }
     fn badge(&self) -> Option<Badge> {
         self.badge.clone()
@@ -470,6 +479,9 @@ impl Board {
                 }),
                 thread: text("thread"),
                 pr_url: text("pr_url"),
+                // Checked before narrowing: 259 is no number, not 3.
+                number: item["number"].as_u64().filter(|n| *n <= 9).map(|n| n as u8),
+                comes_back: item["comes_back"].as_bool() == Some(true),
                 parser,
             });
         }
@@ -1237,6 +1249,10 @@ impl App {
             Effect::Close(i) => {
                 self.send(&format!("close {}", ids[i]));
             }
+            // The host gives it, so this view and the window always agree (#185).
+            Effect::Number(i, number) => {
+                self.send(&format!("number {} {number}", ids[i]));
+            }
             Effect::Move(i, step) => {
                 self.send(&format!("move {} {step}", ids[i]));
                 // The selection stays on that terminal; its place follows with the
@@ -1419,6 +1435,13 @@ impl ApplicationHandler<()> for App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // What the dictation field heard comes before the key that ended it.
                 self.heard();
+                // A question takes the next key, and nothing else acts on it (#185).
+                if self.ui.asking() && self.ui.input.is_none() {
+                    if !keys::is_modifier(&event.logical_key) {
+                        self.apply(keys::answer_cmd(&event, self.mods.get()));
+                    }
+                    return;
+                }
                 if keys::dictation_start(&event, self.mods.get()) {
                     self.dictate();
                     return;

@@ -123,6 +123,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
     pressing it again goes on to the next. Beyond nine worktrees the find line takes over.
     `Ctrl+Shift` with arrows does the same by steps, from inside a terminal too, so that
     going from one terminal to its neighbour never needs the overview.
+    Narrowed by decision 111: once the user gives a terminal a number, digits mean those
+    numbers, and walking a worktree's terminals is left to counted numbers.
 38. **While the line is open, every key is text.** Find and new worktree use one line
     drawn by the renderer; nothing typed there reaches a terminal or a shortcut.
 39. **Pull requests are looked up only where a terminal lives.** A repository can have
@@ -1234,3 +1236,30 @@ Calls made by agents while building remora, newest last. One short entry each: w
       large one (empty space inside the frame), and tiles that grow with their state
       (decision 33: what moves cannot be found by habit).
     Not verified: a real Claude Code's screen, and the native window itself.
+111. **The user's own numbers, 0 to 9, belong to a terminal** (#185, decided by the owner;
+    narrows decision 37). Counted numbers shift as worktrees come and go, and with thirty
+    worktrees most have none, so nobody can keep "my lead agent is on 0" in mind.
+    - `k` then a digit gives the selected terminal that number; the same again takes it
+      back; a number another terminal has moves, and the line names that one. While
+      remora waits for the digit no other key acts (`Ui::asking`), in the window and the
+      browser view alike, and a modifier alone does not count as the key.
+    - Once any number is given, digits go only to given numbers (a digit nobody has does
+      nothing) and headings show no counted ones. Walking a worktree's terminals with the
+      same digit stays for counted numbers only.
+    - One call gives numbers while remora runs, `Hub::give_number`, under the list's
+      lock; window and browser view both go through it, so they agree and no two
+      terminals have one number. Restoring gives a number only if no terminal has it.
+    - Saved in the terminal's own entry (`number`, a plain JSON number, left out when there
+      is none). Read with the range checked before narrowing: 10, -1, "3" and 259 are no
+      number; 0 is a number. An entry whose folder is gone is skipped and leaves its number
+      to the next. Of a terminal that ended just before a quit from outside (#180), the
+      number is saved only if no terminal in the list has it, and of two such, the one
+      that ended later keeps it. Going back to an older remora drops the numbers, nothing
+      worse: it reads the file as before.
+    - Shown as a bright neutral box at the start of the title, on every tile and in focus.
+      No hue: hue says state (decision 74) or worktree.
+    - `Ctrl+Shift+0` never reaches remora on Windows with its default settings: it is the
+      system's key for switching to the Japanese input method (found with a test window
+      that sent it to itself; `Ctrl+Shift+5` and `Ctrl+0` arrived). `0` on the board works.
+    Not verified: real key events in the window, and the keys in browsers on macOS and
+    Linux.

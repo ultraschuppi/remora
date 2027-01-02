@@ -156,7 +156,9 @@ pub fn overview_cmd(key: &Key, shift: bool) -> Cmd {
             "p" => Cmd::Parent,
             "m" => Cmd::Meter,
             "?" => Cmd::Keys,
-            d if d.len() == 1 && (b'1'..=b'9').contains(&d.as_bytes()[0]) => {
+            // A number for the selected terminal: the next key says which (#185).
+            "k" => Cmd::Number,
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
                 Cmd::Jump((d.as_bytes()[0] - b'0') as usize)
             }
             _ => Cmd::Other,
@@ -187,6 +189,32 @@ pub fn global_cmd(ev: &KeyEvent, mods: ModifiersState) -> Option<Cmd> {
         _ if ctrl_shift => digit(ev.physical_key).map(Cmd::Jump),
         _ => None,
     }
+}
+
+/// A modifier alone: not yet a key of its own, so it answers no question.
+pub fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Hyper
+                | NamedKey::CapsLock
+                | NamedKey::NumLock
+                | NamedKey::Fn
+        )
+    )
+}
+
+/// What a key means while a question waits for it (`Ui::asking`): it answers, and
+/// nothing else acts on it, in a terminal neither. With Ctrl+Shift a digit goes by its
+/// key, as everywhere.
+pub fn answer_cmd(ev: &KeyEvent, mods: ModifiersState) -> Cmd {
+    global_cmd(ev, mods).unwrap_or_else(|| overview_cmd(&ev.logical_key, mods.shift_key()))
 }
 
 /// `Ctrl+;` starts dictation in the browser view (#144): a key no browser and no view of
@@ -252,13 +280,14 @@ pub fn dictating(key: &str, ctrl: bool, alt: bool, meta: bool, composing: bool) 
     Dictating::StopAndPass
 }
 
-/// The number on a digit key of the top row, 1 to 9.
+/// The number on a digit key of the top row, 0 to 9.
 fn digit(key: winit::keyboard::PhysicalKey) -> Option<usize> {
     use winit::keyboard::{KeyCode, PhysicalKey};
     let PhysicalKey::Code(code) = key else {
         return None;
     };
     let keys = [
+        KeyCode::Digit0,
         KeyCode::Digit1,
         KeyCode::Digit2,
         KeyCode::Digit3,
@@ -269,7 +298,7 @@ fn digit(key: winit::keyboard::PhysicalKey) -> Option<usize> {
         KeyCode::Digit8,
         KeyCode::Digit9,
     ];
-    keys.iter().position(|k| *k == code).map(|i| i + 1)
+    keys.iter().position(|k| *k == code)
 }
 
 /// What a named key (Enter, arrows, F-keys and the like) sends to the program.
@@ -330,6 +359,33 @@ fn named_key(named: NamedKey, mods: ModifiersState, app_cursor: bool) -> Option<
 mod tests {
     use super::{named_key, wheel};
     use winit::keyboard::{ModifiersState, NamedKey};
+
+    #[test]
+    fn every_digit_key_goes_by_the_key_itself_zero_too() {
+        use super::{digit, is_modifier, overview_cmd};
+        use crate::board::Cmd;
+        use winit::keyboard::{Key, KeyCode, PhysicalKey};
+        // With Ctrl+Shift a digit key gives another character ("=" for 0 on a German
+        // keyboard), so the number comes from the key (#185).
+        assert_eq!(digit(PhysicalKey::Code(KeyCode::Digit0)), Some(0));
+        assert_eq!(digit(PhysicalKey::Code(KeyCode::Digit1)), Some(1));
+        assert_eq!(digit(PhysicalKey::Code(KeyCode::Digit9)), Some(9));
+        assert_eq!(digit(PhysicalKey::Code(KeyCode::Numpad0)), None);
+        assert_eq!(digit(PhysicalKey::Code(KeyCode::KeyK)), None);
+        for d in 0..=9 {
+            let key = Key::Character(d.to_string().as_str().into());
+            assert_eq!(overview_cmd(&key, false), Cmd::Jump(d));
+        }
+        assert_eq!(
+            overview_cmd(&Key::Character("k".into()), false),
+            Cmd::Number
+        );
+        // A modifier alone answers no question: Ctrl+Shift+3 is one key, not three.
+        assert!(is_modifier(&Key::Named(NamedKey::Shift)));
+        assert!(is_modifier(&Key::Named(NamedKey::Control)));
+        assert!(!is_modifier(&Key::Named(NamedKey::Escape)));
+        assert!(!is_modifier(&Key::Character("3".into())));
+    }
 
     #[test]
     fn shift_d_plans_a_removal_and_d_still_splits() {

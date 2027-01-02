@@ -45,6 +45,8 @@ pub struct Saved {
     /// and it comes back the same way. A model switched inside Claude Code (`/model`) is
     /// not seen.
     pub model: Option<String>,
+    /// The key the user gave this terminal, 0 to 9 (#185).
+    pub number: Option<u8>,
 }
 
 /// Why a restored agent waits for the user: its last turn was cut off when remora
@@ -142,6 +144,9 @@ impl vt100::Callbacks for Titles {
 }
 
 struct Shared {
+    /// The key the user gave this terminal, 0 to 9 (#185). The hub gives it
+    /// (`Hub::give_number`), so no two terminals have one number.
+    number: Option<u8>,
     /// What its processes burn, in percent of one core, once that stayed above one core
     /// for `resources::BUSY_SECS` (#87).
     busy: Option<u32>,
@@ -273,6 +278,7 @@ pub fn default_command() -> Vec<String> {
 
 fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
     Arc::new(Mutex::new(Shared {
+        number: None,
         busy: None,
         unpainted: None,
         kept: None,
@@ -904,6 +910,25 @@ impl Session {
         s.found_model = model;
     }
 
+    /// The key the user gave this terminal (#185).
+    pub fn number(&self) -> Option<u8> {
+        self.shared.lock().unwrap().number
+    }
+
+    /// Only the hub sets it, so that no two terminals have one number.
+    pub(crate) fn set_number(&self, number: Option<u8>) {
+        self.shared.lock().unwrap().number = number;
+    }
+
+    /// Whether remora starts this terminal again after a restart: a shell or an agent
+    /// whose program runs. Its number comes back with it; another one's does not. A
+    /// scripted terminal stands in for a shell or an agent, so it counts as one.
+    pub fn comes_back(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        let kind = self.pty.is_none() || s.kind != Kind::Other;
+        !self.dormant && kind && !s.exited
+    }
+
     /// When the program ended, once it has.
     pub fn ended_at(&self) -> Option<Instant> {
         self.shared.lock().unwrap().ended_at
@@ -970,6 +995,7 @@ impl Session {
                 .and_then(|i| self.command.get(i + 1).cloned())
                 .or_else(|| s.found_model.clone())
                 .or_else(|| left.and_then(|(_, model, _)| model.clone())),
+            number: s.number,
         })
     }
 
@@ -1299,6 +1325,12 @@ impl Tile for Arc<Session> {
     }
     fn making(&self) -> Option<(String, u64)> {
         Session::making(self)
+    }
+    fn number(&self) -> Option<u8> {
+        Session::number(self)
+    }
+    fn comes_back(&self) -> bool {
+        Session::comes_back(self)
     }
     fn group(&self) -> Group {
         Session::group(self)

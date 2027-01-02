@@ -12,6 +12,7 @@
 //! @+400x20 text             the same output 20 times, 400 ms apart (a spinner, say)
 //! ^+300 {"hook_event_name":"Stop"}
 //!                           an agent hook event, as Claude Code would send it
+//! number 3                  the user gave this terminal the key 3 (#185)
 //! $+500                     the program ends
 //! %+500 {"number":12,"state":"open","checks":"passing","review":"approved"}
 //!                           the pull request of its branch, as a lookup would find it;
@@ -94,6 +95,8 @@ pub struct Script {
     pub busy: Option<u32>,
     /// Its conversation runs in a process outside remora: `outside PID`.
     pub outside: Option<u32>,
+    /// The key the user gave it, 0 to 9: `number N` (#185).
+    pub number: Option<u8>,
 }
 
 pub struct Scenario {
@@ -211,6 +214,7 @@ impl Scenario {
                     branch: None,
                     busy: None,
                     outside: None,
+                    number: None,
                 });
                 continue;
             }
@@ -252,6 +256,14 @@ impl Scenario {
                         .parse()
                         .map_err(|_| err("expected `outside PID`".into()))?,
                 );
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("number ") {
+                let script = scripts
+                    .last_mut()
+                    .ok_or_else(|| err("number before any session".into()))?;
+                let number = rest.trim().parse::<u8>().ok().filter(|n| *n <= 9);
+                script.number = Some(number.ok_or_else(|| err("expected `number 0-9`".into()))?);
                 continue;
             }
             if let Some(rest) = line.strip_prefix("load ") {
@@ -478,6 +490,9 @@ impl Scenario {
             }
             session.set_busy(script.busy);
             session.set_outside(script.outside);
+            if let Some(number) = script.number {
+                let _ = hub.give_number(session.id, number);
+            }
             for (at, event) in &script.events {
                 all.push((*at, session.clone(), event.clone()));
             }
