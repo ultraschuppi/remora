@@ -6,7 +6,7 @@
 # Pictures in docs/shots: numbers.png (Board) and numbers-focus.png (Focus).
 #
 # Board:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --out numbers.png
-# Focus:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "jump:1" --out numbers-focus.png
+# Focus:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "jump:1 wait:400" --out numbers-focus.png
 # Giving:     remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number" --out numbers-ask.png
 # Given:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number jump:4" --out numbers-given.png
 
