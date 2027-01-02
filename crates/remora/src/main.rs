@@ -237,6 +237,8 @@ fn shot(a: Args) -> Result<(), String> {
             if let Some(ms) = word.strip_prefix("wait:") {
                 now += ms.parse::<u64>().map_err(|_| format!("bad step {word}"))?;
                 player.advance(&ctl.hub, now);
+                // As the window's tick: what left the board goes.
+                ctl.reap();
             } else if let Some(text) = word.strip_prefix("preedit:") {
                 // What an input method is still putting together; `_` stands for a space.
                 ctl.ime_preedit(&text.replace('_', " "));
