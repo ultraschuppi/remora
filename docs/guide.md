@@ -93,9 +93,8 @@ so they come back. So a shell left with `exit` just before may come back once; t
 purpose. A terminal that ended and that you did not close is still on the board, and it
 comes back at the next start however long ago it ended, with the conversation its agent
 ended with. So when every program has ended and `serve` ends by itself, nothing is lost.
-When
-its console window is closed on Windows, Windows ends remora within about 5 seconds, so
-the programs get 3. Logging off or shutting down Windows does not reach remora: Windows
+When its console window is closed on Windows, Windows ends remora within about 5 seconds,
+so the programs get 3. Logging off or shutting down Windows does not reach remora: Windows
 ends the programs, and the list comes back as remora last wrote it down while running.
 
 Once a restart is under way, no terminal starts until the next remora is there: a
@@ -120,13 +119,13 @@ since process ids and message sockets are new. The note starts no turn; the agen
 with your next prompt.
 
 Not brought back: what was running inside a shell, and scrollback. A terminal you closed
-is forgotten, and so is one you ended yourself in front of you, a folder that no longer exists is skipped, a program named on the command
-line is not remembered. `--fresh` starts with nothing running and leaves the remembered
-list alone. A restart or an update of such a run brings back its own terminals, not the
-remembered list, and the run goes on as a fresh one. A program named on the command line
-(`-- COMMAND`) is ended at a restart and not run again; the other terminals of that run
-come back. If the terminals cannot be written down for the restart, remora does not
-restart, and says why at the top.
+is forgotten, and so is one you ended yourself by typing into it. A folder that no longer
+exists is skipped, and a program named on the command line is not remembered. `--fresh`
+starts with nothing running and leaves the remembered list alone. A restart or an update
+of such a run brings back its own terminals, not the remembered list, and the run goes on
+as a fresh one. A program named on the command line (`-- COMMAND`) is ended at a restart
+and not run again; the other terminals of that run come back. If the terminals cannot be
+written down for the restart, remora does not restart, and says why at the top.
 
 remora opens on the board and starts nothing on its own. Only a program named on the
 command line (`remora -- COMMAND`) starts by itself; then remora opens inside it and ends
