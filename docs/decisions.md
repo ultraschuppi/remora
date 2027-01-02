@@ -1217,6 +1217,14 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - Under `READABLE_PX` (9 px before scaling) a tile shows what `preview::tail` picks,
       at the size of its title. Above it the miniature stays. A tile with no room for 16
       columns and 3 lines keeps the miniature too: there the light and title speak.
+    - A miniature under `MINIATURE_PX` (2 px) is not drawn: the tile shows only its
+      light and title. On a board of 36 worktrees a small tile is about 90 px wide, and a
+      1 px miniature of its grid was a smudge that told nobody anything. Fewer last lines
+      were tried there (8 columns and 2 lines) and showed pieces of words ("ntly (esc)"),
+      less than the red frame and the title already say, so `READABLE_GRID` stays 16x3.
+    - Nothing a card draws leaves it: `Renderer::clip` cuts what reaches over its edge,
+      a glyph too. Before, a miniature that did not fit even at 1 px ran over the tiles
+      beside and below it, in the window, the browser view and `shot`.
     - It wraps the cells on the screen and changes nothing in the terminal: its grid, and
       so what the program draws, stays as in focus. Lines the terminal wrapped are joined
       first. Rules and borders are cut, not wrapped; blank lines in a row become one.
@@ -1226,9 +1234,10 @@ Calls made by agents while building remora, newest last. One short entry each: w
       screen, so another shape simply stays in sight. What stands under it goes too (up
       to 16 rows: hints, a status line, agents in the background), unless the terminal's
       cursor shows there: then the agent has quit and a shell goes on below.
-    - A program with the alternate screen is laid out as a whole and stays a miniature,
-      but not an agent, which may draw there too. The hub decides (`Tile::whole_screen`)
-      and the list tells the browser: a snapshot does not carry the alternate screen.
+    - A program with the alternate screen is laid out as a whole and stays a miniature
+      (under the same 2 px limit), but not an agent, which may draw there too. The hub
+      decides (`Tile::whole_screen`) and the list tells the browser: a snapshot does not
+      carry the alternate screen.
     - The price: opening a tile is no longer one smooth zoom, since the text is laid out
       anew once it is large enough to read.
     - Not done, of the ticket: families that start in the line before (tidier, hardly

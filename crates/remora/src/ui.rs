@@ -6,7 +6,7 @@ use crate::board::{
     State, Tile, Tone, MODELS,
 };
 use crate::preview::tail;
-use crate::render::{cursor_of, Metrics, Renderer, DEFAULT_BG};
+use crate::render::{cursor_of, fit_px, Metrics, Renderer, DEFAULT_BG};
 
 pub const BACKDROP: [u8; 3] = [0x0c, 0x0c, 0x0f];
 const STRIP: [u8; 3] = [0x1f, 0x1f, 0x26];
@@ -25,6 +25,19 @@ const READABLE_PX: f32 = 9.0;
 /// The least columns and lines worth reading: a tile with fewer keeps the miniature.
 const READABLE_GRID: (usize, usize) = (16, 3);
 const ZOOM_MS: f32 = 170.0;
+/// The smallest miniature drawn, in pixels: smaller, a letter is a dot or nothing. A tile
+/// with room for neither this nor the last lines shows only its title.
+const MINIATURE_PX: f32 = 2.0;
+
+/// What a card shows of its terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Body {
+    /// The screen at this font size.
+    Miniature(f32),
+    /// The last lines, so many columns across and lines down, at the size of the title.
+    Lines(usize, usize),
+    Nothing,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -1093,6 +1106,26 @@ impl Ui {
             .then_some((across, down))
     }
 
+    /// What a card shows of its terminal in `area`: `unit` is the terminal font's cell at
+    /// 100 px, `label` at the size of a title. `may_tail` when the last lines would do (a
+    /// tile whose program does not lay out its whole screen).
+    fn body(
+        &self,
+        unit: Metrics,
+        label: Metrics,
+        (cols, rows): (u16, u16),
+        (aw, ah): (f32, f32),
+        max_px: f32,
+        may_tail: bool,
+    ) -> Body {
+        let px = fit_px(unit, cols, rows, aw, ah, max_px);
+        match self.last_lines(&label, px, aw, ah).filter(|_| may_tail) {
+            Some((across, down)) => Body::Lines(across, down),
+            None if px >= MINIATURE_PX => Body::Miniature(px),
+            None => Body::Nothing,
+        }
+    }
+
     /// Space between a card's edge and its terminal.
     fn inset(&self) -> f32 {
         (5.0 * self.scale).round()
@@ -2079,6 +2112,25 @@ impl Ui {
                 1.0,
             );
         }
+        // Nothing of a card leaves it, whatever size its terminal has.
+        r.clip(rect.x, rect.y, rect.w, rect.h, |r| {
+            self.card_inside(r, rect, session, selected, z, others, index)
+        });
+    }
+
+    /// A card within its frame: the strip and the terminal.
+    #[allow(clippy::too_many_arguments)]
+    fn card_inside(
+        &self,
+        r: &mut Renderer,
+        rect: Rect,
+        session: &dyn Tile,
+        selected: bool,
+        z: f32,
+        others: &[Item],
+        index: usize,
+    ) {
+        let s = self.scale;
         r.rect(rect.x, rect.y, rect.w, rect.h, DEFAULT_BG, 1.0);
 
         // The strip: light, title, and on the right the state (or, in focus, every
@@ -2247,25 +2299,36 @@ impl Ui {
         } else {
             self.base_px()
         };
-        let px = r.fit_px(cols, rows, aw, ah, max_px);
+        let size = self.label_px();
+        let body = self.body(
+            r.metrics(100.0),
+            r.metrics(size),
+            (cols, rows),
+            (aw, ah),
+            max_px,
+            z < 1.0 && !session.whole_screen(),
+        );
+        let px = match body {
+            Body::Miniature(px) => px,
+            _ => r.fit_px(cols, rows, aw, ah, max_px).max(1.0),
+        };
         let tm = r.metrics(px);
         // Tiles centre their miniature; in focus the grid starts at the corner.
         let slack_x = (aw - tm.cw * cols as f32).max(0.0) * 0.5 * (1.0 - z);
         let slack_y = (ah - tm.ch * rows as f32).max(0.0) * 0.5 * (1.0 - z);
         let (tx, ty) = (rect.x + inset + slack_x, rect.y + strip_h + inset + slack_y);
         let marked = z >= 1.0 || selected;
-        let size = self.label_px();
-        let lines = self
-            .last_lines(&r.metrics(size), px, aw, ah)
-            .filter(|_| z < 1.0 && !session.whole_screen());
-        match lines {
-            Some((across, down)) => session.screen(&mut |screen| {
+        match body {
+            Body::Lines(across, down) => session.screen(&mut |screen| {
                 let cursor = cursor_of(screen).filter(|_| marked);
                 let lines = tail(screen, across, down, cursor);
                 let (x, y) = (rect.x + inset, rect.y + strip_h + inset);
                 r.lines(screen, &lines, x, y, size, marked);
             }),
-            None => session.screen(&mut |screen| r.terminal(screen, tx, ty, px, marked)),
+            Body::Miniature(px) => {
+                session.screen(&mut |screen| r.terminal(screen, tx, ty, px, marked))
+            }
+            Body::Nothing => {}
         }
         // Side by side, only the terminal that types holds the mark and the mouse.
         if z >= 1.0 && selected {
@@ -3804,6 +3867,76 @@ mod tests {
     }
     use super::*;
     use crate::board::Group;
+
+    /// The terminal font's cells at 100 px and at a title's 12 px, as Hack has them.
+    fn cells() -> (Metrics, Metrics) {
+        let at = |px: f32| Metrics {
+            cw: 0.602 * px,
+            ch: 1.164 * px,
+            ascent: (0.93 * px).round(),
+        };
+        (at(100.0), at(12.0))
+    }
+
+    #[test]
+    fn what_a_tile_shows_of_its_terminal_stays_inside_it() {
+        let (unit, label) = cells();
+        for scale in [1.0, 2.0] {
+            let ui = Ui::new(Mode::Overview, scale);
+            let label = Metrics {
+                cw: label.cw * scale,
+                ch: label.ch * scale,
+                ..label
+            };
+            for grid in [(280, 85), (199, 78), (80, 24), (2, 1)] {
+                for aw in (0..60).map(|i| i as f32 * 13.0) {
+                    for ah in (0..40).map(|i| i as f32 * 11.0) {
+                        for may_tail in [true, false] {
+                            let body = ui.body(unit, label, grid, (aw, ah), 15.0, may_tail);
+                            let (w, h) = match body {
+                                Body::Miniature(px) => {
+                                    assert!(px >= MINIATURE_PX, "{body:?}");
+                                    let (w, h) = (unit.cw * px / 100.0, unit.ch * px / 100.0);
+                                    (w * grid.0 as f32, h * grid.1 as f32)
+                                }
+                                Body::Lines(across, down) => {
+                                    (label.cw * across as f32, label.ch * down as f32)
+                                }
+                                Body::Nothing => (0.0, 0.0),
+                            };
+                            assert!(
+                                w <= aw + 0.01 && h <= ah + 0.01,
+                                "{body:?} is {w}x{h} in {aw}x{ah} for {grid:?} at {scale}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_too_small_for_lines_or_a_miniature_shows_only_its_title() {
+        let (unit, label) = cells();
+        let ui = Ui::new(Mode::Overview, 1.0);
+        // The small tile beside another on a board of 36 worktrees, a grid of 280x85.
+        let small = (78.0, 30.0);
+        assert_eq!(
+            ui.body(unit, label, (280, 85), small, 15.0, true),
+            Body::Nothing
+        );
+        assert_eq!(
+            ui.body(unit, label, (280, 85), small, 15.0, false),
+            Body::Nothing
+        );
+        // Its neighbour has room for the last lines; a monitor there stays a miniature.
+        let large = (180.0, 110.0);
+        let lines = ui.body(unit, label, (280, 85), large, 15.0, true);
+        assert!(matches!(lines, Body::Lines(24, 7)), "{lines:?}");
+        let (wide, tall) = (400.0, 240.0);
+        let mini = ui.body(unit, label, (80, 24), (wide, tall), 15.0, false);
+        assert!(matches!(mini, Body::Miniature(px) if px >= 8.0), "{mini:?}");
+    }
 
     #[test]
     fn a_sentence_wraps_between_words_and_keeps_every_word() {
