@@ -1,0 +1,338 @@
+# A full board: 36 worktrees, every second with a small tile beside its first terminal. All
+# grids are 280x85, far too large for a miniature in a small tile, so those show only their
+# title and light (decision 110): a shell with a server log, an agent that asks, and a
+# monitor on the alternate screen. Nothing a tile draws leaves its card.
+# All names are made up.
+#
+# Image:     remora shot --scenario scenarios/crowded.scn --size 1611x1301 --at 9000 --out crowded.png
+# One open:  remora shot --scenario scenarios/crowded.scn --size 1611x1301 --at 9000 --do "jump:3 open wait:400" --out open.png
+
+session atlas 280x85
+branch feat/atlas
+@0 \e]0;atlas: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/atlas"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make atlas\ncompiled atlas/part_00.rs in 40 ms\ncompiled atlas/part_01.rs in 77 ms\ncompiled atlas/part_02.rs in 114 ms\ncompiled atlas/part_03.rs in 151 ms\ncompiled atlas/part_04.rs in 188 ms\ncompiled atlas/part_05.rs in 225 ms\ncompiled atlas/part_06.rs in 262 ms\ncompiled atlas/part_07.rs in 299 ms\ncompiled atlas/part_08.rs in 336 ms\ncompiled atlas/part_09.rs in 373 ms\ncompiled atlas/part_10.rs in 410 ms\ncompiled atlas/part_11.rs in 447 ms\nfinished atlas in 2.0 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session atlas-dev 280x85
+branch feat/atlas
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/atlas"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3000\nGET /atlas/0 200 in 11 ms\nGET /atlas/1 200 in 14 ms\nGET /atlas/2 200 in 17 ms\nGET /atlas/3 200 in 20 ms\nGET /atlas/4 200 in 23 ms\nGET /atlas/5 200 in 26 ms\nGET /atlas/6 200 in 29 ms\nGET /atlas/7 200 in 32 ms\nGET /cart 500 in 7 ms
+
+session birch 280x85
+branch feat/birch
+@0 \e]0;birch: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/birch"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make birch\ncompiled birch/part_00.rs in 41 ms\ncompiled birch/part_01.rs in 78 ms\ncompiled birch/part_02.rs in 115 ms\ncompiled birch/part_03.rs in 152 ms\ncompiled birch/part_04.rs in 189 ms\ncompiled birch/part_05.rs in 226 ms\ncompiled birch/part_06.rs in 263 ms\ncompiled birch/part_07.rs in 300 ms\ncompiled birch/part_08.rs in 337 ms\ncompiled birch/part_09.rs in 374 ms\ncompiled birch/part_10.rs in 411 ms\ncompiled birch/part_11.rs in 448 ms\nfinished birch in 3.1 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session cobalt 280x85
+branch feat/cobalt
+@0 \e]0;cobalt: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/cobalt"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make cobalt\ncompiled cobalt/part_00.rs in 42 ms\ncompiled cobalt/part_01.rs in 79 ms\ncompiled cobalt/part_02.rs in 116 ms\ncompiled cobalt/part_03.rs in 153 ms\ncompiled cobalt/part_04.rs in 190 ms\ncompiled cobalt/part_05.rs in 227 ms\ncompiled cobalt/part_06.rs in 264 ms\ncompiled cobalt/part_07.rs in 301 ms\ncompiled cobalt/part_08.rs in 338 ms\ncompiled cobalt/part_09.rs in 375 ms\ncompiled cobalt/part_10.rs in 412 ms\ncompiled cobalt/part_11.rs in 449 ms\nfinished cobalt in 4.2 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session cobalt-fix 280x85
+branch feat/cobalt
+@0 \e]0;cobalt: fix the flaky test\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/cobalt"}
+@+100 \e[?25l\e[1m> fix the flaky test\e[0m\n\n\e[32m●\e[0m Bash(make test)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make test\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. Yes, and don't ask again for make commands\n   3. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session dune 280x85
+branch feat/dune
+@0 \e]0;dune: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/dune"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make dune\ncompiled dune/part_00.rs in 43 ms\ncompiled dune/part_01.rs in 80 ms\ncompiled dune/part_02.rs in 117 ms\ncompiled dune/part_03.rs in 154 ms\ncompiled dune/part_04.rs in 191 ms\ncompiled dune/part_05.rs in 228 ms\ncompiled dune/part_06.rs in 265 ms\ncompiled dune/part_07.rs in 302 ms\ncompiled dune/part_08.rs in 339 ms\ncompiled dune/part_09.rs in 376 ms\ncompiled dune/part_10.rs in 413 ms\ncompiled dune/part_11.rs in 450 ms\nfinished dune in 5.3 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session ember 280x85
+branch feat/ember
+@0 \e]0;ember: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/ember"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make ember\ncompiled ember/part_00.rs in 44 ms\ncompiled ember/part_01.rs in 81 ms\ncompiled ember/part_02.rs in 118 ms\ncompiled ember/part_03.rs in 155 ms\ncompiled ember/part_04.rs in 192 ms\ncompiled ember/part_05.rs in 229 ms\ncompiled ember/part_06.rs in 266 ms\ncompiled ember/part_07.rs in 303 ms\ncompiled ember/part_08.rs in 340 ms\ncompiled ember/part_09.rs in 377 ms\ncompiled ember/part_10.rs in 414 ms\ncompiled ember/part_11.rs in 451 ms\nfinished ember in 6.4 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session ember-top 280x85
+branch feat/ember
+@0 \e]0;top\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/ember"}
+@+100 \e[?1049h\e[H\e[7m  PID USER   CPU    COMMAND\e[K\e[0m\e[2;1H    1200 me     0.0 %  node server 0\e[3;1H    1237 me    13.1 %  node server 1\e[4;1H    1274 me    26.2 %  node server 2\e[5;1H    1311 me    39.3 %  node server 3\e[6;1H    1348 me    52.4 %  node server 4\e[7;1H    1385 me    65.5 %  node server 5\e[8;1H    1422 me    78.6 %  node server 6\e[9;1H    1459 me    91.7 %  node server 7\e[10;1H    1496 me     7.8 %  node server 8\e[11;1H    1533 me    20.9 %  node server 9\e[12;1H    1570 me    33.0 %  node server 10\e[13;1H    1607 me    46.1 %  node server 11
+
+session fjord 280x85
+branch feat/fjord
+@0 \e]0;fjord: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/fjord"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make fjord\ncompiled fjord/part_00.rs in 45 ms\ncompiled fjord/part_01.rs in 82 ms\ncompiled fjord/part_02.rs in 119 ms\ncompiled fjord/part_03.rs in 156 ms\ncompiled fjord/part_04.rs in 193 ms\ncompiled fjord/part_05.rs in 230 ms\ncompiled fjord/part_06.rs in 267 ms\ncompiled fjord/part_07.rs in 304 ms\ncompiled fjord/part_08.rs in 341 ms\ncompiled fjord/part_09.rs in 378 ms\ncompiled fjord/part_10.rs in 415 ms\ncompiled fjord/part_11.rs in 452 ms\nfinished fjord in 7.5 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session garnet 280x85
+branch feat/garnet
+@0 \e]0;garnet: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/garnet"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make garnet\ncompiled garnet/part_00.rs in 46 ms\ncompiled garnet/part_01.rs in 83 ms\ncompiled garnet/part_02.rs in 120 ms\ncompiled garnet/part_03.rs in 157 ms\ncompiled garnet/part_04.rs in 194 ms\ncompiled garnet/part_05.rs in 231 ms\ncompiled garnet/part_06.rs in 268 ms\ncompiled garnet/part_07.rs in 305 ms\ncompiled garnet/part_08.rs in 342 ms\ncompiled garnet/part_09.rs in 379 ms\ncompiled garnet/part_10.rs in 416 ms\ncompiled garnet/part_11.rs in 453 ms\nfinished garnet in 8.6 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session garnet-dev 280x85
+branch feat/garnet
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/garnet"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3006\nGET /garnet/0 200 in 11 ms\nGET /garnet/1 200 in 14 ms\nGET /garnet/2 200 in 17 ms\nGET /garnet/3 200 in 20 ms\nGET /garnet/4 200 in 23 ms\nGET /garnet/5 200 in 26 ms\nGET /garnet/6 200 in 29 ms\nGET /garnet/7 200 in 32 ms\nGET /cart 500 in 7 ms
+
+session harbor 280x85
+branch feat/harbor
+@0 \e]0;harbor: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/harbor"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make harbor\ncompiled harbor/part_00.rs in 47 ms\ncompiled harbor/part_01.rs in 84 ms\ncompiled harbor/part_02.rs in 121 ms\ncompiled harbor/part_03.rs in 158 ms\ncompiled harbor/part_04.rs in 195 ms\ncompiled harbor/part_05.rs in 232 ms\ncompiled harbor/part_06.rs in 269 ms\ncompiled harbor/part_07.rs in 306 ms\ncompiled harbor/part_08.rs in 343 ms\ncompiled harbor/part_09.rs in 380 ms\ncompiled harbor/part_10.rs in 417 ms\ncompiled harbor/part_11.rs in 454 ms\nfinished harbor in 2.7 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session iris 280x85
+branch feat/iris
+@0 \e]0;iris: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/iris"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make iris\ncompiled iris/part_00.rs in 48 ms\ncompiled iris/part_01.rs in 85 ms\ncompiled iris/part_02.rs in 122 ms\ncompiled iris/part_03.rs in 159 ms\ncompiled iris/part_04.rs in 196 ms\ncompiled iris/part_05.rs in 233 ms\ncompiled iris/part_06.rs in 270 ms\ncompiled iris/part_07.rs in 307 ms\ncompiled iris/part_08.rs in 344 ms\ncompiled iris/part_09.rs in 381 ms\ncompiled iris/part_10.rs in 418 ms\ncompiled iris/part_11.rs in 455 ms\nfinished iris in 3.8 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session iris-fix 280x85
+branch feat/iris
+@0 \e]0;iris: fix the flaky test\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/iris"}
+@+100 \e[?25l\e[1m> fix the flaky test\e[0m\n\n\e[32m●\e[0m Bash(make test)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make test\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. Yes, and don't ask again for make commands\n   3. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session juniper 280x85
+branch feat/juniper
+@0 \e]0;juniper: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/juniper"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make juniper\ncompiled juniper/part_00.rs in 49 ms\ncompiled juniper/part_01.rs in 86 ms\ncompiled juniper/part_02.rs in 123 ms\ncompiled juniper/part_03.rs in 160 ms\ncompiled juniper/part_04.rs in 197 ms\ncompiled juniper/part_05.rs in 234 ms\ncompiled juniper/part_06.rs in 271 ms\ncompiled juniper/part_07.rs in 308 ms\ncompiled juniper/part_08.rs in 345 ms\ncompiled juniper/part_09.rs in 382 ms\ncompiled juniper/part_10.rs in 419 ms\ncompiled juniper/part_11.rs in 456 ms\nfinished juniper in 4.9 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session kelp 280x85
+branch feat/kelp
+@0 \e]0;kelp: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/kelp"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make kelp\ncompiled kelp/part_00.rs in 50 ms\ncompiled kelp/part_01.rs in 87 ms\ncompiled kelp/part_02.rs in 124 ms\ncompiled kelp/part_03.rs in 161 ms\ncompiled kelp/part_04.rs in 198 ms\ncompiled kelp/part_05.rs in 235 ms\ncompiled kelp/part_06.rs in 272 ms\ncompiled kelp/part_07.rs in 309 ms\ncompiled kelp/part_08.rs in 346 ms\ncompiled kelp/part_09.rs in 383 ms\ncompiled kelp/part_10.rs in 420 ms\ncompiled kelp/part_11.rs in 457 ms\nfinished kelp in 5.0 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session kelp-top 280x85
+branch feat/kelp
+@0 \e]0;top\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/kelp"}
+@+100 \e[?1049h\e[H\e[7m  PID USER   CPU    COMMAND\e[K\e[0m\e[2;1H    1200 me     0.0 %  node server 0\e[3;1H    1237 me    13.1 %  node server 1\e[4;1H    1274 me    26.2 %  node server 2\e[5;1H    1311 me    39.3 %  node server 3\e[6;1H    1348 me    52.4 %  node server 4\e[7;1H    1385 me    65.5 %  node server 5\e[8;1H    1422 me    78.6 %  node server 6\e[9;1H    1459 me    91.7 %  node server 7\e[10;1H    1496 me     7.8 %  node server 8\e[11;1H    1533 me    20.9 %  node server 9\e[12;1H    1570 me    33.0 %  node server 10\e[13;1H    1607 me    46.1 %  node server 11
+
+session lumen 280x85
+branch feat/lumen
+@0 \e]0;lumen: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/lumen"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make lumen\ncompiled lumen/part_00.rs in 51 ms\ncompiled lumen/part_01.rs in 88 ms\ncompiled lumen/part_02.rs in 125 ms\ncompiled lumen/part_03.rs in 162 ms\ncompiled lumen/part_04.rs in 199 ms\ncompiled lumen/part_05.rs in 236 ms\ncompiled lumen/part_06.rs in 273 ms\ncompiled lumen/part_07.rs in 310 ms\ncompiled lumen/part_08.rs in 347 ms\ncompiled lumen/part_09.rs in 384 ms\ncompiled lumen/part_10.rs in 421 ms\ncompiled lumen/part_11.rs in 458 ms\nfinished lumen in 6.1 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session mesa 280x85
+branch feat/mesa
+@0 \e]0;mesa: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/mesa"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make mesa\ncompiled mesa/part_00.rs in 52 ms\ncompiled mesa/part_01.rs in 89 ms\ncompiled mesa/part_02.rs in 126 ms\ncompiled mesa/part_03.rs in 163 ms\ncompiled mesa/part_04.rs in 200 ms\ncompiled mesa/part_05.rs in 237 ms\ncompiled mesa/part_06.rs in 274 ms\ncompiled mesa/part_07.rs in 311 ms\ncompiled mesa/part_08.rs in 348 ms\ncompiled mesa/part_09.rs in 385 ms\ncompiled mesa/part_10.rs in 422 ms\ncompiled mesa/part_11.rs in 459 ms\nfinished mesa in 7.2 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session mesa-dev 280x85
+branch feat/mesa
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/mesa"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3012\nGET /mesa/0 200 in 11 ms\nGET /mesa/1 200 in 14 ms\nGET /mesa/2 200 in 17 ms\nGET /mesa/3 200 in 20 ms\nGET /mesa/4 200 in 23 ms\nGET /mesa/5 200 in 26 ms\nGET /mesa/6 200 in 29 ms\nGET /mesa/7 200 in 32 ms\nGET /cart 500 in 7 ms
+
+session nova 280x85
+branch feat/nova
+@0 \e]0;nova: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/nova"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make nova\ncompiled nova/part_00.rs in 53 ms\ncompiled nova/part_01.rs in 90 ms\ncompiled nova/part_02.rs in 127 ms\ncompiled nova/part_03.rs in 164 ms\ncompiled nova/part_04.rs in 201 ms\ncompiled nova/part_05.rs in 238 ms\ncompiled nova/part_06.rs in 275 ms\ncompiled nova/part_07.rs in 312 ms\ncompiled nova/part_08.rs in 349 ms\ncompiled nova/part_09.rs in 386 ms\ncompiled nova/part_10.rs in 423 ms\ncompiled nova/part_11.rs in 460 ms\nfinished nova in 8.3 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session onyx 280x85
+branch feat/onyx
+@0 \e]0;onyx: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/onyx"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make onyx\ncompiled onyx/part_00.rs in 54 ms\ncompiled onyx/part_01.rs in 91 ms\ncompiled onyx/part_02.rs in 128 ms\ncompiled onyx/part_03.rs in 165 ms\ncompiled onyx/part_04.rs in 202 ms\ncompiled onyx/part_05.rs in 239 ms\ncompiled onyx/part_06.rs in 276 ms\ncompiled onyx/part_07.rs in 313 ms\ncompiled onyx/part_08.rs in 350 ms\ncompiled onyx/part_09.rs in 387 ms\ncompiled onyx/part_10.rs in 424 ms\ncompiled onyx/part_11.rs in 461 ms\nfinished onyx in 2.4 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session onyx-fix 280x85
+branch feat/onyx
+@0 \e]0;onyx: fix the flaky test\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/onyx"}
+@+100 \e[?25l\e[1m> fix the flaky test\e[0m\n\n\e[32m●\e[0m Bash(make test)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make test\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. Yes, and don't ask again for make commands\n   3. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session pine 280x85
+branch feat/pine
+@0 \e]0;pine: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/pine"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make pine\ncompiled pine/part_00.rs in 55 ms\ncompiled pine/part_01.rs in 92 ms\ncompiled pine/part_02.rs in 129 ms\ncompiled pine/part_03.rs in 166 ms\ncompiled pine/part_04.rs in 203 ms\ncompiled pine/part_05.rs in 240 ms\ncompiled pine/part_06.rs in 277 ms\ncompiled pine/part_07.rs in 314 ms\ncompiled pine/part_08.rs in 351 ms\ncompiled pine/part_09.rs in 388 ms\ncompiled pine/part_10.rs in 425 ms\ncompiled pine/part_11.rs in 462 ms\nfinished pine in 3.5 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session quartz 280x85
+branch feat/quartz
+@0 \e]0;quartz: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/quartz"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make quartz\ncompiled quartz/part_00.rs in 56 ms\ncompiled quartz/part_01.rs in 93 ms\ncompiled quartz/part_02.rs in 130 ms\ncompiled quartz/part_03.rs in 167 ms\ncompiled quartz/part_04.rs in 204 ms\ncompiled quartz/part_05.rs in 241 ms\ncompiled quartz/part_06.rs in 278 ms\ncompiled quartz/part_07.rs in 315 ms\ncompiled quartz/part_08.rs in 352 ms\ncompiled quartz/part_09.rs in 389 ms\ncompiled quartz/part_10.rs in 426 ms\ncompiled quartz/part_11.rs in 463 ms\nfinished quartz in 4.6 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session quartz-top 280x85
+branch feat/quartz
+@0 \e]0;top\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/quartz"}
+@+100 \e[?1049h\e[H\e[7m  PID USER   CPU    COMMAND\e[K\e[0m\e[2;1H    1200 me     0.0 %  node server 0\e[3;1H    1237 me    13.1 %  node server 1\e[4;1H    1274 me    26.2 %  node server 2\e[5;1H    1311 me    39.3 %  node server 3\e[6;1H    1348 me    52.4 %  node server 4\e[7;1H    1385 me    65.5 %  node server 5\e[8;1H    1422 me    78.6 %  node server 6\e[9;1H    1459 me    91.7 %  node server 7\e[10;1H    1496 me     7.8 %  node server 8\e[11;1H    1533 me    20.9 %  node server 9\e[12;1H    1570 me    33.0 %  node server 10\e[13;1H    1607 me    46.1 %  node server 11
+
+session reef 280x85
+branch feat/reef
+@0 \e]0;reef: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/reef"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make reef\ncompiled reef/part_00.rs in 57 ms\ncompiled reef/part_01.rs in 94 ms\ncompiled reef/part_02.rs in 131 ms\ncompiled reef/part_03.rs in 168 ms\ncompiled reef/part_04.rs in 205 ms\ncompiled reef/part_05.rs in 242 ms\ncompiled reef/part_06.rs in 279 ms\ncompiled reef/part_07.rs in 316 ms\ncompiled reef/part_08.rs in 353 ms\ncompiled reef/part_09.rs in 390 ms\ncompiled reef/part_10.rs in 427 ms\ncompiled reef/part_11.rs in 464 ms\nfinished reef in 5.7 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session sable 280x85
+branch feat/sable
+@0 \e]0;sable: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/sable"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make sable\ncompiled sable/part_00.rs in 58 ms\ncompiled sable/part_01.rs in 95 ms\ncompiled sable/part_02.rs in 132 ms\ncompiled sable/part_03.rs in 169 ms\ncompiled sable/part_04.rs in 206 ms\ncompiled sable/part_05.rs in 243 ms\ncompiled sable/part_06.rs in 280 ms\ncompiled sable/part_07.rs in 317 ms\ncompiled sable/part_08.rs in 354 ms\ncompiled sable/part_09.rs in 391 ms\ncompiled sable/part_10.rs in 428 ms\ncompiled sable/part_11.rs in 465 ms\nfinished sable in 6.8 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session sable-dev 280x85
+branch feat/sable
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/sable"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3018\nGET /sable/0 200 in 11 ms\nGET /sable/1 200 in 14 ms\nGET /sable/2 200 in 17 ms\nGET /sable/3 200 in 20 ms\nGET /sable/4 200 in 23 ms\nGET /sable/5 200 in 26 ms\nGET /sable/6 200 in 29 ms\nGET /sable/7 200 in 32 ms\nGET /cart 500 in 7 ms
+
+session tundra 280x85
+branch feat/tundra
+@0 \e]0;tundra: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/tundra"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make tundra\ncompiled tundra/part_00.rs in 59 ms\ncompiled tundra/part_01.rs in 96 ms\ncompiled tundra/part_02.rs in 133 ms\ncompiled tundra/part_03.rs in 170 ms\ncompiled tundra/part_04.rs in 207 ms\ncompiled tundra/part_05.rs in 244 ms\ncompiled tundra/part_06.rs in 281 ms\ncompiled tundra/part_07.rs in 318 ms\ncompiled tundra/part_08.rs in 355 ms\ncompiled tundra/part_09.rs in 392 ms\ncompiled tundra/part_10.rs in 429 ms\ncompiled tundra/part_11.rs in 466 ms\nfinished tundra in 7.9 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session umber 280x85
+branch feat/umber
+@0 \e]0;umber: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/umber"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make umber\ncompiled umber/part_00.rs in 60 ms\ncompiled umber/part_01.rs in 97 ms\ncompiled umber/part_02.rs in 134 ms\ncompiled umber/part_03.rs in 171 ms\ncompiled umber/part_04.rs in 208 ms\ncompiled umber/part_05.rs in 245 ms\ncompiled umber/part_06.rs in 282 ms\ncompiled umber/part_07.rs in 319 ms\ncompiled umber/part_08.rs in 356 ms\ncompiled umber/part_09.rs in 393 ms\ncompiled umber/part_10.rs in 430 ms\ncompiled umber/part_11.rs in 467 ms\nfinished umber in 8.0 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session umber-fix 280x85
+branch feat/umber
+@0 \e]0;umber: fix the flaky test\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/umber"}
+@+100 \e[?25l\e[1m> fix the flaky test\e[0m\n\n\e[32m●\e[0m Bash(make test)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make test\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. Yes, and don't ask again for make commands\n   3. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session vale 280x85
+branch feat/vale
+@0 \e]0;vale: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/vale"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make vale\ncompiled vale/part_00.rs in 61 ms\ncompiled vale/part_01.rs in 98 ms\ncompiled vale/part_02.rs in 135 ms\ncompiled vale/part_03.rs in 172 ms\ncompiled vale/part_04.rs in 209 ms\ncompiled vale/part_05.rs in 246 ms\ncompiled vale/part_06.rs in 283 ms\ncompiled vale/part_07.rs in 320 ms\ncompiled vale/part_08.rs in 357 ms\ncompiled vale/part_09.rs in 394 ms\ncompiled vale/part_10.rs in 431 ms\ncompiled vale/part_11.rs in 468 ms\nfinished vale in 2.1 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session willow 280x85
+branch feat/willow
+@0 \e]0;willow: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/willow"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make willow\ncompiled willow/part_00.rs in 62 ms\ncompiled willow/part_01.rs in 99 ms\ncompiled willow/part_02.rs in 136 ms\ncompiled willow/part_03.rs in 173 ms\ncompiled willow/part_04.rs in 210 ms\ncompiled willow/part_05.rs in 247 ms\ncompiled willow/part_06.rs in 284 ms\ncompiled willow/part_07.rs in 321 ms\ncompiled willow/part_08.rs in 358 ms\ncompiled willow/part_09.rs in 395 ms\ncompiled willow/part_10.rs in 432 ms\ncompiled willow/part_11.rs in 469 ms\nfinished willow in 3.2 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session willow-top 280x85
+branch feat/willow
+@0 \e]0;top\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/willow"}
+@+100 \e[?1049h\e[H\e[7m  PID USER   CPU    COMMAND\e[K\e[0m\e[2;1H    1200 me     0.0 %  node server 0\e[3;1H    1237 me    13.1 %  node server 1\e[4;1H    1274 me    26.2 %  node server 2\e[5;1H    1311 me    39.3 %  node server 3\e[6;1H    1348 me    52.4 %  node server 4\e[7;1H    1385 me    65.5 %  node server 5\e[8;1H    1422 me    78.6 %  node server 6\e[9;1H    1459 me    91.7 %  node server 7\e[10;1H    1496 me     7.8 %  node server 8\e[11;1H    1533 me    20.9 %  node server 9\e[12;1H    1570 me    33.0 %  node server 10\e[13;1H    1607 me    46.1 %  node server 11
+
+session yarrow 280x85
+branch feat/yarrow
+@0 \e]0;yarrow: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/yarrow"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make yarrow\ncompiled yarrow/part_00.rs in 63 ms\ncompiled yarrow/part_01.rs in 100 ms\ncompiled yarrow/part_02.rs in 137 ms\ncompiled yarrow/part_03.rs in 174 ms\ncompiled yarrow/part_04.rs in 211 ms\ncompiled yarrow/part_05.rs in 248 ms\ncompiled yarrow/part_06.rs in 285 ms\ncompiled yarrow/part_07.rs in 322 ms\ncompiled yarrow/part_08.rs in 359 ms\ncompiled yarrow/part_09.rs in 396 ms\ncompiled yarrow/part_10.rs in 433 ms\ncompiled yarrow/part_11.rs in 470 ms\nfinished yarrow in 4.3 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session zephyr 280x85
+branch feat/zephyr
+@0 \e]0;zephyr: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/zephyr"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make zephyr\ncompiled zephyr/part_00.rs in 64 ms\ncompiled zephyr/part_01.rs in 101 ms\ncompiled zephyr/part_02.rs in 138 ms\ncompiled zephyr/part_03.rs in 175 ms\ncompiled zephyr/part_04.rs in 212 ms\ncompiled zephyr/part_05.rs in 249 ms\ncompiled zephyr/part_06.rs in 286 ms\ncompiled zephyr/part_07.rs in 323 ms\ncompiled zephyr/part_08.rs in 360 ms\ncompiled zephyr/part_09.rs in 397 ms\ncompiled zephyr/part_10.rs in 434 ms\ncompiled zephyr/part_11.rs in 471 ms\nfinished zephyr in 5.4 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session zephyr-dev 280x85
+branch feat/zephyr
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/zephyr"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3024\nGET /zephyr/0 200 in 11 ms\nGET /zephyr/1 200 in 14 ms\nGET /zephyr/2 200 in 17 ms\nGET /zephyr/3 200 in 20 ms\nGET /zephyr/4 200 in 23 ms\nGET /zephyr/5 200 in 26 ms\nGET /zephyr/6 200 in 29 ms\nGET /zephyr/7 200 in 32 ms\nGET /cart 500 in 7 ms
+
+session amber 280x85
+branch feat/amber
+@0 \e]0;amber: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/amber"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make amber\ncompiled amber/part_00.rs in 65 ms\ncompiled amber/part_01.rs in 102 ms\ncompiled amber/part_02.rs in 139 ms\ncompiled amber/part_03.rs in 176 ms\ncompiled amber/part_04.rs in 213 ms\ncompiled amber/part_05.rs in 250 ms\ncompiled amber/part_06.rs in 287 ms\ncompiled amber/part_07.rs in 324 ms\ncompiled amber/part_08.rs in 361 ms\ncompiled amber/part_09.rs in 398 ms\ncompiled amber/part_10.rs in 435 ms\ncompiled amber/part_11.rs in 472 ms\nfinished amber in 6.5 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session basil 280x85
+branch feat/basil
+@0 \e]0;basil: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/basil"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make basil\ncompiled basil/part_00.rs in 66 ms\ncompiled basil/part_01.rs in 103 ms\ncompiled basil/part_02.rs in 140 ms\ncompiled basil/part_03.rs in 177 ms\ncompiled basil/part_04.rs in 214 ms\ncompiled basil/part_05.rs in 251 ms\ncompiled basil/part_06.rs in 288 ms\ncompiled basil/part_07.rs in 325 ms\ncompiled basil/part_08.rs in 362 ms\ncompiled basil/part_09.rs in 399 ms\ncompiled basil/part_10.rs in 436 ms\ncompiled basil/part_11.rs in 473 ms\nfinished basil in 7.6 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session basil-fix 280x85
+branch feat/basil
+@0 \e]0;basil: fix the flaky test\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/basil"}
+@+100 \e[?25l\e[1m> fix the flaky test\e[0m\n\n\e[32m●\e[0m Bash(make test)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make test\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. Yes, and don't ask again for make commands\n   3. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session cedar 280x85
+branch feat/cedar
+@0 \e]0;cedar: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/cedar"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make cedar\ncompiled cedar/part_00.rs in 67 ms\ncompiled cedar/part_01.rs in 104 ms\ncompiled cedar/part_02.rs in 141 ms\ncompiled cedar/part_03.rs in 178 ms\ncompiled cedar/part_04.rs in 215 ms\ncompiled cedar/part_05.rs in 252 ms\ncompiled cedar/part_06.rs in 289 ms\ncompiled cedar/part_07.rs in 326 ms\ncompiled cedar/part_08.rs in 363 ms\ncompiled cedar/part_09.rs in 400 ms\ncompiled cedar/part_10.rs in 437 ms\ncompiled cedar/part_11.rs in 474 ms\nfinished cedar in 8.7 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session delta 280x85
+branch feat/delta
+@0 \e]0;delta: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/delta"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make delta\ncompiled delta/part_00.rs in 68 ms\ncompiled delta/part_01.rs in 105 ms\ncompiled delta/part_02.rs in 142 ms\ncompiled delta/part_03.rs in 179 ms\ncompiled delta/part_04.rs in 216 ms\ncompiled delta/part_05.rs in 253 ms\ncompiled delta/part_06.rs in 290 ms\ncompiled delta/part_07.rs in 327 ms\ncompiled delta/part_08.rs in 364 ms\ncompiled delta/part_09.rs in 401 ms\ncompiled delta/part_10.rs in 438 ms\ncompiled delta/part_11.rs in 475 ms\nfinished delta in 2.8 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session delta-top 280x85
+branch feat/delta
+@0 \e]0;top\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/delta"}
+@+100 \e[?1049h\e[H\e[7m  PID USER   CPU    COMMAND\e[K\e[0m\e[2;1H    1200 me     0.0 %  node server 0\e[3;1H    1237 me    13.1 %  node server 1\e[4;1H    1274 me    26.2 %  node server 2\e[5;1H    1311 me    39.3 %  node server 3\e[6;1H    1348 me    52.4 %  node server 4\e[7;1H    1385 me    65.5 %  node server 5\e[8;1H    1422 me    78.6 %  node server 6\e[9;1H    1459 me    91.7 %  node server 7\e[10;1H    1496 me     7.8 %  node server 8\e[11;1H    1533 me    20.9 %  node server 9\e[12;1H    1570 me    33.0 %  node server 10\e[13;1H    1607 me    46.1 %  node server 11
+
+session echo 280x85
+branch feat/echo
+@0 \e]0;echo: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/echo"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make echo\ncompiled echo/part_00.rs in 69 ms\ncompiled echo/part_01.rs in 106 ms\ncompiled echo/part_02.rs in 143 ms\ncompiled echo/part_03.rs in 180 ms\ncompiled echo/part_04.rs in 217 ms\ncompiled echo/part_05.rs in 254 ms\ncompiled echo/part_06.rs in 291 ms\ncompiled echo/part_07.rs in 328 ms\ncompiled echo/part_08.rs in 365 ms\ncompiled echo/part_09.rs in 402 ms\ncompiled echo/part_10.rs in 439 ms\ncompiled echo/part_11.rs in 476 ms\nfinished echo in 3.9 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session flint 280x85
+branch feat/flint
+@0 \e]0;flint: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/flint"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make flint\ncompiled flint/part_00.rs in 70 ms\ncompiled flint/part_01.rs in 107 ms\ncompiled flint/part_02.rs in 144 ms\ncompiled flint/part_03.rs in 181 ms\ncompiled flint/part_04.rs in 218 ms\ncompiled flint/part_05.rs in 255 ms\ncompiled flint/part_06.rs in 292 ms\ncompiled flint/part_07.rs in 329 ms\ncompiled flint/part_08.rs in 366 ms\ncompiled flint/part_09.rs in 403 ms\ncompiled flint/part_10.rs in 440 ms\ncompiled flint/part_11.rs in 477 ms\nfinished flint in 4.0 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session flint-dev 280x85
+branch feat/flint
+@0 \e]0;npm run dev\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/flint"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\nready on http://localhost:3030\nGET /flint/0 200 in 11 ms\nGET /flint/1 200 in 14 ms\nGET /flint/2 200 in 17 ms\nGET /flint/3 200 in 20 ms\nGET /flint/4 200 in 23 ms\nGET /flint/5 200 in 26 ms\nGET /flint/6 200 in 29 ms\nGET /flint/7 200 in 32 ms\nGET /cart 500 in 7 ms
+
+session glade 280x85
+branch feat/glade
+@0 \e]0;glade: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/glade"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make glade\ncompiled glade/part_00.rs in 71 ms\ncompiled glade/part_01.rs in 108 ms\ncompiled glade/part_02.rs in 145 ms\ncompiled glade/part_03.rs in 182 ms\ncompiled glade/part_04.rs in 219 ms\ncompiled glade/part_05.rs in 256 ms\ncompiled glade/part_06.rs in 293 ms\ncompiled glade/part_07.rs in 330 ms\ncompiled glade/part_08.rs in 367 ms\ncompiled glade/part_09.rs in 404 ms\ncompiled glade/part_10.rs in 441 ms\ncompiled glade/part_11.rs in 478 ms\nfinished glade in 5.1 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session heron 280x85
+branch feat/heron
+@0 \e]0;heron: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/heron"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make heron\ncompiled heron/part_00.rs in 72 ms\ncompiled heron/part_01.rs in 109 ms\ncompiled heron/part_02.rs in 146 ms\ncompiled heron/part_03.rs in 183 ms\ncompiled heron/part_04.rs in 220 ms\ncompiled heron/part_05.rs in 257 ms\ncompiled heron/part_06.rs in 294 ms\ncompiled heron/part_07.rs in 331 ms\ncompiled heron/part_08.rs in 368 ms\ncompiled heron/part_09.rs in 405 ms\ncompiled heron/part_10.rs in 442 ms\ncompiled heron/part_11.rs in 479 ms\nfinished heron in 6.2 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session heron-fix 280x85
+branch feat/heron
+@0 \e]0;heron: fix the flaky test\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/heron"}
+@+100 \e[?25l\e[1m> fix the flaky test\e[0m\n\n\e[32m●\e[0m Bash(make test)\n\n\e[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\e[0m\n \e[1mBash command\e[0m\n\n   make test\n\n Do you want to proceed?\n \e[36m❯ 1. Yes\e[0m\n   2. Yes, and don't ask again for make commands\n   3. No, and tell Claude what to do differently (esc)
+^+500 {"hook_event_name":"Notification","notification_type":"permission_prompt"}
+
+session indigo 280x85
+branch feat/indigo
+@0 \e]0;indigo: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/indigo"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make indigo\ncompiled indigo/part_00.rs in 73 ms\ncompiled indigo/part_01.rs in 110 ms\ncompiled indigo/part_02.rs in 147 ms\ncompiled indigo/part_03.rs in 184 ms\ncompiled indigo/part_04.rs in 221 ms\ncompiled indigo/part_05.rs in 258 ms\ncompiled indigo/part_06.rs in 295 ms\ncompiled indigo/part_07.rs in 332 ms\ncompiled indigo/part_08.rs in 369 ms\ncompiled indigo/part_09.rs in 406 ms\ncompiled indigo/part_10.rs in 443 ms\ncompiled indigo/part_11.rs in 480 ms\nfinished indigo in 7.3 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session jade 280x85
+branch feat/jade
+@0 \e]0;jade: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/jade"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make jade\ncompiled jade/part_00.rs in 74 ms\ncompiled jade/part_01.rs in 111 ms\ncompiled jade/part_02.rs in 148 ms\ncompiled jade/part_03.rs in 185 ms\ncompiled jade/part_04.rs in 222 ms\ncompiled jade/part_05.rs in 259 ms\ncompiled jade/part_06.rs in 296 ms\ncompiled jade/part_07.rs in 333 ms\ncompiled jade/part_08.rs in 370 ms\ncompiled jade/part_09.rs in 407 ms\ncompiled jade/part_10.rs in 444 ms\ncompiled jade/part_11.rs in 481 ms\nfinished jade in 8.4 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 
+
+session jade-top 280x85
+branch feat/jade
+@0 \e]0;top\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/jade"}
+@+100 \e[?1049h\e[H\e[7m  PID USER   CPU    COMMAND\e[K\e[0m\e[2;1H    1200 me     0.0 %  node server 0\e[3;1H    1237 me    13.1 %  node server 1\e[4;1H    1274 me    26.2 %  node server 2\e[5;1H    1311 me    39.3 %  node server 3\e[6;1H    1348 me    52.4 %  node server 4\e[7;1H    1385 me    65.5 %  node server 5\e[8;1H    1422 me    78.6 %  node server 6\e[9;1H    1459 me    91.7 %  node server 7\e[10;1H    1496 me     7.8 %  node server 8\e[11;1H    1533 me    20.9 %  node server 9\e[12;1H    1570 me    33.0 %  node server 10\e[13;1H    1607 me    46.1 %  node server 11
+
+session lark 280x85
+branch feat/lark
+@0 \e]0;lark: build\x07
+^0 {"hook_event_name":"SessionEnd","cwd":"/home/me/src/shop-wt/lark"}
+@+100 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ make lark\ncompiled lark/part_00.rs in 75 ms\ncompiled lark/part_01.rs in 112 ms\ncompiled lark/part_02.rs in 149 ms\ncompiled lark/part_03.rs in 186 ms\ncompiled lark/part_04.rs in 223 ms\ncompiled lark/part_05.rs in 260 ms\ncompiled lark/part_06.rs in 297 ms\ncompiled lark/part_07.rs in 334 ms\ncompiled lark/part_08.rs in 371 ms\ncompiled lark/part_09.rs in 408 ms\ncompiled lark/part_10.rs in 445 ms\ncompiled lark/part_11.rs in 482 ms\nfinished lark in 2.5 s\n\e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ 

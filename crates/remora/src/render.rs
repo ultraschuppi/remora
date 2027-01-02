@@ -301,12 +301,9 @@ impl Renderer {
     }
 
     /// The largest font size (in quarter pixels, at most `max_px`) at which a grid fits
-    /// into `w` x `h`.
+    /// into `w` x `h`. Under 1 the grid does not fit at any size that can be drawn.
     pub fn fit_px(&self, cols: u16, rows: u16, w: f32, h: f32, max_px: f32) -> f32 {
-        let unit = self.metrics(100.0);
-        let by_w = w / cols as f32 / unit.cw * 100.0;
-        let by_h = h / rows as f32 / unit.ch * 100.0;
-        ((by_w.min(by_h) * 4.0).floor() / 4.0).clamp(1.0, max_px)
+        fit_px(self.metrics(100.0), cols, rows, w, h, max_px)
     }
 
     fn glyph(&mut self, ch: char, px: f32) -> Option<Glyph> {
@@ -413,6 +410,16 @@ impl Renderer {
             inst.rect[2] = right - left;
             true
         });
+        self.list.append(&mut tail);
+    }
+
+    /// Paints with nothing leaving the rectangle `x, y, w, h`: whatever `paint` puts down
+    /// over its edge is cut there, a glyph too, so a part of it shows.
+    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32, paint: impl FnOnce(&mut Renderer)) {
+        let from = self.list.len();
+        paint(self);
+        let mut tail = self.list.split_off(from);
+        tail.retain_mut(|inst| cut(inst, [x, y, x + w, y + h]));
         self.list.append(&mut tail);
     }
 
@@ -649,6 +656,31 @@ impl Renderer {
     }
 }
 
+/// The largest font size (in quarter pixels, at most `max_px`) at which a grid of `cols` x
+/// `rows` fits into `w` x `h`, given the cell size `unit` at 100 px. Never below 0.
+pub fn fit_px(unit: Metrics, cols: u16, rows: u16, w: f32, h: f32, max_px: f32) -> f32 {
+    let by_w = w / cols.max(1) as f32 / unit.cw * 100.0;
+    let by_h = h / rows.max(1) as f32 / unit.ch * 100.0;
+    ((by_w.min(by_h) * 4.0).floor() / 4.0).clamp(0.0, max_px)
+}
+
+/// Cuts a quad to `[left, top, right, bottom]`, its texture with it. False when nothing of
+/// it is left.
+fn cut(inst: &mut Inst, [x0, y0, x1, y1]: [f32; 4]) -> bool {
+    let [x, y, w, h] = inst.rect;
+    let (left, top) = (x.max(x0), y.max(y0));
+    let (right, bottom) = ((x + w).min(x1), (y + h).min(y1));
+    if right <= left || bottom <= top {
+        return false;
+    }
+    let [u0, v0, u1, v1] = inst.uv;
+    let u = |at: f32| u0 + (u1 - u0) * (at - x) / w;
+    let v = |at: f32| v0 + (v1 - v0) * (at - y) / h;
+    inst.uv = [u(left), v(top), u(right), v(bottom)];
+    inst.rect = [left, top, right - left, bottom - top];
+    true
+}
+
 /// Where the cursor shows: not while the program hides it, nor when scrolled back.
 pub fn cursor_of(screen: &vt100::Screen) -> Option<(u16, u16)> {
     (!screen.hide_cursor() && screen.scrollback() == 0).then(|| screen.cursor_position())
@@ -729,5 +761,54 @@ fn system_fallback_fonts() -> Vec<Font> {
             .filter_map(|p| std::fs::read(p).ok())
             .filter_map(|bytes| Font::from_bytes(bytes, FontSettings::default()).ok())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad(rect: [f32; 4], uv: [f32; 4]) -> Inst {
+        Inst {
+            rect,
+            uv,
+            color: [1.0; 4],
+        }
+    }
+
+    #[test]
+    fn a_quad_over_the_edge_is_cut_there_with_its_texture() {
+        let clip = [10.0, 10.0, 50.0, 30.0];
+        // A glyph half over the right edge keeps its left half, texture and all.
+        let mut glyph = quad([40.0, 12.0, 20.0, 10.0], [0.0, 0.0, 0.2, 0.1]);
+        assert!(cut(&mut glyph, clip));
+        assert_eq!(glyph.rect, [40.0, 12.0, 10.0, 10.0]);
+        assert_eq!(glyph.uv, [0.0, 0.0, 0.1, 0.1]);
+        // A background over the top left corner keeps what lies inside.
+        let mut solid = quad([0.0, 0.0, 20.0, 20.0], [0.5; 4]);
+        assert!(cut(&mut solid, clip));
+        assert_eq!(solid.rect, [10.0, 10.0, 10.0, 10.0]);
+        assert_eq!(solid.uv, [0.5; 4]);
+        // Inside stays as it was; outside goes.
+        let mut inside = quad([20.0, 15.0, 5.0, 5.0], [0.0, 0.0, 1.0, 1.0]);
+        assert!(cut(&mut inside, clip));
+        assert_eq!(inside.rect, [20.0, 15.0, 5.0, 5.0]);
+        assert_eq!(inside.uv, [0.0, 0.0, 1.0, 1.0]);
+        assert!(!cut(&mut quad([50.0, 10.0, 5.0, 5.0], [0.0; 4]), clip));
+        assert!(!cut(&mut quad([20.0, 31.0, 5.0, 5.0], [0.0; 4]), clip));
+    }
+
+    #[test]
+    fn a_grid_that_does_not_fit_at_one_pixel_gets_less_than_one() {
+        let unit = Metrics {
+            cw: 60.0,
+            ch: 120.0,
+            ascent: 80.0,
+        };
+        // 80 columns at 0.6 px a column per pixel of font: 1 px needs 48 px across.
+        assert_eq!(fit_px(unit, 80, 24, 48.0, 100.0, 15.0), 1.0);
+        assert!(fit_px(unit, 80, 24, 47.0, 100.0, 15.0) < 1.0);
+        assert!(fit_px(unit, 280, 85, 80.0, 100.0, 15.0) < 1.0);
+        assert_eq!(fit_px(unit, 80, 24, 4800.0, 2880.0, 15.0), 15.0);
     }
 }
