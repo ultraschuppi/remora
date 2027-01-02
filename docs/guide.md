@@ -26,7 +26,11 @@ hook, its tile says `quiet` and for how long after five minutes without a sign.
 `k` on the board, then a digit, gives the selected terminal that number, say `0` for the
 agent that leads and `1` for the one that designs. From then on that digit on the board,
 or `Ctrl+Shift` with it in a terminal, opens exactly that terminal, wherever its tile
-stands. The number stands in a bright box at the start of the terminal's title.
+stands. The number stands in a bright box at the start of the terminal's title, and a row
+at the top lists your numbered terminals in order, each with its light and name, on the
+board and in focus: the ones you chose stay in sight without looking for their tiles. A
+click on one opens it. Where ten long names do not fit, the longest are cut first; in a
+very narrow window the row shows the numbers and lights alone.
 
 ![terminals with numbers](shots/numbers.png)
 
