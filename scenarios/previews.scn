@@ -1,7 +1,8 @@
 # What a tile shows when a miniature of its terminal would be too small to read: the last
 # lines, wrapped to the tile (decision 110). Thirteen terminals in nine worktrees, their
 # grid as large as such a window gives them. An agent's empty input box is left out. The
-# monitor beside mail lays out its whole screen, so its tile stays a miniature.
+# monitor beside mail lays out its whole screen, so its tile gets no last lines; a
+# miniature there would be under 2 px, so it shows only its title.
 # All names are made up.
 #
 # Image:        remora shot --scenario scenarios/previews.scn --size 1680x1380 --at 9000 --out previews.png

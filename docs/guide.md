@@ -143,7 +143,8 @@ pauses it, and the header says why. It never switches a branch.
   tile, so you can read what an agent answered or asks without opening it. An agent's
   input box is left out while nothing is typed in it. A program that lays out the whole
   screen (an editor, a monitor) stays a miniature, and so does a tile with no room for a
-  sentence. Opened, a terminal always looks as its program drew it.
+  sentence. A tile too small even for a miniature one can make out shows only its light
+  and title. Opened, a terminal always looks as its program drew it.
 
   ![tiles that show the last lines](shots/previews.png)
 - **Nesting:** a worktree made off another stands under it, and its heading names it
