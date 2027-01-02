@@ -58,6 +58,13 @@ pub const INTERRUPTED: &str = "interrupted";
 const QUIET_MS: u64 = 5 * 60 * 1000;
 /// A stretch of output at least this long, seen by nobody, leaves the session "unseen".
 const BURST_MS: u64 = 1500;
+/// A program that ends in front of the user leaves the board only if they typed into it
+/// this long before: `exit`, `/exit`, Ctrl+D and Ctrl+C are all typed. Otherwise nobody
+/// asked it to end, and it stays (#189).
+pub const TYPED_BEFORE_END_MS: u64 = 10_000;
+/// A conversation that ended at most this long before its terminal did is the one the
+/// terminal comes back with (#180, #189).
+const LEFT_BEFORE_END: Duration = Duration::from_secs(5);
 
 /// Milliseconds since the app started, or a time a test sets by hand.
 pub struct Clock {
@@ -190,8 +197,11 @@ struct Shared {
     /// Who is looking at it right now: the window, browser views.
     watchers: Vec<u32>,
     /// Set once the session may leave the board: the user closed it, or it ended while
-    /// they were looking at it.
+    /// they were looking at it, just after they typed into it (#189).
     dismissed: bool,
+    /// When the user last typed into it (the session's clock): keys and pastes, not mouse
+    /// or focus reports (#189).
+    typed_at: Option<u64>,
     /// Present once an agent hook reported in.
     agent: Option<Agent>,
     /// The folder the agent works in, from its hooks.
@@ -298,6 +308,7 @@ fn new_shared(cols: u16, rows: u16, scrollback: usize) -> Arc<Mutex<Shared>> {
         unseen: false,
         watchers: Vec::new(),
         dismissed: false,
+        typed_at: None,
         agent: None,
         draft: String::new(),
         menu_shut: false,
@@ -409,7 +420,7 @@ impl Session {
                     }
                     wake();
                 }
-                finish(&shared);
+                finish(&shared, clock.now());
                 wake();
             });
         }
@@ -419,13 +430,14 @@ impl Session {
             // program itself too.
             let shared = shared.clone();
             let ended = ended.clone();
+            let clock = clock.clone();
             std::thread::spawn(move || {
                 let _ = child.wait();
                 // While its handle is still held: its number is not given to another yet.
                 ended.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Let the reader drain what is left.
                 std::thread::sleep(std::time::Duration::from_millis(150));
-                finish(&shared);
+                finish(&shared, clock.now());
                 wake();
             });
         }
@@ -480,6 +492,9 @@ impl Session {
 
     /// The user's input to the terminal.
     pub fn write(&self, bytes: &[u8]) {
+        if typed(bytes) {
+            self.shared.lock().unwrap().typed_at = Some(self.clock.now());
+        }
         self.cancel_prompt(bytes);
         if let Some(pty) = &self.pty {
             let mut w = pty.writer.lock().unwrap();
@@ -561,7 +576,7 @@ impl Session {
             Some(pty) => {
                 let _ = pty.killer.lock().unwrap().kill();
             }
-            None => finish(&self.shared),
+            None => finish(&self.shared, self.clock.now()),
         }
     }
 
@@ -628,7 +643,7 @@ impl Session {
 
     /// The program of a scripted session ends by itself.
     pub fn end(&self) {
-        finish(&self.shared);
+        finish(&self.shared, self.clock.now());
     }
 
     /// True when the session has ended and nothing is left to show.
@@ -942,13 +957,35 @@ impl Session {
     /// the user closed its terminal: when remora is asked to quit at a shutdown or a
     /// logout, the agents are often asked to end first (#180).
     pub fn saved_counting(&self, recent: Duration) -> Option<Saved> {
-        self.saved_from(recent, true)
+        self.saved_from(recent, true, true)
     }
 
     /// As `saved_counting`, without a conversation that ended here: it was moved to
     /// another terminal, which runs it now.
     pub fn saved_counting_without_left(&self, recent: Duration) -> Option<Saved> {
-        self.saved_from(recent, false)
+        self.saved_from(recent, false, true)
+    }
+
+    /// As `saved_counting`, with no conversation at all: it comes back in another
+    /// terminal, which has the better claim to it (#189).
+    pub fn saved_counting_without_conversation(&self, recent: Duration) -> Option<Saved> {
+        self.saved_from(recent, false, false)
+    }
+
+    /// How strongly this terminal holds the conversation it would come back with: one
+    /// whose program runs it beats one whose program ended with it, and of those, the
+    /// one that ended later; one that only had it before beats neither (#189).
+    pub fn claim_on(&self, conversation: &str) -> Option<(u8, Option<Instant>)> {
+        let s = self.shared.lock().unwrap();
+        let runs = s.agent_id.as_deref().or(s.found_agent.as_deref()) == Some(conversation);
+        if runs {
+            return Some(match s.exited {
+                false => (2, None),
+                true => (1, s.ended_at),
+            });
+        }
+        let had = s.left.as_ref().filter(|(id, _, _)| id == conversation)?;
+        Some((0, Some(had.2)))
     }
 
     /// The conversation that runs here, as the hooks said or as found below the shell.
@@ -957,7 +994,7 @@ impl Session {
         s.agent_id.clone().or_else(|| s.found_agent.clone())
     }
 
-    fn saved_from(&self, recent: Duration, with_left: bool) -> Option<Saved> {
+    fn saved_from(&self, recent: Duration, with_left: bool, conversation: bool) -> Option<Saved> {
         if self.dormant || self.pty.is_none() {
             return None;
         }
@@ -966,22 +1003,27 @@ impl Session {
         // A shell in which an agent runs comes back as that agent.
         // What the hooks said, else what was found running below the terminal.
         // A conversation that ended within `recent` too, unless the user closed it.
-        let left = s
-            .left
-            .as_ref()
-            .filter(|(_, _, at)| with_left && !s.closed && at.elapsed() <= recent);
-        let resume = s
-            .agent_id
-            .clone()
-            .or_else(|| s.found_agent.clone())
+        // A terminal that ended comes back with the conversation that ended just before
+        // it did, however long ago that was (#189).
+        let left = s.left.as_ref().filter(|(_, _, at)| {
+            let lately = match s.ended_at {
+                Some(end) => end.saturating_duration_since(*at) <= LEFT_BEFORE_END,
+                None => at.elapsed() <= recent,
+            };
+            with_left && conversation && !s.closed && lately
+        });
+        let resume = (s.agent_id.clone().or_else(|| s.found_agent.clone()))
+            .filter(|_| conversation)
             .or_else(|| left.map(|(id, _, _)| id.clone()));
         let agent = s.kind == Kind::Agent || resume.is_some();
         let turn_open = s
             .agent
             .as_ref()
             .is_some_and(|a| a.working || a.need.as_deref() == Some(INTERRUPTED));
-        let running =
-            !s.exited || (!s.closed && s.ended_at.is_some_and(|at| at.elapsed() <= recent));
+        // Ended but still on the board: it comes back until the user closes it (#189).
+        // Gone from the board: only for a quit from outside just after (#180).
+        let running = !s.exited
+            || (!s.closed && (!s.dismissed || s.ended_at.is_some_and(|at| at.elapsed() <= recent)));
         (running && s.kind != Kind::Other).then(|| Saved {
             dir,
             agent,
@@ -1262,18 +1304,63 @@ impl Session {
     }
 }
 
-fn finish(shared: &Mutex<Shared>) {
+fn finish(shared: &Mutex<Shared>, now: u64) {
     let mut s = shared.lock().unwrap();
     if !s.exited {
         s.exited = true;
         s.ended_at = Some(Instant::now());
-        // Ended in front of the user: nothing left to show. Otherwise it stays, so the
-        // user can read how it ended.
-        s.dismissed |= s.watched();
+        // Ended in front of the user just after they typed into it: they ended it, and
+        // nothing is left to show. Otherwise it stays, so the user can read how it ended,
+        // and it comes back at the next start until they close it (#189). A program of
+        // its own (`remora -- COMMAND`) leaves in front of the user as before.
+        let typed = s
+            .typed_at
+            .is_some_and(|at| now.saturating_sub(at) <= TYPED_BEFORE_END_MS);
+        s.dismissed |= s.watched() && (typed || s.kind == Kind::Other);
         for tx in s.subs.drain(..) {
             let _ = tx.send(Msg::Exited);
         }
     }
+}
+
+/// True when input holds more than mouse and focus reports: what the user typed or
+/// pasted. The terminal's own answers to a program's questions never pass here (`queries`
+/// goes straight to the pty).
+fn typed(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(b"\x1b[<") {
+            // SGR: digits and semicolons, then M or m.
+            match after
+                .iter()
+                .position(|b| !(b.is_ascii_digit() || *b == b';'))
+            {
+                Some(end) if matches!(after[end], b'M' | b'm') => rest = &after[end + 1..],
+                _ => return true,
+            }
+        } else if let Some(after) = rest.strip_prefix(b"\x1b[M") {
+            // X10 or UTF-8: three characters, button, column and row.
+            let text = String::from_utf8_lossy(after);
+            let Some((i, c)) = text.char_indices().nth(2) else {
+                return true;
+            };
+            let used = text[..i + c.len_utf8()].len();
+            if text[..i + c.len_utf8()].contains('\u{fffd}') {
+                // Default encoding: bytes above 127 that are no UTF-8.
+                if after.len() < 3 {
+                    return true;
+                }
+                rest = &after[3..];
+            } else {
+                rest = &after[used..];
+            }
+        } else if rest.starts_with(b"\x1b[I") || rest.starts_with(b"\x1b[O") {
+            rest = &rest[3..];
+        } else {
+            return true;
+        }
+    }
+    false
 }
 
 /// Answers the two questions programs (and the Windows pty itself) ask the terminal and
@@ -1378,7 +1465,68 @@ fn with_kept(badge: Option<Badge>, kept: Option<&str>) -> Option<Badge> {
 
 #[cfg(test)]
 mod tests {
-    use super::{program_name, Clock, Session};
+    use super::{program_name, Clock, Kind, Session, TYPED_BEFORE_END_MS};
+
+    /// A shell in front of the user that `before` does something to and that then ends
+    /// by itself; whether it left the board.
+    fn leaves(before: impl FnOnce(&Session, &Clock)) -> bool {
+        let clock = Clock::fixed();
+        let s = Session::scripted(1, "shell", 40, 4, clock.clone());
+        s.set_kind(Kind::Shell);
+        s.set_watched(9, true);
+        clock.set(1_000);
+        before(&s, &clock);
+        s.end();
+        assert!(s.exited());
+        s.dismissed()
+    }
+
+    #[test]
+    fn a_program_ending_in_front_of_the_user_leaves_only_just_after_they_typed() {
+        // #189: they typed `exit`, `/exit`, Ctrl+D or Ctrl+C, and it ended: it leaves.
+        for keys in [&b"exit\r"[..], b"\x04", b"\x03", b"/exit\r"] {
+            assert!(leaves(|s, c| {
+                s.write(keys);
+                c.set(1_000 + TYPED_BEFORE_END_MS);
+            }));
+        }
+        // A paste counts as typing, bracketed or not.
+        assert!(leaves(|s, _| s.write(b"\x1b[200~exit\r\x1b[201~")));
+        // Nobody typed: it ended by itself, so it stays and says so.
+        assert!(!leaves(|_, _| {}));
+        // Typed, but 11 s before.
+        assert!(!leaves(|s, c| {
+            s.write(b"ls\r");
+            c.set(1_000 + 11_000);
+        }));
+        // Only the mouse and the focus: wheel and clicks in SGR, X10 and UTF-8, focus in
+        // and out, several in one write.
+        assert!(!leaves(|s, _| {
+            s.write(b"\x1b[<64;5;3M\x1b[<64;5;3M");
+            s.write(b"\x1b[<0;12;4m");
+            s.write(b"\x1b[M`!!");
+            s.write(&[0x1b, b'[', b'M', 96, 200, 250]);
+            s.write("\x1b[M`\u{100}!".as_bytes());
+            s.write(b"\x1b[I\x1b[O");
+        }));
+        // A report with a key after it is typing.
+        assert!(leaves(|s, _| s.write(b"\x1b[<64;5;3Mq")));
+        // The terminal's own answers to a program's questions are not the user's: they
+        // go to the program without passing `write`.
+        assert!(!leaves(|s, _| s.feed(b"\x1b[6n\x1b[c")));
+        // Not looking: it stays, typed or not.
+        let s = Session::scripted(2, "shell", 40, 4, Clock::fixed());
+        s.set_kind(Kind::Shell);
+        s.write(b"exit\r");
+        s.end();
+        assert!(!s.dismissed());
+    }
+
+    #[test]
+    fn a_program_of_its_own_still_leaves_when_it_ends_in_front_of_the_user() {
+        // `remora -- COMMAND` ends with COMMAND, as before #189.
+        assert!(leaves(|s, _| s.set_kind(Kind::Other)));
+    }
 
     #[test]
     fn a_new_viewer_can_open_the_osc_8_links_already_on_screen() {

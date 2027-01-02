@@ -1,0 +1,26 @@
+# A program that ends in front of the user leaves the board only if they typed into it in
+# the 10 s before (#189): `exit`, `/exit`, Ctrl+D and Ctrl+C are typed. Here the shell is
+# ended from outside while it is open: it stays, says that it ended, and comes back at
+# the next start until it is closed. All names are made up.
+#
+# Image:    remora shot --scenario scenarios/ended.scn --at 1000 --view focus --select 0 --do "wait:4000" --out ended.png
+#           (ended while open, nobody typed: it stays in focus)
+# Board:    remora shot --scenario scenarios/ended.scn --at 1000 --view focus --select 0 --do "wait:4000 toggle wait:400" --out ended-board.png
+# Typed:    remora shot --scenario scenarios/ended.scn --at 1000 --view focus --select 0 --do "dictate:exit wait:4000" --out ended-typed.png
+#           (typed just before: it leaves, as a shell left with `exit` does)
+# Closed:   remora shot --scenario scenarios/ended.scn --at 1000 --view focus --select 0 --do "wait:4000 toggle wait:400 close wait:200" --out ended-closed.png
+#           (x on the ended tile: it is gone, from the board and the saved list)
+
+session shop-shell 80x20
+shell
+@0 \e]0;shell\x07
+@0 \e[32mme@box\e[0m \e[34m~/src/shop\e[0m $ npm run dev\n
+@+200 ready on http://localhost:5173\n
+$4500
+
+session cart-agent 80x20
+branch feat/cart
+@0 \e]0;cart: totals with tax\x07
+^0 {"hook_event_name":"UserPromptSubmit","cwd":"/home/me/src/shop-wt/cart"}
+@0 \e[1m> show totals with tax in the cart\e[0m\n\n
+@+300 \e[32m●\e[0m Update(src/cart/totals.ts)\n

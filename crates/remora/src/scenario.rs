@@ -13,6 +13,8 @@
 //! ^+300 {"hook_event_name":"Stop"}
 //!                           an agent hook event, as Claude Code would send it
 //! number 3                  the user gave this terminal the key 3 (#185)
+//! shell                     it is the user's shell, not a program of its own: ended in
+//!                           front of the user who did not type, it stays (#189)
 //! $+500                     the program ends
 //! %+500 {"number":12,"state":"open","checks":"passing","review":"approved"}
 //!                           the pull request of its branch, as a lookup would find it;
@@ -97,6 +99,8 @@ pub struct Script {
     pub outside: Option<u32>,
     /// The key the user gave it, 0 to 9: `number N` (#185).
     pub number: Option<u8>,
+    /// The user's shell rather than a program of its own: `shell` (#189).
+    pub shell: bool,
 }
 
 pub struct Scenario {
@@ -215,7 +219,15 @@ impl Scenario {
                     busy: None,
                     outside: None,
                     number: None,
+                    shell: false,
                 });
+                continue;
+            }
+            if line.trim() == "shell" {
+                let script = scripts
+                    .last_mut()
+                    .ok_or_else(|| err("shell before any session".into()))?;
+                script.shell = true;
                 continue;
             }
             if let Some(branch) = line.strip_prefix("branch ") {
@@ -487,6 +499,9 @@ impl Scenario {
             let session = hub.add_scripted(&script.name, script.cols, script.rows);
             if let Some(branch) = &script.branch {
                 session.state_branch(branch);
+            }
+            if script.shell {
+                session.set_kind(crate::session::Kind::Shell);
             }
             session.set_busy(script.busy);
             session.set_outside(script.outside);

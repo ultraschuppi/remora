@@ -39,7 +39,8 @@ Calls made by agents while building remora, newest last. One short entry each: w
 15. **Red is for "an agent waits for you" and nothing else**, and it is the only state that
     colours a tile's border.
 16. **A session that ended while nobody watched stays** until closed; one that ended in
-    front of the user leaves at once. Closing an ended one asks no question.
+    front of the user leaves at once only if they typed into it just before (decision
+    113). Closing an ended one asks no question.
 17. **"Next waiting" skips the session you are on**, so a question you cannot answer yet does
     not trap the key.
 18. **The git branch is read from `.git/HEAD`**, not by running git: no process, no
@@ -1182,8 +1183,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
       (it was moved there): it comes back once, where it runs. So a shell left with `exit` just
       before comes back once, on purpose. Ended by itself (`serve` once every program
       ended and no view is open, the window once the program named on its command line
-      ended), remora writes nothing, as before: what `persist` last wrote stays, which
-      waits 4 s for a change to settle. A restart saves the list as it is.
+      ended), remora wrote nothing: what `persist` last wrote stayed, which waits 4 s for
+      a change to settle. Since #189 it writes the list as it is (decision 113). A
+      restart saves the list as it is.
     - `serve` hears Ctrl+C, SIGTERM and SIGHUP through `signal-hook` on macOS and Linux,
       which says which signal came. Not `ctrlc`: it does not say, so a SIGHUP after a
       SIGTERM ended remora at once, and it replaced an ignored SIGHUP, so `nohup remora
@@ -1311,3 +1313,41 @@ Calls made by agents while building remora, newest last. One short entry each: w
     - The update that brings this is still restarted by the old code: a `--fresh` run
       loses its terminals that one last time.
     Not verified: the window's own restart path (the same calls as `serve`).
+113. **What stands on the board comes back until the user closes it** (#189, decided by
+    the owner). `persist` wrote the list without programs that had ended, and only a quit
+    asked for counted the last 5 s: whatever ended more than 5 s before remora did was
+    lost, at a logout too (shells end at once, an agent takes seconds to save).
+    - A terminal whose program ended and that is still on the board counts as running
+      in the saved list, with no time limit, until the user closes it. Its conversation
+      is the one that ended at most 5 s before the terminal did (`LEFT_BEFORE_END`),
+      measured against the terminal's end, not against now. `RECENTLY_ENDED` stays for
+      what already left the board (#180).
+    - A program that ends in front of the user leaves the board only if they typed into
+      it in the 10 s before (`TYPED_BEFORE_END_MS`): `exit`, `/exit`, Ctrl+D and Ctrl+C
+      are all typed. Otherwise nobody asked it to end: it stays, says "ended" (on its
+      tile, and in focus on the title line), and the first rule applies. Not the exit
+      status: on Windows `taskkill /F` on `cmd` gives 1 and so does `exit 1`, and an
+      agent that saves and ends with 0 at a logout looks like `/exit`.
+    - Typing is what `Session::write` gets, from the session's clock, less mouse reports
+      (SGR, X10, UTF-8) and focus reports; a paste counts, and so do arrow keys a wheel
+      sends on the alternate screen, which cannot be told from keys. The terminal's own
+      answers to a program's questions go to the pty from the reader thread and never
+      pass `write`; a test keeps it so.
+    - A program of its own (`Kind::Other`, `remora -- COMMAND`) leaves in front of the
+      user as before and is never saved. Closed by the user or by `close_when_ended`: as
+      before.
+    - A conversation is saved once (`Session::claim_on`): where a program runs it, else
+      where a program ended with it last; a terminal that only had it before gives way
+      to both. The one that gives way comes back without a conversation.
+    - Left: whoever types into a terminal and logs out within 10 s can still lose that
+      one, if it ends more than 5 s before remora. A shell running `sleep 60; exit` in
+      front of the user stays and comes back. One terminal too many is the better
+      mistake.
+    - Ended by itself (decision 109), remora now writes the list as it is, as a restart
+      does: it is exactly what stands on the board. Before, what `persist` last wrote
+      stayed, so a terminal closed in the 4 s before `serve` ended would have come back.
+    - `remora shot` now reaps after each `wait:`, as the window's tick does, so a
+      terminal that left is gone from the picture. A scenario terminal is a program of
+      its own unless it says `shell`.
+    Not verified: a real logout, and real keys in the window (they go through the same
+    `write` as the browser view's).

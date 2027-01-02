@@ -27,8 +27,10 @@ first, as a user would give them, so every state of the UI can be looked at:
 
 The words of `--do` are in `Cmd::parse` (`board.rs`): `open`, `next`, `beside`, `split`,
 `across`, `find`, `new-work`, `launch`, `jump:N`, `sibling:N`, `type:some+text`,
-`wait:MS` and more. `shots/*.png` is ignored by git; reference images live in
-`docs/shots`, rendered on Windows.
+`wait:MS` and more. `wait:MS` also reaps, as the window's tick does, so a terminal that
+left the board is gone from the picture; `type:` goes to remora's own line, and
+`dictate:text` into the terminal in focus. `shots/*.png` is ignored by git; reference
+images live in `docs/shots`, rendered on Windows.
 
 `cargo test -p remora` runs the same commands against the same logic the window uses
 (`control.rs`).

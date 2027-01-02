@@ -1605,15 +1605,30 @@ impl Hub {
                 .iter()
                 .any(|(other, c)| *other != id && c == conversation)
         };
-        let mut list: Vec<Option<Saved>> = sessions
+        // A conversation comes back once (#180, #189): where a program runs it, else where
+        // a program ended with it last; one that only ran here before gives way to both.
+        let first: Vec<Option<Saved>> = sessions.iter().map(|s| s.saved_counting(recent)).collect();
+        let claims: Vec<Option<(u8, Option<Instant>)>> = sessions
             .iter()
-            .map(|s| {
-                let saved = s.saved_counting(recent)?;
-                match &saved.resume {
-                    Some(c) if elsewhere(s.id, c) && s.running_conversation().is_none() => {
-                        s.saved_counting_without_left(recent)
-                    }
-                    _ => Some(saved),
+            .zip(&first)
+            .map(|(s, saved)| s.claim_on(saved.as_ref()?.resume.as_deref()?))
+            .collect();
+        let mut list: Vec<Option<Saved>> = first
+            .iter()
+            .enumerate()
+            .map(|(i, saved)| {
+                let saved = saved.clone()?;
+                let Some(c) = saved.resume.as_deref() else {
+                    return Some(saved);
+                };
+                let beaten = (0..sessions.len()).any(|j| {
+                    j != i
+                        && first[j].as_ref().and_then(|o| o.resume.as_deref()) == Some(c)
+                        && claims[j] > claims[i]
+                });
+                match beaten {
+                    true => sessions[i].saved_counting_without_conversation(recent),
+                    false => Some(saved),
                 }
             })
             .collect();
@@ -2238,8 +2253,10 @@ impl Hub {
             Ending::Restart => self.freeze_and_save(true, Duration::ZERO),
             // A program that just ended was likely asked to end with remora.
             Ending::Asked => self.freeze_and_save(false, RECENTLY_ENDED),
-            // Every program had ended: what `persist` last wrote stays.
-            Ending::ByItself => self.freeze(),
+            // Every program had ended. What ended by itself is still on the board and
+            // so in the list; what the user closed or ended is not (#189). Written now,
+            // or a terminal closed just before would come back.
+            Ending::ByItself => self.freeze_and_save(false, Duration::ZERO),
         }
     }
 
@@ -4329,22 +4346,24 @@ pub(crate) mod tests {
                 .len()
         };
         assert_eq!(count(hub.saved()), 4);
-        // Ended from outside without anyone looking: stays in the list, ended.
+        // Ended from outside without anyone looking: stays on the board and in the list,
+        // however long ago (#189).
         let procs = hooks::processes_born();
         shells[1].end_tree(&procs);
-        // Ended in front of the user: leaves the list.
+        // Ended in front of the user just after they typed: leaves the board and the list.
         shells[2].set_watched(9, true);
+        shells[2].write(b" ");
         shells[2].end_tree(&procs);
         // The user closes it.
         shells[3].kill();
         wait_for("the three ended", || shells[1..].iter().all(|s| s.exited()));
         hub.reap();
         assert_eq!(hub.list().len(), 2);
-        assert_eq!(count(hub.saved()), 1);
+        assert_eq!(count(hub.saved()), 2);
         assert_eq!(count(hub.saved_counting(RECENTLY_ENDED)), 3);
-        // Not what ended longer ago.
+        // Not what left the board longer ago; what stands on it, still.
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 1);
+        assert_eq!(count(hub.saved_counting(Duration::from_millis(250))), 2);
         hub.end_terminals(|| Duration::ZERO, || SETTLE, |_, _| {});
     }
 
@@ -4409,8 +4428,9 @@ pub(crate) mod tests {
         let want = |b: Option<u64>| vec![("a".into(), None), ("b".into(), b), ("c".into(), None)];
         let procs = hooks::processes_born();
         let end = |s: &Arc<Session>| {
-            // Ended in front of the user: it leaves the list.
+            // Ended in front of the user just after they typed: it leaves the list.
             s.set_watched(9, true);
+            s.write(b" ");
             s.end_tree(&procs);
             wait_for("it ended", || s.exited());
             hub.reap();
@@ -4531,6 +4551,85 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_ended_by_itself_comes_back_until_closed_with_the_conversation_it_ended_with() {
+        // #189: a logout ends the shells at once, an agent seconds later; remora ends last.
+        let hub = Hub::new(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let event =
+            |name: &str, id: &str| json!({"hook_event_name": name, "session_id": id}).to_string();
+        let sessions = |hub: &Hub| -> Vec<Value> {
+            let list: Value = serde_json::from_str(&hub.saved()).unwrap();
+            list["sessions"].as_array().unwrap().clone()
+        };
+        let procs = hooks::processes_born();
+        // An agent whose conversation ended just before its program did, in front of the
+        // user who did not type: it stays, and comes back with that conversation.
+        let agent = hub.spawn(&[], Some(&dir)).unwrap();
+        agent.set_watched(9, true);
+        agent.hook(&event("SessionStart", "kept-1"));
+        agent.hook(&event("SessionEnd", "kept-1"));
+        agent.end_tree(&procs);
+        // A shell ended from outside, nobody looking.
+        let shell = hub.spawn(&[], Some(&dir)).unwrap();
+        shell.end_tree(&procs);
+        wait_for("both ended", || agent.exited() && shell.exited());
+        hub.reap();
+        assert_eq!(hub.list().len(), 2);
+        // Long after, as `persist` writes it: both, the agent with its conversation.
+        std::thread::sleep(Duration::from_millis(300));
+        let list = sessions(&hub);
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(list[0]["resume"], "kept-1", "{list:?}");
+        // Closed by the user: gone from both.
+        shell.kill();
+        hub.reap();
+        assert_eq!(sessions(&hub).len(), 1);
+        agent.kill();
+        hub.reap();
+        assert!(sessions(&hub).is_empty());
+        hub.cleanup();
+    }
+
+    #[test]
+    fn a_conversation_is_saved_once_where_it_runs_else_where_it_ended_last() {
+        // #189: terminals that ended stay in the list, so two may hold one conversation.
+        let hub = Hub::new(Clock::real(), || {});
+        let dir = std::env::temp_dir();
+        let start = json!({"hook_event_name": "SessionStart", "session_id": "twice-1"}).to_string();
+        let procs = hooks::processes_born();
+        let older = hub.spawn(&[], Some(&dir)).unwrap();
+        let newer = hub.spawn(&[], Some(&dir)).unwrap();
+        let resumes = |hub: &Hub| -> Vec<Value> {
+            let list: Value = serde_json::from_str(&hub.saved()).unwrap();
+            list["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["resume"].clone())
+                .collect()
+        };
+        older.hook(&start);
+        older.end_tree(&procs);
+        wait_for("the older ended", || older.exited());
+        std::thread::sleep(Duration::from_millis(20));
+        newer.hook(&start);
+        // It runs in the newer: there it comes back, the older comes back without it.
+        assert_eq!(resumes(&hub), [Value::Null, json!("twice-1")]);
+        // Both ended: the one that ended later keeps it.
+        newer.end_tree(&procs);
+        wait_for("the newer ended", || newer.exited());
+        assert_eq!(resumes(&hub), [Value::Null, json!("twice-1")]);
+        // One that runs it again takes it, also from one that ended later.
+        let third = hub.spawn(&[], Some(&dir)).unwrap();
+        third.hook(&start);
+        assert_eq!(resumes(&hub), [Value::Null, Value::Null, json!("twice-1")]);
+        for s in hub.list() {
+            s.kill();
+        }
+        hub.cleanup();
+    }
+
+    #[test]
     fn a_conversation_moved_to_another_terminal_just_before_a_quit_is_saved_once() {
         // Left in one terminal, resumed in another, then Ctrl+C within the 5 s (#180).
         let hub = Hub::new(Clock::real(), || {});
@@ -4562,8 +4661,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn remora_that_ends_by_itself_leaves_the_list_as_it_was_written() {
-        // `serve` ends once every program ended, at a logout too: nothing is lost (#180).
+    fn remora_that_ends_by_itself_writes_what_stands_on_the_board() {
+        // `serve` ends once every program ended, at a logout too: nothing is lost (#180,
+        // #189), and a terminal the user closed just before does not come back.
         let dir = std::env::temp_dir()
             .join(crate::test_dir())
             .join("save-at-end");
@@ -4575,18 +4675,24 @@ pub(crate) mod tests {
         *hub.save_file.lock().unwrap() = Some(file.clone());
         let before = hub.saved();
         std::fs::write(&file, &before).unwrap();
-        shell.end_tree(&hooks::processes_born());
-        wait_for("the shell ended", || shell.exited());
+        let closed = hub.spawn(&[], None).unwrap();
+        // As `persist` last wrote it: both.
+        std::fs::write(&file, hub.saved()).unwrap();
+        let procs = hooks::processes_born();
+        shell.end_tree(&procs);
+        closed.kill();
+        wait_for("both ended", || shell.exited() && closed.exited());
+        hub.reap();
         hub.save_at_end(Ending::ByItself);
         assert!(hub.frozen.load(Ordering::Relaxed));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-        // Asked to quit, the list is written, with what just ended.
+        // Asked to quit or to restart, the list is written: the shell that ended from
+        // outside is still on the board, so it comes back (#189).
         hub.save_at_end(Ending::Asked);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::remove_file(&file).unwrap();
         hub.save_at_end(Ending::Restart);
-        assert!(std::fs::read_to_string(&file)
-            .unwrap()
-            .contains(r#""sessions":[]"#));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
     }
 
     #[test]

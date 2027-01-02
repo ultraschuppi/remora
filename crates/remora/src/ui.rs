@@ -2262,8 +2262,13 @@ impl Ui {
                 used += badge.text.chars().count() + 2;
             }
         }
-        // In focus the right end shows the lights, not the label: the one thing the
-        // label says that the title line must not lose goes here (#103).
+        // In focus the right end shows the lights, not the label: what the label says
+        // that the title line must not lose goes here. A program that ended in front of
+        // the user stays when they did not end it, and says so (#189).
+        if wide && state == State::Ended && room > used + word(State::Ended).len() {
+            x += r.text(x, ty, px, DIM, word(State::Ended)) + m.cw * 2.0;
+            used += word(State::Ended).len() + 2;
+        }
         if let Some(pid) = session.outside().filter(|_| wide) {
             let text = format!("agent runs outside remora, pid {pid}");
             if room > used + text.chars().count() {
