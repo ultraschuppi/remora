@@ -231,43 +231,64 @@ fn shot(a: Args) -> Result<(), String> {
         ctl.sync();
         let mut now = a.at_ms;
         player.advance(&ctl.hub, now);
-        // Then the commands, as a user would give them; `wait:MS` lets time pass.
-        let (w, h) = (a.size.0 as f32, a.size.1 as f32);
+        // Every step read before the picture is made: a bad one makes no picture.
         for word in a.steps.split_whitespace() {
+            let special = ["wait:", "preedit:", "dictate:"]
+                .iter()
+                .any(|p| word.starts_with(p))
+                || ["dictating", "offline", "refused"].contains(&word);
             if let Some(ms) = word.strip_prefix("wait:") {
-                now += ms.parse::<u64>().map_err(|_| format!("bad step {word}"))?;
-                player.advance(&ctl.hub, now);
-                // As the window's tick: what left the board goes.
-                ctl.reap();
-            } else if let Some(text) = word.strip_prefix("preedit:") {
-                // What an input method is still putting together; `_` stands for a space.
-                ctl.ime_preedit(&text.replace('_', " "));
-            } else if let Some(text) = word.strip_prefix("dictate:") {
-                ctl.ime_commit(&text.replace('_', " "));
-            } else if word == "dictating" {
-                // The browser view after Ctrl+;, its hidden field holding the keys.
-                ctl.ui.dictating = true;
-            } else if word == "offline" || word == "refused" {
-                // The browser view without a connection to remora (#163).
-                ctl.ui.offline = Some(match word {
-                    "offline" => remora_ui::link::OFFLINE,
-                    _ => remora_ui::link::REFUSED,
-                });
-            } else {
-                for cmd in Cmd::parse_steps(word)? {
-                    ctl.apply(cmd, w, h);
-                }
+                ms.parse::<u64>().map_err(|_| format!("bad step {word}"))?;
+            } else if !special {
+                Cmd::parse_steps(word)?;
             }
         }
-        // As the window does on every change: what the hub knows about a newer remora.
-        ctl.refresh();
-        let list = ctl.hub.list();
+        // Then the commands, as a user would give them; `wait:MS` lets time pass. A click
+        // comes after a frame, as in the window: what it hits is where that frame drew it.
+        let (w, h) = (a.size.0 as f32, a.size.1 as f32);
+        let size = a.size;
         shot::render_png(
             a.software,
             &out,
             BACKDROP,
-            |_| a.size,
-            |r| ctl.draw(r, &list, now),
+            |_| size,
+            |r| {
+                for word in a.steps.split_whitespace() {
+                    if let Some(ms) = word.strip_prefix("wait:") {
+                        now += ms.parse::<u64>().unwrap_or(0);
+                        player.advance(&ctl.hub, now);
+                        // As the window's tick: what left the board goes.
+                        ctl.reap();
+                    } else if let Some(text) = word.strip_prefix("preedit:") {
+                        // What an input method is still putting together; `_` stands for a space.
+                        ctl.ime_preedit(&text.replace('_', " "));
+                    } else if let Some(text) = word.strip_prefix("dictate:") {
+                        ctl.ime_commit(&text.replace('_', " "));
+                    } else if word == "dictating" {
+                        // The browser view after Ctrl+;, its hidden field holding the keys.
+                        ctl.ui.dictating = true;
+                    } else if word == "offline" || word == "refused" {
+                        // The browser view without a connection to remora (#163).
+                        ctl.ui.offline = Some(match word {
+                            "offline" => remora_ui::link::OFFLINE,
+                            _ => remora_ui::link::REFUSED,
+                        });
+                    } else {
+                        if word.starts_with("click:") {
+                            ctl.refresh();
+                            r.begin(size, BACKDROP);
+                            ctl.draw(r, &ctl.hub.list(), now);
+                        }
+                        for cmd in Cmd::parse_steps(word).unwrap_or_default() {
+                            ctl.apply(cmd, w, h);
+                        }
+                    }
+                }
+                // As the window does on every change: what the hub knows about a newer remora.
+                ctl.refresh();
+                r.begin(size, BACKDROP);
+                ctl.draw(r, &ctl.hub.list(), now);
+            },
         )?
     } else if let Some(input) = &a.input {
         let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
