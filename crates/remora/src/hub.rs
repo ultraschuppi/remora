@@ -122,6 +122,12 @@ pub struct Hub {
     quitting: AtomicBool,
     /// Where `persist` writes.
     save_file: Mutex<Option<PathBuf>>,
+    /// Where a run without a saved list (`--fresh`, `-- COMMAND`) hands its terminals to
+    /// the remora a restart starts (#186). Never together with `save_file`.
+    handover_file: Mutex<Option<PathBuf>>,
+    /// Why the terminals could not be handed over: a restart taken back, or a start
+    /// that found nothing to pick up. In the header until a key or the next restart.
+    handover_note: Mutex<Option<String>>,
     /// Which worktree came from which, by folder.
     parents: Mutex<HashMap<String, String>>,
     parents_file: Mutex<Option<PathBuf>>,
@@ -456,6 +462,8 @@ impl Hub {
             restarting: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             save_file: Mutex::new(None),
+            handover_file: Mutex::new(None),
+            handover_note: Mutex::new(None),
             parents: Mutex::new(HashMap::new()),
             parents_file: Mutex::new(None),
             agent_program: Mutex::new(None),
@@ -1819,6 +1827,9 @@ impl Hub {
         if let Some(warning) = self.restart_note() {
             return Some(warning);
         }
+        if let Some(note) = self.handover_note.lock().unwrap().clone() {
+            return Some(note);
+        }
         let note = match self.update() {
             Update::Waiting(commit) if self.in_turn().is_empty() => {
                 Some(waiting_note(&commit, self.busy()))
@@ -1963,6 +1974,7 @@ impl Hub {
     /// Asks remora to restart: at once, or once no agent is in a turn.
     pub fn request_restart(&self, when_idle: bool) {
         *self.restart.lock().unwrap() = Some(when_idle);
+        *self.handover_note.lock().unwrap() = None;
         self.wake();
     }
 
@@ -2022,8 +2034,62 @@ impl Hub {
         if self.worktree_starting().is_some() {
             return false;
         }
+        // Written now, while everything still runs: if it cannot be, the restart is taken
+        // back and remora goes on, rather than end terminals that would not come back.
+        // An update's restart and one when idle come here too (#186).
+        if let Err(why) = self.write_list_for_restart() {
+            *self.restart.lock().unwrap() = None;
+            let note = format!("restart taken back: {why}");
+            eprintln!("remora: {note}");
+            *self.handover_note.lock().unwrap() = Some(note);
+            self.wake();
+            return false;
+        }
         self.restarting.store(true, Ordering::SeqCst);
         true
+    }
+
+    /// Where a run without a saved list hands its terminals over at a restart (#186).
+    pub fn hand_over_to(&self, file: PathBuf) {
+        *self.handover_file.lock().unwrap() = Some(file);
+    }
+
+    /// Whether this run hands its terminals over at a restart, rather than leave them in
+    /// its saved list: the next remora then picks them up and goes on as a fresh run.
+    pub fn hands_over(&self) -> bool {
+        self.save_file.lock().unwrap().is_none() && self.handover_file.lock().unwrap().is_some()
+    }
+
+    /// What a start says when it found nothing to pick up (#186): in the header.
+    pub fn set_handover_note(&self, note: String) {
+        *self.handover_note.lock().unwrap() = Some(note);
+        self.wake();
+    }
+
+    /// Writes what runs now where the next remora finds it after a restart: the saved
+    /// list, or the handover of a run without one. Nothing to write is fine (a scenario).
+    /// A temp name of its own: `persist` may be writing beside the list at this moment.
+    pub fn write_list_for_restart(&self) -> Result<(), String> {
+        self.write_list(true, Duration::ZERO)
+    }
+
+    fn write_list(&self, restart: bool, recent: Duration) -> Result<(), String> {
+        let saved = self.save_file.lock().unwrap().clone();
+        let file = match saved {
+            Some(file) => file,
+            None if restart => match self.handover_file.lock().unwrap().clone() {
+                Some(file) => file,
+                None => return Ok(()),
+            },
+            None => return Ok(()),
+        };
+        let temp = file.with_extension("json.restart");
+        std::fs::write(&temp, self.saved_counting(recent))
+            .and_then(|()| std::fs::rename(&temp, &file))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("cannot write {}: {e}", file.display())
+            })
     }
 
     /// A worktree a restart waits for: made by `start_worktree`, its terminal not yet in
@@ -2066,6 +2132,7 @@ impl Hub {
     pub fn note_input(&self) {
         self.activity.lock().unwrap().0 = Some(self.clock.now());
         *self.countdown.lock().unwrap() = None;
+        *self.handover_note.lock().unwrap() = None;
     }
 
     /// Whether one of remora's own lines is open in the window (`who` 0) or a browser view
@@ -2168,25 +2235,23 @@ impl Hub {
     /// before the programs are ended, so that they come back (#180).
     pub fn save_at_end(&self, ending: Ending) {
         match ending {
-            Ending::Restart => self.freeze_and_save(Duration::ZERO),
+            Ending::Restart => self.freeze_and_save(true, Duration::ZERO),
             // A program that just ended was likely asked to end with remora.
-            Ending::Asked => self.freeze_and_save(RECENTLY_ENDED),
+            Ending::Asked => self.freeze_and_save(false, RECENTLY_ENDED),
             // Every program had ended: what `persist` last wrote stays.
             Ending::ByItself => self.freeze(),
         }
     }
 
     /// Stops writing the saved list as terminals end, and writes it down as it is now:
-    /// for a restart, which must find every terminal that runs at this moment.
-    /// `recent` as for `saved_counting`.
-    pub fn freeze_and_save(&self, recent: Duration) {
+    /// for a restart, which must find every terminal that runs at this moment, in the
+    /// handover of a run without a list. `recent` as for `saved_counting`. If it cannot be
+    /// written, what the restart's decision wrote stands (#186).
+    fn freeze_and_save(&self, restart: bool, recent: Duration) {
         self.find_agents();
         self.freeze();
-        if let Some(file) = self.save_file.lock().unwrap().clone() {
-            let temp = file.with_extension("json.new");
-            if std::fs::write(&temp, self.saved_counting(recent)).is_ok() {
-                let _ = std::fs::rename(&temp, &file);
-            }
+        if let Err(why) = self.write_list(restart, recent) {
+            eprintln!("remora: {why}");
         }
     }
 
@@ -4522,6 +4587,90 @@ pub(crate) mod tests {
         assert!(std::fs::read_to_string(&file)
             .unwrap()
             .contains(r#""sessions":[]"#));
+    }
+
+    #[test]
+    fn a_run_without_a_list_hands_its_terminals_over_at_a_restart_only() {
+        let dir = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hand-over");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("handover.json");
+        let hub = Hub::new(Clock::real(), || {});
+        let shell = hub.spawn(&[], None).unwrap();
+        hub.hand_over_to(file.clone());
+        assert!(hub.hands_over());
+        // Quitting writes no handover: nobody would pick it up.
+        hub.save_at_end(Ending::Asked);
+        assert!(!file.exists());
+        // Written when the restart is decided, and again as remora ends.
+        hub.request_restart(false);
+        assert!(hub.decide_restart());
+        let count = |text: &str| text.matches("\"dir\"").count();
+        assert_eq!(count(&std::fs::read_to_string(&file).unwrap()), 1);
+        std::fs::remove_file(&file).unwrap();
+        hub.save_at_end(Ending::Restart);
+        assert_eq!(count(&std::fs::read_to_string(&file).unwrap()), 1);
+        // A run with a saved list writes that, never a handover.
+        *hub.save_file.lock().unwrap() = Some(dir.join("sessions.json"));
+        assert!(!hub.hands_over());
+        shell.kill();
+        hub.cleanup();
+    }
+
+    #[test]
+    fn a_restart_whose_list_cannot_be_written_is_taken_back_and_remora_goes_on() {
+        let dir = std::env::temp_dir()
+            .join(crate::test_dir())
+            .join("hand-over-fails");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the folder should be: nothing can be written below it.
+        std::fs::write(dir.join("state"), "").unwrap();
+        for saved_list in [false, true] {
+            let hub = Arc::new(Hub::new(Clock::real(), || {}));
+            let shell = hub.spawn(&[], None).unwrap();
+            let bad = dir.join("state").join("list.json");
+            match saved_list {
+                true => *hub.save_file.lock().unwrap() = Some(bad.clone()),
+                false => hub.hand_over_to(bad.clone()),
+            }
+            assert!(hub.write_list_for_restart().is_err());
+            hub.request_restart(false);
+            assert!(!hub.decide_restart(), "taken back");
+            assert!(!hub.restarting() && !hub.restart_due());
+            let note = hub.header_note().unwrap();
+            assert!(
+                note.starts_with("restart taken back: cannot write"),
+                "{note}"
+            );
+            assert!(note.contains("list.json"), "{note}");
+            // Terminals still start, and the list is still written as it changes.
+            let more = hub.spawn(&[], None).unwrap();
+            assert!(!hub.frozen.load(Ordering::Relaxed));
+            // A key clears the note; a restart that can write goes ahead.
+            hub.note_input();
+            assert_eq!(hub.header_note(), None);
+            let good = dir.join(format!("good-{saved_list}.json"));
+            match saved_list {
+                true => *hub.save_file.lock().unwrap() = Some(good.clone()),
+                false => hub.hand_over_to(good.clone()),
+            }
+            hub.request_restart(false);
+            assert!(hub.decide_restart());
+            assert!(
+                std::fs::read_to_string(&good)
+                    .unwrap()
+                    .matches("\"dir\"")
+                    .count()
+                    == 2
+            );
+            for s in [shell, more] {
+                s.kill();
+            }
+            hub.cleanup();
+        }
     }
 
     #[test]

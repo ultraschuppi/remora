@@ -212,13 +212,16 @@ impl ApplicationHandler<()> for App {
         if let Some(scenario) = self.scenario.take() {
             scenario.play_live(&self.ctl.hub);
         } else {
-            // With no program named, pick up what ran when remora was last closed.
-            let file = self
-                .restore
-                .then(server::sessions_file)
-                .and_then(Result::ok);
-            let saved = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
-            saved.map(|text| self.ctl.hub.restore(&text));
+            // With no program named, pick up what ran when remora was last closed;
+            // after a restart of a run without that list, what it handed over (#186).
+            match server::pick_up(&self.ctl.hub, self.restore) {
+                Ok(Some(said)) => {
+                    eprintln!("remora: {said}");
+                    self.ctl.hub.set_handover_note(said);
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("remora: {e}"),
+            }
             // Only a program named on the command line starts on its own. Otherwise the
             // board shows the start folder's worktree, and the user starts what they want.
             if !self.command.is_empty() {
@@ -227,9 +230,6 @@ impl ApplicationHandler<()> for App {
                     event_loop.exit();
                     return;
                 }
-            }
-            if let Some(file) = file {
-                self.ctl.hub.persist(file);
             }
         }
         if !self.scripted {
@@ -590,7 +590,7 @@ pub fn run(
     hub.end_terminals(|| crate::hub::END_WAIT, || crate::hub::SETTLE, |_, _| {});
     hub.cleanup();
     if restart {
-        server::start_successor()?;
+        server::start_successor(hub.hands_over())?;
     }
     result
 }

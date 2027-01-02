@@ -321,19 +321,20 @@ fn run(a: Args) -> Result<(), String> {
             match scenario {
                 Some(scenario) => scenario.play_live(&hub),
                 None => {
-                    // With no program named, pick up what ran when remora was last closed.
-                    let file = (a.command.is_empty() && !a.fresh)
-                        .then(server::sessions_file)
-                        .and_then(Result::ok);
-                    let saved = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok());
-                    saved.map(|text| hub.restore(&text));
+                    // With no program named, pick up what ran when remora was last closed;
+                    // after a restart of a run without that list, what it handed over.
+                    match server::pick_up(&hub, a.command.is_empty() && !a.fresh) {
+                        Ok(Some(said)) => {
+                            eprintln!("remora: {said}");
+                            hub.set_handover_note(said);
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!("remora: {e}"),
+                    }
                     // Only a program named starts on its own; otherwise remora waits for
                     // `remora ctl` or the browser view.
                     if !a.command.is_empty() {
                         hub.spawn(&a.command, None)?;
-                    }
-                    if let Some(file) = file {
-                        hub.persist(file);
                     }
                     hub.watch_places();
                     hub.watch_updates();
@@ -420,7 +421,7 @@ fn run(a: Args) -> Result<(), String> {
             hub.cleanup();
             signals::ended();
             if restart {
-                server::start_successor()?;
+                server::start_successor(hub.hands_over())?;
             }
             Ok(())
         }
@@ -807,6 +808,8 @@ fn hooks_command(args: &[String]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Before any terminal or thread starts, so that none inherits it (#186).
+    remora_ui::server::take_handover_flag();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("hook") => {
