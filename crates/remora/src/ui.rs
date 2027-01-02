@@ -2605,7 +2605,7 @@ impl Ui {
     /// Where each entry of the row stands, for a window `w` wide and characters `cw`
     /// wide. Names are cut, the longest first, until all fit; where even short ones would
     /// not, the number and light stand alone.
-    fn row_layout(&self, items: &[Item], w: f32, cw: f32) -> Vec<RowEntry> {
+    pub(crate) fn row_layout(&self, items: &[Item], w: f32, cw: f32) -> Vec<RowEntry> {
         let s = self.scale;
         let margin = (18.0 * s).round();
         let box_w = (cw + 2.0 * (3.0 * s).round()).round();
@@ -3919,8 +3919,6 @@ fn wrap_words(text: &str, cols: usize) -> Vec<String> {
     out
 }
 
-/// True once the user gave a terminal a number: then only given numbers count, and the
-/// headings show no counted ones (#185).
 /// The height of the board's header line, before scaling.
 const HEADER_H: f32 = 44.0;
 
@@ -3929,11 +3927,11 @@ const ROW_NAME_LEAST: usize = 4;
 
 /// One entry of the row of numbered terminals: its number, where the terminal is in the
 /// list, its left and right edge, the width of the number's box, and the name as shown.
-struct RowEntry {
-    number: u8,
-    index: usize,
-    from: f32,
-    to: f32,
+pub(crate) struct RowEntry {
+    pub(crate) number: u8,
+    pub(crate) index: usize,
+    pub(crate) from: f32,
+    pub(crate) to: f32,
     box_w: f32,
     name: String,
 }
@@ -3961,6 +3959,8 @@ pub fn fit_names(lens: &[usize], room: usize, least: usize) -> Option<Vec<usize>
         .find(|fit| fit.iter().sum::<usize>() <= room)
 }
 
+/// True once the user gave a terminal a number: then only given numbers count, and the
+/// headings show no counted ones (#185).
 fn given(items: &[Item]) -> bool {
     items.iter().any(|i| i.number.is_some())
 }

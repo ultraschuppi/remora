@@ -1070,6 +1070,32 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_row_in_the_right_half_of_a_split_window_opens_there() {
+        let (mut ctl, _player) = five();
+        let ids: Vec<u32> = ctl.hub.list().iter().map(|s| s.id).collect();
+        ctl.hub.give_number(ids[1], 0).unwrap();
+        ctl.hub.give_number(ids[3], 5).unwrap();
+        ctl.sync();
+        // d: the right view has the keys, on the board.
+        run(&mut ctl, "split");
+        assert_eq!((ctl.views(), ctl.at), (2, 1));
+        let (vx, vw) = ctl.view_rects(W)[1];
+        // As a frame of that view would have drawn its row: at its top, in its own width.
+        let cw = 7.0;
+        ctl.ui.row_at = Some((44.0, cw));
+        let items = crate::board::items(&ctl.hub.list());
+        let row = ctl.ui.row_layout(&items, vw, cw);
+        let five_at = row.iter().find(|e| e.number == 5).unwrap();
+        let x = vx + (five_at.from + five_at.to) / 2.0;
+        ctl.apply(Cmd::Click(x, 50.0), W, H);
+        assert_eq!(ctl.at, 1, "the keys stay in the right view");
+        assert_eq!(ctl.ui.mode, Mode::Focus);
+        assert_eq!(ctl.selected().map(|s| s.id), Some(ids[3]));
+        // The left view did not move.
+        assert_eq!(ctl.view(0).mode, Mode::Overview);
+    }
+
+    #[test]
     fn a_number_given_on_the_board_stays_with_its_terminal_wherever_it_moves() {
         let (mut ctl, _player) = five();
         let id_at = |ctl: &Control, i: usize| ctl.hub.list()[i].id;

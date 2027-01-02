@@ -11,6 +11,8 @@
 # Focus:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "jump:1 wait:400" --out numbers-focus.png
 # Giving:     remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number" --out numbers-ask.png
 # Given:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number jump:4" --out numbers-given.png
+# Clicked:    remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "wait:300 click:940,66 wait:400" --out clicked.png
+#             (a click in the row opens "cart"; a click comes after a frame, as in the window)
 # Narrow:     remora shot --scenario scenarios/numbers.scn --size 900x600 --at 9000 --out narrow.png
 # Ten numbers on a crowded board (names cut to a few letters):
 #   remora shot --scenario scenarios/crowded.scn --size 1100x700 --at 9000 --do "number jump:0 right number jump:1 right number jump:2 down number jump:3 right number jump:4 down number jump:5 left number jump:6 down number jump:7 right number jump:8 down number jump:9" --out ten.png
