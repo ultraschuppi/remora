@@ -1,7 +1,9 @@
 # Numbers the user gave (#185): `k` then a digit gives the selected terminal that key, and
 # the digit opens it from then on, wherever its tile stands. The number stands in a bright
 # box at the start of the title, on large and small tiles and in focus. Tiles without one
-# show none, and the headings no longer count worktrees. All names are made up.
+# show none, and the headings no longer count worktrees. A row at the top holds the
+# numbered terminals in the order of their numbers, each with its light and name, on the
+# board and in focus; a click on one opens it. All names are made up.
 #
 # Pictures in docs/shots: numbers.png (Board) and numbers-focus.png (Focus).
 #
@@ -9,6 +11,9 @@
 # Focus:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "jump:1 wait:400" --out numbers-focus.png
 # Giving:     remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number" --out numbers-ask.png
 # Given:      remora shot --scenario scenarios/numbers.scn --size 1400x860 --at 9000 --do "right number jump:4" --out numbers-given.png
+# Narrow:     remora shot --scenario scenarios/numbers.scn --size 900x600 --at 9000 --out narrow.png
+# Ten numbers on a crowded board (names cut to a few letters):
+#   remora shot --scenario scenarios/crowded.scn --size 1100x700 --at 9000 --do "number jump:0 right number jump:1 right number jump:2 down number jump:3 right number jump:4 down number jump:5 left number jump:6 down number jump:7 right number jump:8 down number jump:9" --out ten.png
 
 session lead 120x36
 number 0

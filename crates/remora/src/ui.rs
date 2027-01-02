@@ -855,6 +855,9 @@ pub struct Ui {
     pub confirm_close: bool,
     /// True after `k`: the next key is the number for the selected terminal (#185).
     pub numbering: bool,
+    /// Where the last frame drew the row of numbered terminals (#185): its top, and the
+    /// width of a character there. A click lays the row out again from the list as it is.
+    pub(crate) row_at: Option<(f32, f32)>,
     /// The question while the overview asks whether to quit with agents in a turn.
     pub confirm_quit: Option<String>,
     /// What the header says about a newer remora: "update: 3 new commits".
@@ -946,6 +949,7 @@ impl Ui {
             zoom: 1.0,
             confirm_close: false,
             numbering: false,
+            row_at: None,
             confirm_quit: None,
             update: None,
             team: Default::default(),
@@ -1191,6 +1195,15 @@ impl Ui {
         (self.label_px() * 1.6).round()
     }
 
+    /// The height of the row of numbered terminals at the top (#185): on the board under
+    /// the header, in focus over the terminal. None while no number is given.
+    pub fn row_h(&self, items: &[Item]) -> f32 {
+        match given(items) {
+            true => (self.label_px() * 2.0).round(),
+            false => 0.0,
+        }
+    }
+
     /// The height of the band over the terminals in focus; none without pins.
     pub fn band_h(&self, key: &str) -> f32 {
         match self.band_rows(key) {
@@ -1224,15 +1237,17 @@ impl Ui {
     /// The grid of each session: its column's when it stands beside others in focus, the
     /// whole window's otherwise, less the bottom line either way.
     pub fn grids(&self, r: &Renderer, w: f32, h: f32, items: &[Item]) -> Vec<(u16, u16)> {
-        // Less the band of its worktree's pinned items, where it has any.
+        // Less the band of its worktree's pinned items, where it has any, and the row of
+        // numbered terminals.
+        let row = self.row_h(items);
         let mut grids: Vec<(u16, u16)> = items
             .iter()
-            .map(|i| self.grid(r, w, h - self.band_h(&i.group.key)))
+            .map(|i| self.grid(r, w, h - row - self.band_h(&i.group.key)))
             .collect();
         let shown = self.shown(items);
         if shown.len() > 1 {
             let band = self.band_h(&items[shown[0]].group.key);
-            let stage = h - self.foot_h() - band;
+            let stage = h - self.foot_h() - band - row;
             for (k, col) in self.columns(w, stage, shown.len()).iter().enumerate() {
                 grids[shown[k]] = self.card_grid(r, col.w, col.h);
             }
@@ -1261,7 +1276,10 @@ impl Ui {
     /// heading alone.
     fn plan(&self, items: &[Item], w: f32, h: f32) -> Plan {
         let s = self.scale;
-        let (margin, gap, top, bottom) = (18.0 * s, 12.0 * s, 44.0 * s, 36.0 * s);
+        let (margin, gap, bottom) = (18.0 * s, 12.0 * s, 36.0 * s);
+        // Under the row of numbered terminals, a little air before the first heading.
+        let row = self.row_h(items);
+        let top = HEADER_H * s + row + if row > 0.0 { (6.0 * s).round() } else { 0.0 };
         let (head_h, apart, below) = ((26.0 * s).round(), 28.0 * s, 10.0 * s);
         let (aw, ah) = ((w - 2.0 * margin).max(1.0), (h - top - bottom).max(1.0));
         let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -2421,17 +2439,20 @@ impl Ui {
         // In focus the terminals get the window less the bottom line, and less the band
         // of their worktree's pinned items at the top.
         let band = self.band_h(&list[self.cursor].group.key);
+        // The row of numbered terminals: under the header on the board, at the very top in
+        // focus, moving with the zoom.
+        let row = self.row_h(&list);
         let full = Rect {
             x: 0.0,
-            y: band,
+            y: row + band,
             w,
-            h: h - self.foot_h() - band,
+            h: h - self.foot_h() - band - row,
         };
 
         if z < 1.0 {
             // Header: what needs a look, counted.
             let margin = 18.0 * s;
-            let y = ((44.0 * s - m.ch) / 2.0).round();
+            let y = ((HEADER_H * s - m.ch) / 2.0).round();
             let mut x = margin;
             x += r.text(x, y, px, DIM, "remora") + m.cw * 3.0;
             for state in URGENCY {
@@ -2509,10 +2530,10 @@ impl Ui {
             let shown = self.shown(&list);
             let mut cols = self.columns(w, full.h, shown.len());
             for c in &mut cols {
-                c.y += band;
+                c.y += row + band;
             }
             if z >= 1.0 && band > 0.0 {
-                self.band(r, &list[self.cursor].group.key, w);
+                self.band(r, &list[self.cursor].group.key, w, row);
             }
             // The selected one last: the cell under the mouse is its.
             let mut order: Vec<usize> = (0..shown.len()).collect();
@@ -2536,6 +2557,8 @@ impl Ui {
                 }
             }
         }
+        let top = (HEADER_H * s * (1.0 - z)).round();
+        self.draw_row(r, &list, top, w);
         self.draw_view_mark(r);
         self.draw_bottom(r, &list);
         if self.keys {
@@ -2547,15 +2570,100 @@ impl Ui {
         self.draw_offline(r);
     }
 
+    /// The row of numbered terminals (#185), in the order of their numbers, each with its
+    /// light and name: `0 ● lead   1 ● design`. A line under the selected one, as the strip
+    /// in focus marks the terminal you are in.
+    fn draw_row(&mut self, r: &mut Renderer, items: &[Item], top: f32, w: f32) {
+        self.row_at = None;
+        let row = self.row_h(items);
+        if row == 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let px = self.label_px();
+        let m = r.metrics(px);
+        let inner = (3.0 * s).round();
+        let bh = (m.ch + 2.0 * s).round();
+        r.rect(0.0, top, w, row, BACKDROP, 1.0);
+        let ty = top + ((row - m.ch) / 2.0).round();
+        let by = top + ((row - bh) / 2.0).round();
+        for e in self.row_layout(items, w, m.cw) {
+            r.rect(e.from, by, e.box_w, bh, NUMBER_BOX, 1.0);
+            r.text(e.from + inner, ty, px, NUMBER_TEXT, &e.number.to_string());
+            let state = items[e.index].state;
+            let at = e.from + e.box_w + m.cw;
+            r.text(at, ty, px, light(state), mark(state));
+            r.text(at + 2.0 * m.cw, ty, px, TEXT, &e.name);
+            if e.index == self.cursor {
+                let line = (2.0 * s).round();
+                r.rect(e.from, by + bh + line, e.to - e.from, line, SELECTED, 1.0);
+            }
+        }
+        self.row_at = Some((top, m.cw));
+    }
+
+    /// Where each entry of the row stands, for a window `w` wide and characters `cw`
+    /// wide. Names are cut, the longest first, until all fit; where even short ones would
+    /// not, the number and light stand alone.
+    fn row_layout(&self, items: &[Item], w: f32, cw: f32) -> Vec<RowEntry> {
+        let s = self.scale;
+        let margin = (18.0 * s).round();
+        let box_w = (cw + 2.0 * (3.0 * s).round()).round();
+        let sep = 3.0 * cw;
+        let order = numbered_order(items);
+        let n = order.len() as f32;
+        // The number's box, a space, the light and a space before each name.
+        let fixed = box_w + 3.0 * cw;
+        let room = ((w - 2.0 * margin - n * fixed - (n - 1.0) * sep) / cw).floor();
+        let lens: Vec<usize> = order
+            .iter()
+            .map(|(_, i)| items[*i].title.chars().count())
+            .collect();
+        let fit = fit_names(&lens, room.max(0.0) as usize, ROW_NAME_LEAST)
+            .unwrap_or_else(|| vec![0; lens.len()]);
+        let mut x = margin;
+        let mut out = Vec::with_capacity(order.len());
+        for (k, (number, index)) in order.into_iter().enumerate() {
+            let name = clip(&items[index].title, fit[k]);
+            let named = if name.is_empty() { 0.0 } else { 1.0 };
+            let to = x + box_w + 2.0 * cw + named * cw + name.chars().count() as f32 * cw;
+            out.push(RowEntry {
+                number,
+                index,
+                from: x,
+                to,
+                box_w,
+                name,
+            });
+            x = to + sep;
+        }
+        out
+    }
+
+    /// The numbered terminal whose entry in the row is under a point, laid out as the last
+    /// frame drew the row: the tile that has that number now.
+    fn row_hit(&self, items: &[Item], w: f32, x: f32, y: f32) -> Option<usize> {
+        let (top, cw) = self.row_at?;
+        if y < top || y >= top + self.row_h(items) {
+            return None;
+        }
+        // Half the gap counts to the entry on either side: no dead space between them.
+        let half = 1.5 * cw;
+        self.row_layout(items, w, cw)
+            .into_iter()
+            .find(|e| x >= e.from - half && x < e.to + half)
+            .map(|e| e.index)
+    }
+
     /// The band over the terminals in focus: each pinned item of the worktree with its
     /// state on every stage, by name; news in its colour on its own stage (#132).
-    fn band(&self, r: &mut Renderer, key: &str, w: f32) {
+    fn band(&self, r: &mut Renderer, key: &str, w: f32, top: f32) {
         let s = self.scale;
         let px = self.label_px();
         let m = r.metrics(px);
         let line = self.band_line();
         let pad = (12.0 * s).round();
-        r.rect(0.0, 0.0, w, self.band_h(key), BACKDROP, 1.0);
+        r.rect(0.0, top, w, self.band_h(key), BACKDROP, 1.0);
         let (pins, more) = band_pins(self.team.pins_of(key), &self.held.1);
         let title_w = pins
             .iter()
@@ -2563,7 +2671,7 @@ impl Ui {
             .max()
             .unwrap_or(0)
             .min(40);
-        let mut y = (4.0 * s).round() + ((line - m.ch) / 2.0).round();
+        let mut y = top + (4.0 * s).round() + ((line - m.ch) / 2.0).round();
         for p in &pins {
             let mut x = pad;
             let color = if p.news { TEXT } else { DIM };
@@ -3527,6 +3635,13 @@ impl Ui {
             }
             _ => {}
         }
+        // A click on an entry of the row of numbered terminals opens that one (#185).
+        if let Cmd::Click(x, y) = cmd {
+            if let Some(i) = self.row_hit(items, w, x, y) {
+                self.land(i, items, now);
+                return Effect::None;
+            }
+        }
         if self.mode == Mode::Focus && self.cursor < n {
             match cmd {
                 // A click on another terminal beside this one makes it the one that types.
@@ -3806,6 +3921,46 @@ fn wrap_words(text: &str, cols: usize) -> Vec<String> {
 
 /// True once the user gave a terminal a number: then only given numbers count, and the
 /// headings show no counted ones (#185).
+/// The height of the board's header line, before scaling.
+const HEADER_H: f32 = 44.0;
+
+/// The fewest characters of a name the row shows: shorter, it shows none.
+const ROW_NAME_LEAST: usize = 4;
+
+/// One entry of the row of numbered terminals: its number, where the terminal is in the
+/// list, its left and right edge, the width of the number's box, and the name as shown.
+struct RowEntry {
+    number: u8,
+    index: usize,
+    from: f32,
+    to: f32,
+    box_w: f32,
+    name: String,
+}
+
+/// The numbered terminals in the order of their numbers, with where each is in the list.
+fn numbered_order(items: &[Item]) -> Vec<(u8, usize)> {
+    let mut order: Vec<(u8, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| Some((item.number?, i)))
+        .collect();
+    order.sort();
+    order
+}
+
+/// How many characters of each name fit when together they may take `room`: the longest
+/// are cut first, all to one length, so short names stay whole. None when even `least`
+/// each would not fit (and a name shorter than that stays as it is).
+pub fn fit_names(lens: &[usize], room: usize, least: usize) -> Option<Vec<usize>> {
+    let take = |cap: usize| lens.iter().map(|l| (*l).min(cap)).collect::<Vec<_>>();
+    let longest = lens.iter().copied().max().unwrap_or(0);
+    (least..=longest.max(least))
+        .rev()
+        .map(take)
+        .find(|fit| fit.iter().sum::<usize>() <= room)
+}
+
 fn given(items: &[Item]) -> bool {
     items.iter().any(|i| i.number.is_some())
 }
@@ -4881,6 +5036,119 @@ mod tests {
             items[*i].number = Some(*n);
         }
         items
+    }
+
+    #[test]
+    fn names_in_the_row_are_cut_longest_first_and_not_below_a_few_letters() {
+        // Room for all: whole.
+        assert_eq!(fit_names(&[5, 12, 3], 30, 4), Some(vec![5, 12, 3]));
+        // The longest gives first, short names stay whole.
+        assert_eq!(fit_names(&[5, 12, 3], 16, 4), Some(vec![5, 8, 3]));
+        assert_eq!(fit_names(&[20, 20, 2], 20, 4), Some(vec![9, 9, 2]));
+        // Not even four letters each: no names at all.
+        assert_eq!(fit_names(&[20, 20, 20], 11, 4), None);
+        assert_eq!(fit_names(&[], 0, 4), Some(vec![]));
+    }
+
+    /// Ten terminals with long titles, numbered 0 to 9 from the last one back.
+    fn ten_long() -> Vec<Item> {
+        let mut items = board(&[("shop", 0, 6), ("api", 0, 5)]);
+        for (k, item) in items.iter_mut().enumerate() {
+            item.title = format!("agent{k}: a long task that takes up a whole lot of the row");
+        }
+        items[0].title = "top".into();
+        for n in 0..10u8 {
+            items[10 - n as usize].number = Some(n);
+        }
+        items
+    }
+
+    #[test]
+    fn the_row_holds_ten_numbers_in_their_order_in_a_small_window() {
+        let ui = Ui::new(Mode::Overview, 1.0);
+        let items = board(&[("shop", 0, 2)]);
+        assert_eq!(ui.row_h(&items), 0.0, "no number, no row");
+        let items = ten_long();
+        assert!(ui.row_h(&items) > 0.0);
+        let (w, cw) = (1100.0, 7.0);
+        let row = ui.row_layout(&items, w, cw);
+        let numbers: Vec<u8> = row.iter().map(|e| e.number).collect();
+        assert_eq!(numbers, (0..10).collect::<Vec<u8>>());
+        assert_eq!(row[0].index, 10);
+        // All inside the window, in order, none over the next.
+        assert!(
+            row.last().unwrap().to <= w - 18.0,
+            "{}",
+            row.last().unwrap().to
+        );
+        assert!(row.windows(2).all(|p| p[0].to < p[1].from));
+        // Cut to the same length, with a few letters left to tell them apart.
+        let lens: Vec<usize> = row.iter().map(|e| e.name.chars().count()).collect();
+        assert!(
+            lens.iter().all(|l| *l >= ROW_NAME_LEAST && *l == lens[0]),
+            "{lens:?}"
+        );
+        assert!(row[0].name.starts_with("agent1") && row[0].name.ends_with('\u{2026}'));
+        // Narrower still: the numbers and lights alone, and still all inside.
+        let row = ui.row_layout(&items, 500.0, cw);
+        assert!(row.iter().all(|e| e.name.is_empty()));
+        assert!(row.last().unwrap().to <= 500.0);
+        // Wide enough: whole names; the short one is never padded or cut.
+        let row = ui.row_layout(&items, 9000.0, cw);
+        assert!(row.iter().all(|e| e.name == items[e.index].title));
+    }
+
+    #[test]
+    fn the_row_pushes_the_board_down_only_while_numbers_are_given() {
+        let ui = Ui::new(Mode::Overview, 1.0);
+        let plain = board(&[("shop", 0, 2), ("api", 0, 1)]);
+        let numbered = numbered_board(&[("shop", 0, 2), ("api", 0, 1)], &[(2, 0)]);
+        let top = |items: &[Item]| ui.plan(items, 1200.0, 800.0).rects[0].y;
+        assert!(top(&numbered) >= top(&plain) + ui.row_h(&numbered));
+    }
+
+    #[test]
+    fn a_click_on_the_row_opens_that_terminal_where_the_last_frame_drew_it() {
+        let items = ten_long();
+        let mut ui = Ui::new(Mode::Overview, 1.0);
+        let (w, cw) = (1100.0, 7.0);
+        // Before any frame drew the row there is nothing to hit.
+        ui.apply(Cmd::Click(30.0, 50.0), &items, w, 800.0, 0);
+        assert_eq!((ui.cursor, ui.mode), (0, Mode::Overview));
+        ui.row_at = Some((44.0, cw));
+        let row = ui.row_layout(&items, w, cw);
+        let mid = |e: &RowEntry| (e.from + e.to) / 2.0;
+        // Below the row: the board's own click, not the row's.
+        ui.apply(
+            Cmd::Click(mid(&row[3]), 44.0 + ui.row_h(&items) + 200.0),
+            &items,
+            w,
+            800.0,
+            0,
+        );
+        assert_ne!(ui.cursor, row[3].index);
+        ui.set_mode(Mode::Overview, 0);
+        ui.cursor = 0;
+        ui.apply(Cmd::Click(mid(&row[3]), 50.0), &items, w, 800.0, 0);
+        assert_eq!((ui.cursor, ui.mode), (row[3].index, Mode::Focus));
+        // In focus the row stands at the top; the gap between two counts to the nearer.
+        ui.row_at = Some((0.0, cw));
+        ui.apply(Cmd::Click(row[6].to + cw, 5.0), &items, w, 800.0, 0);
+        assert_eq!(ui.cursor, row[6].index);
+        ui.apply(Cmd::Click(row[7].from - cw, 5.0), &items, w, 800.0, 0);
+        assert_eq!(ui.cursor, row[7].index);
+        // Taken back meanwhile: the number's terminal now is the one that opens.
+        let mut moved = items.clone();
+        moved[row[7].index].number = None;
+        moved[1].number = Some(7);
+        ui.apply(
+            Cmd::Click(mid(&ui.row_layout(&moved, w, cw)[7]), 5.0),
+            &moved,
+            w,
+            800.0,
+            0,
+        );
+        assert_eq!(ui.cursor, 1);
     }
 
     #[test]

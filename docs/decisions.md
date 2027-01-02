@@ -1272,3 +1272,12 @@ Calls made by agents while building remora, newest last. One short entry each: w
       that sent it to itself; `Ctrl+Shift+5` and `Ctrl+0` arrived). `0` on the board works.
     Not verified: real key events in the window, and the keys in browsers on macOS and
     Linux.
+    Step 2 (#185): a row at the top lists the numbered terminals in the order of their
+    numbers, each with its number's box, its light and its name; none while no number is
+    given. On the board it stands under the header, which keeps its counts and notes on
+    a line of their own; in focus over the terminal, which gives up that row (as for the
+    band of pinned items). Names are cut, the longest first and all to one length, down
+    to four letters; below that the row shows numbers and lights alone, so ten always
+    fit. A line under the selected one. A click opens it: the row is laid out again
+    from the list as it is, with where and how large the last frame drew it
+    (`Ui::row_at`), so a number moved since opens the terminal that has it now.

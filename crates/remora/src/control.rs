@@ -63,6 +63,9 @@ pub struct Control {
     pub keeps_settings: bool,
     /// When the terminals get the grid of a window that changed size (`window_resized`).
     fit_at: Option<u64>,
+    /// Whether the row of numbered terminals stood at the top at the last refresh: it
+    /// takes rows from the terminal in focus, and gives them back (#185).
+    row_shown: bool,
 }
 
 /// How long the window keeps its size before the terminals get theirs.
@@ -84,6 +87,7 @@ impl Control {
             quit: false,
             keeps_settings: false,
             fit_at: None,
+            row_shown: false,
         }
     }
 
@@ -622,8 +626,11 @@ impl Control {
         };
         let before = bands(&self.ui);
         self.ui.team = self.hub.team_view();
-        // A band that grew or shrank takes rows from its terminals, or gives them back.
-        if bands(&self.ui) != before {
+        // A band that grew or shrank takes rows from its terminals, or gives them back;
+        // so does the row of numbered terminals, coming or going.
+        let row_shown = self.ui.row_h(&items) > 0.0;
+        if bands(&self.ui) != before || row_shown != self.row_shown {
+            self.row_shown = row_shown;
             self.window_resized(self.hub.clock.now());
         }
         self.ui.meter = self.hub.meter();
