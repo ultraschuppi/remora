@@ -2578,7 +2578,6 @@ fn make_worktree(plan: &WorktreePlan) -> Result<(), String> {
     make_worktree_with(plan, |_| {})
 }
 
-/// The steps a worktree being made goes through, as its tile says them (#112).
 /// What `Hub::give_number` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Numbered {
@@ -2588,6 +2587,7 @@ pub enum Numbered {
     Taken,
 }
 
+/// The steps a worktree being made goes through, as its tile says them (#112).
 pub const STEP_FETCH: &str = "fetching origin";
 pub const STEP_MAKE: &str = "making the worktree";
 pub const STEP_START: &str = "starting the terminal";

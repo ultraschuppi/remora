@@ -3495,12 +3495,20 @@ impl Ui {
             // Once the user gave numbers, a digit goes to the terminal that has it, and
             // only there (#185).
             Cmd::Jump(number) if given(items) => {
-                let number = u8::try_from(number).ok();
-                if let Some(i) = items
+                let digit = u8::try_from(number).ok();
+                match items
                     .iter()
-                    .position(|i| i.number.is_some() && i.number == number)
+                    .position(|i| i.number.is_some() && i.number == digit)
                 {
-                    self.land(i, items, now);
+                    Some(i) => self.land(i, items, now),
+                    // Said, so that a digit pressed in vain is not taken for a stuck key.
+                    None => {
+                        let how = match self.mode {
+                            Mode::Overview => "k gives one",
+                            _ => "k on the board gives one",
+                        };
+                        self.message = Some(format!("no terminal has {number}: {how}"));
+                    }
                 }
                 return Effect::None;
             }
@@ -4973,6 +4981,10 @@ mod tests {
             (ui.cursor, ui.mode),
             (0, Mode::Overview),
             "a digit nobody has"
+        );
+        assert_eq!(
+            ui.message.as_deref(),
+            Some("no terminal has 1: k gives one")
         );
         ui.apply(Cmd::Jump(3), &items, 1200.0, 800.0, 0);
         assert_eq!((ui.cursor, ui.mode), (4, Mode::Focus));

@@ -1252,9 +1252,9 @@ Calls made by agents while building remora, newest last. One short entry each: w
       back; a number another terminal has moves, and the line names that one. While
       remora waits for the digit no other key acts (`Ui::asking`), in the window and the
       browser view alike, and a modifier alone does not count as the key.
-    - Once any number is given, digits go only to given numbers (a digit nobody has does
-      nothing) and headings show no counted ones. Walking a worktree's terminals with the
-      same digit stays for counted numbers only.
+    - Once any number is given, digits go only to given numbers (a digit nobody has opens
+      nothing, and the line says how to give it) and headings show no counted ones.
+      Walking a worktree's terminals with the same digit stays for counted numbers only.
     - One call gives numbers while remora runs, `Hub::give_number`, under the list's
       lock; window and browser view both go through it, so they agree and no two
       terminals have one number. Restoring gives a number only if no terminal has it.

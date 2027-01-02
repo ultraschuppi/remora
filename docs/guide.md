@@ -34,8 +34,9 @@ stands. The number stands in a bright box at the start of the terminal's title.
   and the bottom line says from which. `Esc` or any other key gives none; nothing else
   happens with that key. A tile without a terminal takes no number.
 - Until you give the first number, `1`-`9` count the worktrees on the board, as the
-  headings show. From then on only your numbers count and the headings show none; taking
-  the last one back brings the counted ones back.
+  headings show. From then on only your numbers count (a digit nobody has opens nothing,
+  and the line says so) and the headings show none; taking the last one back brings the
+  counted ones back.
 - The number belongs to the terminal: it stays when tiles or worktrees move, and comes back
   after a restart and an update. Closing the terminal frees it. It does not follow a
   conversation moved to another terminal. A terminal remora does not start again (a
