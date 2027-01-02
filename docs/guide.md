@@ -119,7 +119,11 @@ with your next prompt.
 Not brought back: what was running inside a shell, and scrollback. A terminal you closed
 is forgotten, a folder that no longer exists is skipped, a program named on the command
 line is not remembered. `--fresh` starts with nothing running and leaves the remembered
-list alone.
+list alone. A restart or an update of such a run brings back its own terminals, not the
+remembered list, and the run goes on as a fresh one. A program named on the command line
+(`-- COMMAND`) is ended at a restart and not run again; the other terminals of that run
+come back. If the terminals cannot be written down for the restart, remora does not
+restart, and says why at the top.
 
 remora opens on the board and starts nothing on its own. Only a program named on the
 command line (`remora -- COMMAND`) starts by itself; then remora opens inside it and ends
